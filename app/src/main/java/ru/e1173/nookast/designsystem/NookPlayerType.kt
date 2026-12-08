@@ -72,6 +72,11 @@ object NookPlayerType {
     val cardBadge = part(11f, FontWeight.SemiBold)
     val cardBadgeLarge = part(13f, FontWeight.SemiBold)
 
+    // The cards' own labels (Description, About the podcast) sit a level below the titles in them (DP-3):
+    // smaller, lighter and in the secondary colour, so a label never reads as another title.
+    val cardLabel = part(13f, FontWeight.SemiBold, 18f, tracking = 0.02.em)
+    val cardLabelLarge = part(16f, FontWeight.SemiBold, 21f, tracking = 0.02.em)
+
     /** The metadata line of a queue row in the car profile. */
     val metaLarge = part(16f)
 

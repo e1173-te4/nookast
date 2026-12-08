@@ -1,5 +1,6 @@
 package ru.e1173.nookast.data.remote
 
+import ru.e1173.nookast.data.local.boundedDescription
 import ru.e1173.nookast.core.network.optText
 import ru.e1173.nookast.core.network.HttpClients
 import java.io.IOException
@@ -264,7 +265,7 @@ class DashboardClient(
                     DashboardPlaylist(
                         playlistId = id,
                         name = item.optStringAny("name", "playlist_name"),
-                        description = item.optStringAny("description"),
+                        description = item.optStringAny("description").boundedDescription(),
                         iconName = item.optStringAny("icon_name", "icon"),
                         episodeCount = item.optNullableInt(
                             "episode_count",
@@ -751,7 +752,7 @@ private fun dashboardAnalyticsFromJson(value: JSONObject) = DashboardAnalytics(
 private fun dashboardPlaylistFromJson(value: JSONObject) = DashboardPlaylist(
     playlistId = value.optInt("id"),
     name = value.optText("name"),
-    description = value.optText("description"),
+    description = value.optText("description").boundedDescription(),
     iconName = value.optText("icon"),
     episodeCount = value.optNullableInt("count"),
     includeUnplayed = value.optBoolean("unplayed"),

@@ -107,8 +107,7 @@ by side.<br>
   the description.
 - Covers say «Quiet for 6 months», «Quiet for a year», «Abandoned» or «Feed unavailable», with the
   server's reason. If a feed moves, change its RSS address in place and keep your progress.
-- 🔊 Sound tuned for speech: Speech clarity, Voice depth, Even loudness, Shorten pauses, and a
-  volume boost of up to +30 dB that each podcast remembers.
+- 🔊 A volume boost of up to +30 dB for quiet recordings. Each podcast keeps its own setting.
 - 🎨 Eight themes, each light and dark, each with its own animated seek bar, from a maple leaf to a
   radio dial. Colours follow the cover, the night sky follows the real sun where you are, and the
   New Year brings snow.
@@ -206,8 +205,7 @@ Nookast (по-русски Нукаст) — плеер подкастов дл�
 - Заброшенные подкасты видно сразу: на обложке появляется пометка «Полгода тишины», «Год тишины»,
   «Заброшен» или «Лента недоступна», а сервер объясняет причину. Если подкаст переехал на новый
   адрес, его можно поменять прямо в приложении, прогресс сохранится.
-- 🔊 Звук настроен под речь: «Чёткость речи», «Глубина голоса», «Ровная громкость», «Сжимать
-  паузы» и прибавка громкости до +30 дБ, которую каждый подкаст помнит свою.
+- 🔊 Тихие записи можно сделать громче, прибавка до +30 дБ. Каждый подкаст помнит свою.
 - 🎨 Восемь цветовых тем, у каждой светлый и тёмный вариант и свой живой бегунок, от кленового листа
   до шкалы радиоприёмника. Плеер подстраивается под цвета обложки, ночью небо в приложении
   меняется вслед за настоящим солнцем там, где вы находитесь, а на Новый год идёт снег.

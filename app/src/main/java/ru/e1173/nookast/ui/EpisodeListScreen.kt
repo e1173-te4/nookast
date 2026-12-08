@@ -46,6 +46,7 @@ import ru.e1173.nookast.preferences.PodcastViewMode
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalConfiguration
@@ -159,6 +160,9 @@ internal fun EpisodeListScreen(
                     largeControls = largeControls,
                     onPlayAll = { actions.onPlay(entries, 0) },
                     titleTracker = titleTracker,
+                    // The Feed on a phone (design audit DP-3): the tall hero took a fifth of the screen
+                    // before the first episode.
+                    compact = onBack == null && !wide && !largeControls,
                 )
                 if (!description.isNullOrBlank()) {
                     val shape = ru.e1173.nookast.designsystem.NookShapes.l
@@ -300,18 +304,20 @@ private fun ListHero(
     onPlayAll: () -> Unit,
     /** Measures the large title and fades it as it leaves under the bar (design audit 4.6). */
     titleTracker: ru.e1173.nookast.designsystem.HeaderTitleTracker? = null,
+    /** One row with Play at the end, for the Feed on a phone (design audit DP-3). */
+    compact: Boolean = false,
 ) {
     val colors = LocalNookastColors.current
     val scale = if (largeControls) 4f / 3f else 1f
-    Row(
-        Modifier.fillMaxWidth().padding(top = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+    val tile: @Composable () -> Unit = {
         Box(
             Modifier
-                .size(96.dp * scale)
-                .clip(RoundedCornerShape(ru.e1173.nookast.designsystem.NookShapes.xlRadius * scale))
+                .size((if (compact) 56.dp else 96.dp) * scale)
+                .clip(
+                    RoundedCornerShape(
+                        (if (compact) ru.e1173.nookast.designsystem.NookShapes.lRadius else ru.e1173.nookast.designsystem.NookShapes.xlRadius) * scale,
+                    ),
+                )
                 // The glyph is onAccent: at night a solid accent, so it reads (design audit 1.2).
                 .background(
                     if (colors.isDark) {
@@ -321,7 +327,75 @@ private fun ListHero(
                     },
                 ),
             contentAlignment = Alignment.Center,
-        ) { glyph() }
+        ) {
+            // Callers size the glyph for the large tile; the small one keeps its proportion.
+            Box(
+                if (compact) {
+                    Modifier.graphicsLayer {
+                        scaleX = COMPACT_GLYPH_SCALE
+                        scaleY = COMPACT_GLYPH_SCALE
+                    }
+                } else {
+                    Modifier
+                },
+            ) { glyph() }
+        }
+    }
+    val titleModifier = titleTracker?.let { tracker ->
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        Modifier.trackLargeTitle(tracker).leavingTitle { tracker.progress(density) }
+    } ?: Modifier
+    // The count ends the line, so a line too long for the width wraps instead of losing it, and
+    // anything longer still ends in an ellipsis (design audit X-1). The spinner stays in view.
+    val subtitleRow: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary,
+                // The compact row is narrower beside Play: a Russian line at font 1.3 takes three lines there.
+                maxLines = if (compact) 3 else 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = colors.accentText)
+        }
+    }
+    if (compact) {
+        // One row: the tile, the title and its count, Play at the end, where the thumb is.
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            tile()
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    title,
+                    style = ru.e1173.nookast.designsystem.NookType.heroTitle.scaled(scale),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = titleModifier,
+                )
+                subtitleRow()
+            }
+            ru.e1173.nookast.designsystem.NookButton(
+                stringResource(R.string.list_play_all),
+                onClick = onPlayAll,
+                enabled = canPlay,
+                icon = ru.e1173.nookast.designsystem.NookIcons.Play,
+                scale = scale,
+            )
+        }
+        return
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        tile()
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 title,
@@ -329,15 +403,9 @@ private fun ListHero(
                 color = colors.textPrimary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = titleTracker?.let { tracker ->
-                    val density = androidx.compose.ui.platform.LocalDensity.current
-                    Modifier.trackLargeTitle(tracker).leavingTitle { tracker.progress(density) }
-                } ?: Modifier,
+                modifier = titleModifier,
             )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1)
-                if (loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = colors.accentText)
-            }
+            subtitleRow()
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ru.e1173.nookast.designsystem.NookButton(stringResource(R.string.list_play_all), onClick = onPlayAll, enabled = canPlay)
@@ -345,6 +413,9 @@ private fun ListHero(
         }
     }
 }
+
+/** The glyph callers draw for the 96 dp tile, shown in the 56 dp one. */
+private const val COMPACT_GLYPH_SCALE = 0.62f
 
 /** «25 окт.» this year, «25 окт. 2025» before; the raw text if it is not an ISO date. */
 

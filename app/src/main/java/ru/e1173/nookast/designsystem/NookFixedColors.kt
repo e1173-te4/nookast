@@ -3,9 +3,8 @@ package ru.e1173.nookast.designsystem
 import androidx.compose.ui.graphics.Color
 
 /**
- * Colours that do not follow the theme (design audit 3, guard 2.6): status signals, the iOS-style
- * tiles of the settings list, the launcher icon's layers and the placeholder covers. The values were
- * moved here unchanged from the screens.
+ * Colours that do not follow the theme (design audit 3, guard 2.6): status signals, the launcher
+ * icon's layers and the placeholder covers. The values were moved here unchanged from the screens.
  */
 object NookFixedColors {
     /** «Playback will stop in …»: the critical warning of a stream. */
@@ -22,14 +21,6 @@ object NookFixedColors {
 
     /** Everything is synchronised. */
     val SyncedGreen = Color(0xFF16864B)
-
-    /** Settings section tiles (solid) and their tinted accents. */
-    val TileAppearance = Color(0xFF5E5CE6)
-    val TileServer = Color(0xFF0A84FF)
-    val TileDiagnostics = Color(0xFF8E8E93)
-    val TileAbout = Color(0xFFFF9F0A)
-    fun serverAccent(dark: Boolean) = if (dark) Color(0xFF4ED39B) else Color(0xFF16875C)
-    val AboutAccent = Color(0xFFE08600)
 
     /** The launcher icon's background, drawn in About (painterResource cannot read an adaptive icon). */
     val LauncherGradient = listOf(Color(0xFF4F337D), Color(0xFF1F0838))

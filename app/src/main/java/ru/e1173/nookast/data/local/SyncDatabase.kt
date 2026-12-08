@@ -84,6 +84,11 @@ abstract class SyncDatabase : RoomDatabase() {
                     MIGRATION_8_9,
                     MIGRATION_9_10,
                 )
+                .addCallback(
+                    boundStoredTextsCallback(
+                        context.applicationContext.getSharedPreferences(STORED_TEXTS_PREFERENCES, Context.MODE_PRIVATE),
+                    ),
+                )
                 .build()
                 .also { instance = it }
         }

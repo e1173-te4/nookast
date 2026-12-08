@@ -31,7 +31,7 @@ class PlayLightPulseTest {
         val pulses = listOf(PlayLightDelay.PLAY, PlayLightDelay.SEEK, PlayLightDelay.CHAPTER, PlayLightDelay.DOCK)
             .associateWith { Animatable(0f) }
         val scope = CoroutineScope(coroutineContext + VirtualFrames(this))
-        val light = PlayLight(mutableStateOf(1f), mutableStateOf(1f), mutableStateOf({ 1f }), pulses, scope, reducedMotion = false)
+        val light = PlayLight(mutableStateOf(1f), mutableStateOf(1f), pulses, scope, reducedMotion = false)
         return light to pulses
     }
 

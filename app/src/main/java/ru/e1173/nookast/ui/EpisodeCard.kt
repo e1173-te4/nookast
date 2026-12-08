@@ -592,6 +592,13 @@ internal fun EpisodeCardRoute(
         return
     }
     androidx.compose.runtime.LaunchedEffect(episodeId) { queueViewModel.loadPodcastDetails(episodeId) }
+    // While the card is read: check where Play would start and cache its first minute (Q-32).
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    androidx.compose.runtime.LaunchedEffect(episodeId) {
+        if (playbackState.currentEpisodeId != episodeId) {
+            ru.e1173.nookast.player.EpisodePrefetcher.of(appContext).warmEpisode(entry)
+        }
+    }
     val details = queueState.podcastDetails[episodeId]
     val saved = queueState.savedEpisodeOverrides[episodeId]
         ?: queueState.dashboard?.savedEpisodes?.any { it.episodeId == episodeId } ?: false

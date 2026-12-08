@@ -14,6 +14,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import ru.e1173.nookast.testing.FakePinePodsServer
+import ru.e1173.nookast.testing.FakePinePodsServer.Fault
 import ru.e1173.nookast.testing.SyncDevice
 
 /**
@@ -188,7 +189,107 @@ class Server092ScenariosTest {
         assertEquals(0, phone.pendingCount())
     }
 
+    // --- Downloads the engine never touches again (BL-005) ---
+
+    @Test
+    fun aDownloadUnderAnOldIdFollowsTheMergeOnce() = runBlocking {
+        val phone = device("phone")
+        phone.downloads += listOf(40, 5)
+        server.mergeEpisode(40, into = 4)
+
+        phone.sync()
+
+        assertEquals(setOf(4, 5), phone.downloads)
+        assertEquals(listOf(mapOf(40 to 4)), phone.merges)
+        val reads = server.callsTo(METADATA).size
+        assertEquals(2, reads)
+
+        phone.restartEngine()
+        phone.sync()
+        assertEquals(reads, server.callsTo(METADATA).size)
+    }
+
+    @Test
+    fun aFailedReadLeavesTheCheckForTheNextPass() = runBlocking {
+        val phone = device("phone")
+        phone.downloads += 40
+        server.mergeEpisode(40, into = 4)
+        server.failNext(METADATA, Fault.Status(503))
+
+        val report = phone.sync()
+        assertTrue(report.failures.isEmpty())
+        assertEquals(setOf(40), phone.downloads)
+
+        phone.sync()
+        assertEquals(setOf(4), phone.downloads)
+    }
+
+    @Test
+    fun anEpisodeThatNeverAnswersIsGivenUpAfterThreePasses() = runBlocking {
+        val phone = device("phone")
+        phone.downloads += 40
+        server.mergeEpisode(40, into = 4)
+        server.failNext(METADATA, Fault.Status(500), Fault.Status(500), Fault.Status(500))
+
+        repeat(3) { phone.sync() }
+        val reads = server.callsTo(METADATA).size
+        phone.sync()
+
+        assertEquals(3, reads)
+        assertEquals(reads, server.callsTo(METADATA).size)
+        assertEquals(setOf(40), phone.downloads)
+    }
+
+    @Test
+    fun manyDownloadsAreCheckedAFewPerPass() = runBlocking {
+        val phone = device("phone")
+        (1..9).forEach { phone.downloads += it }
+        phone.downloads += 40
+        server.mergeEpisode(40, into = 4)
+
+        phone.sync()
+        assertEquals(8, server.callsTo(METADATA).size)
+        phone.sync()
+        phone.sync()
+
+        assertEquals(10, server.callsTo(METADATA).size)
+        assertEquals((1..9).toSet(), phone.downloads)
+    }
+
+    @Test
+    fun aDownloadOfADeletedEpisodeKeepsItsId() = runBlocking {
+        val phone = device("phone")
+        phone.downloads += 77 // gone from the server: the file stays on the phone
+
+        phone.sync()
+
+        assertEquals(setOf(77), phone.downloads)
+        assertTrue(phone.merges.isEmpty())
+    }
+
+    @Test
+    fun noCheckBeforePinePods091() = runBlocking {
+        server.version = "0.9.0"
+        server.queue091 = false
+        val phone = device("phone")
+        phone.downloads += 40
+
+        phone.sync()
+
+        assertTrue(server.callsTo(METADATA).isEmpty())
+        assertEquals(setOf(40), phone.downloads)
+
+        // The upgrade migration merges at 0.9.1: the next pass on the new version checks once.
+        server.version = "0.9.2"
+        server.queue091 = true
+        server.mergeEpisode(40, into = 4)
+        phone.repository.saveServerSettings(phone.repository.autoCompleteSeconds() ?: 0, "0.9.2")
+        phone.sync()
+        assertEquals(setOf(4), phone.downloads)
+    }
+
     private companion object {
+        const val METADATA = "/api/data/get_episode_metadata"
         const val REORDER = "/api/data/reorder_queue"
         const val RECORD = "/api/data/record_listen_duration"
     }

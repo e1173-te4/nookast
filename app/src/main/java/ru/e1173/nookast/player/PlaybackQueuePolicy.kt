@@ -1,16 +1,52 @@
 package ru.e1173.nookast.player
 
+import androidx.media3.common.Player
+
 /**
- * Server/Room order is authoritative. If the active episode was removed remotely, retain it only
- * as the current item so playback is not cut off; all following items still match the latest queue.
+ * Q-31: the queue plays top to bottom and "next" is the episode right below the playing one.
+ * Server/Room order is authoritative. An active episode that left the queue (finished early,
+ * removed here or on another client) keeps playing in the slot it had, after its nearest
+ * surviving neighbour above, so the episode below it stays next. An episode that was never in
+ * the queue plays first and is followed by the whole queue.
  */
 internal fun desiredPlaybackOrder(
     currentEpisodeId: Int,
     queueEpisodeIds: List<Int>,
+    playlistEpisodeIds: List<Int>,
 ): List<Int> {
-    require(currentEpisodeId > 0)
-    val queue = queueEpisodeIds.filter { it > 0 }.distinct()
-    return if (currentEpisodeId in queue) queue else listOf(currentEpisodeId) + queue
+    require(currentEpisodeId != 0)
+    val queue = queueEpisodeIds.filter { it > 0 && it != currentEpisodeId }.distinct()
+    if (currentEpisodeId in queueEpisodeIds) return queueEpisodeIds.filter { it > 0 }.distinct()
+    val playingAt = playlistEpisodeIds.indexOf(currentEpisodeId)
+    val anchor = if (playingAt > 0) {
+        playlistEpisodeIds.subList(0, playingAt).lastOrNull { it in queue }
+    } else {
+        null
+    }
+    val insertAt = anchor?.let { queue.indexOf(it) + 1 } ?: 0
+    return queue.toMutableList().apply { add(insertAt, currentEpisodeId) }
+}
+
+/** The episode that follows [currentEpisodeId] in [order]; after the bottom, the top (Q-31). */
+internal fun nextEpisodeId(currentEpisodeId: Int, order: List<Int>): Int? {
+    val index = order.indexOf(currentEpisodeId)
+    if (index < 0) return order.firstOrNull()
+    return (order.drop(index + 1) + order.take(index)).firstOrNull()
+}
+
+/** Two or more items wrap from the bottom to the top; a lone episode ends the playback. */
+internal fun queueRepeatMode(order: List<Int>): Int =
+    if (order.distinct().size > 1) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+
+/** What "Played" on the playing episode opens next: the same episode the end would (Q-31). */
+internal fun episodeAfterMarkedPlayed(
+    currentEpisodeId: Int,
+    queueEpisodeIds: List<Int>,
+    playlistEpisodeIds: List<Int>,
+): Int? {
+    if (currentEpisodeId == 0) return queueEpisodeIds.firstOrNull { it > 0 }
+    val order = desiredPlaybackOrder(currentEpisodeId, queueEpisodeIds, playlistEpisodeIds)
+    return nextEpisodeId(currentEpisodeId, order)
 }
 
 internal sealed interface PlaylistEdit {
@@ -64,3 +100,14 @@ internal fun planPlaylistEdits(
     check(working == desiredEpisodeIds)
     return edits
 }
+
+/**
+ * The queue as the player plays it: an episode already played (the server keeps it queued; the
+ * web client may leave it there) is skipped, unless it is the one playing. The screen hides the
+ * same rows, so the end of an episode and "Played" pick the same next one (Q-31).
+ */
+internal fun queueIdsForPlayback(
+    currentEpisodeId: Int,
+    queueEpisodeIds: List<Int>,
+    completedEpisodeIds: Set<Int>,
+): List<Int> = queueEpisodeIds.filter { it == currentEpisodeId || it !in completedEpisodeIds }

@@ -76,8 +76,9 @@ internal object MediaLibraryTree {
 
     /**
      * What a controller's play request expands to. Playing one episode that is in the queue plays
-     * the queue from that episode (the same rule as tapping it in the app); anything else plays
-     * exactly the requested episodes.
+     * the queue from that episode (the same rule as tapping it in the app); one episode outside the
+     * queue plays before the whole queue. Several episodes start as requested; the service queue
+     * follower then aligns everything after the playing one with the queue.
      */
     fun <T> expandToQueue(
         requested: List<T>,
@@ -86,7 +87,12 @@ internal object MediaLibraryTree {
     ): Pair<List<T>, Int> {
         val single = requested.singleOrNull() ?: return requested to 0
         val index = queue.indexOfFirst { sameEpisode(it, single) }
-        return if (index >= 0) queue to index else requested to 0
+        // Q-31: an episode outside the queue plays first and is followed by the whole queue.
+        return when {
+            index >= 0 -> queue to index
+            queue.isEmpty() -> requested to 0
+            else -> listOf(single) + queue to 0
+        }
     }
 
     private fun folder(id: String, title: String, type: Int): MediaItem =

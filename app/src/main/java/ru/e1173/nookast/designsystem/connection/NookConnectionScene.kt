@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,7 +42,6 @@ import ru.e1173.nookast.designsystem.rememberReducedMotion
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -67,13 +67,30 @@ fun NookConnectionScene(
     val reduced = rememberReducedMotion()
     val moving = live && !reduced
     val time = remember { mutableFloatStateOf(STILL_TIME) }
+    // The flow clock advances at an eased pace: a jump in bandwidth speeds the stream up softly and a
+    // fast download never makes the couriers flicker.
+    val drift = remember { mutableFloatStateOf(STILL_TIME) }
+    val pace = remember { mutableFloatStateOf(1f) }
+    val targetPace = rememberUpdatedState(flowPace(model.bandwidthMbps))
+    // The vessel rises and sinks softly: the start counts to 50 s, playing to 120 s, and the switch
+    // between them must not empty it at a stroke.
+    val targetLevel = rememberUpdatedState(vesselFraction(model))
+    val level = remember { mutableFloatStateOf(targetLevel.value) }
     LaunchedEffect(moving) {
-        if (!moving) {
-            time.floatValue = STILL_TIME
-            return@LaunchedEffect
+        // Stopped (a pause, «remove animations»): the frame stays where it stood, nothing jumps back.
+        // A scene that never moved shows the still moment STILL_TIME.
+        if (!moving) return@LaunchedEffect
+        level.floatValue = targetLevel.value
+        var last = withFrameNanos { it }
+        while (true) withFrameNanos { now ->
+            // after a long pause of frames (screen off) the scene goes on where it stood
+            val dt = ((now - last) / 1e9f).coerceAtMost(.25f)
+            last = now
+            pace.floatValue = easePace(pace.floatValue, targetPace.value, dt)
+            drift.floatValue += dt * pace.floatValue
+            time.floatValue += dt
+            level.floatValue = easePace(level.floatValue, targetLevel.value, dt)
         }
-        val start = withFrameNanos { it }
-        while (true) withFrameNanos { time.floatValue = STILL_TIME + (it - start) / 1e9f }
     }
     val measurer = rememberTextMeasurer()
     val hits = remember { HitHolder() }
@@ -101,7 +118,10 @@ fun NookConnectionScene(
                 val texts = SceneTexts(measurer, this, k, min(fontScale, MAX_SCENE_FONT_SCALE), labels, colors, model)
                 onDrawBehind {
                     val t = time.floatValue
-                    val env = SceneEnv(model, t, colors, min(fontScale, MAX_SCENE_FONT_SCALE))
+                    val env = SceneEnv(
+                        model, t, colors, min(fontScale, MAX_SCENE_FONT_SCALE), drift.floatValue, pace.floatValue,
+                        vessel = if (moving) level.floatValue else vesselFraction(model),
+                    )
                     var placed: StoryLayout? = null
                     scale(k, k, Offset.Zero) {
                         clipRectScene {
@@ -109,7 +129,7 @@ fun NookConnectionScene(
                         }
                     }
                     placed?.let { hits.host = it.host; hits.server = it.server }
-                    texts.draw(this, t, placed, story.vesselLift(env))
+                    texts.draw(this, t, placed, story.vesselLift(env), env.vessel)
                 }
             },
     )
@@ -134,10 +154,16 @@ internal fun DrawScope.drawScene(story: ConnectionStory, env: SceneEnv, flash: F
     val source: SourceKind? = when {
         local -> null
         m.fromServer -> SourceKind.SERVER
+        // The cache plays it: no source sends anything, the host only rests on the scheme.
+        m.cached -> null
         m.host == LinkState.OK -> SourceKind.HOST
+        // A check of a playing host (not the start's): sound still comes from it while it is asked.
+        m.host == LinkState.RUNNING && m.flow > 0f && !m.filling -> SourceKind.HOST
         else -> null
     }
-    val transfer = (m.offer || m.fetchPercent != null) && m.server == LinkState.OK
+    // The server takes the file from the host: with a percent (a download to it) or without (the rescue's wait).
+    val fetching = m.fetchPercent != null || m.serverFetching
+    val transfer = (m.offer || fetching) && m.server == LinkState.OK
     val hostBlocked = !local && !offline && m.host == LinkState.FAIL
     with(story) { background(env) }
     val hostRoute = layout.toVessel(SourceKind.HOST)
@@ -147,21 +173,25 @@ internal fun DrawScope.drawScene(story: ConnectionStory, env: SceneEnv, flash: F
         lane(hostRoute, LaneMode.BLOCKED, env)
         obstruction(hostRoute, env)
     }
-    if (transfer) with(story) { lane(link, if (m.fetchPercent != null) LaneMode.LIVE else LaneMode.IDLE, env) }
+    if (transfer) with(story) { lane(link, if (fetching) LaneMode.LIVE else LaneMode.IDLE, env) }
+    // The cached episode came from its host once: the route rests, no courier needs it now.
+    if (m.cached && !hostBlocked) with(story) { lane(hostRoute, LaneMode.IDLE, env) }
     var splash = 0f
-    if (source != null && m.net == LinkState.OK && m.flow > 0f) {
+    // While a check asks the internet again (RUNNING), sound that flows keeps flowing on the scheme.
+    if (source != null && m.net != LinkState.FAIL && m.flow > 0f) {
         val route = if (source == SourceKind.SERVER) serverRoute else hostRoute
         with(story) { lane(route, LaneMode.LIVE, env) }
-        val n = (1 + m.flow * 2).roundToInt()
-        val speed = .2f + m.bandwidthMbps.coerceAtMost(20f) * .06f
-        for (i in 0 until n) {
-            val u = ((env.t * speed + i.toFloat() / n) % 1f)
-            with(story) { courier(route, u, 1f, env) }
+        // Fixed slots: a faster stream lets more couriers grow in, the others never move to make room.
+        for (i in 0 until COURIER_SLOTS) {
+            val presence = courierPresence(env.pace, i)
+            if (presence < .02f) continue
+            val u = ((env.drift * COURIER_SPEED + i.toFloat() / COURIER_SLOTS) % 1f)
+            with(story) { courier(route, u, presence, env) }
             // The courier before this one has just touched the vessel.
-            if (u < SPLASH_SPAN) splash = maxOf(splash, 1 - u / SPLASH_SPAN)
+            if (u < SPLASH_SPAN) splash = maxOf(splash, (1 - u / SPLASH_SPAN) * presence)
         }
     }
-    if (transfer && m.fetchPercent != null) {
+    if (transfer && fetching) {
         for (i in 0 until 2) with(story) { courier(link, (env.t * .42f + i / 2f) % 1f, .8f, env) }
     }
     if (offline) with(story) { offline(env) }
@@ -196,7 +226,10 @@ internal fun DrawScope.drawScene(story: ConnectionStory, env: SceneEnv, flash: F
     env.splash = splash
     with(story) { vesselDecor(layout.vessel, env) }
     val lift = story.vesselLift(env)
-    translate(0f, -lift) { drawVessel(env, layout.vessel, splash) }
+    translate(0f, -lift) {
+        drawVessel(env, layout.vessel, splash)
+        if (m.cached) cacheHalo(layout.vessel, env.t, c.ok, c.surface)
+    }
     if (flash > 0f) with(story) { flash(1 - flash, layout, env) }
     if (m.running) with(story) { checking(env) }
     with(story) { foreground(env) }
@@ -209,7 +242,7 @@ internal fun DrawScope.drawScene(story: ConnectionStory, env: SceneEnv, flash: F
 private fun DrawScope.drawVessel(env: SceneEnv, vessel: VesselShape, splash: Float) {
     val m = env.model
     val c = env.colors
-    val frac = vesselFraction(m)
+    val frac = env.vessel
     val col = vesselColor(m, c)
     val box = vessel.box
     val cx = box.center.x
@@ -268,7 +301,7 @@ private fun DrawScope.drawVessel(env: SceneEnv, vessel: VesselShape, splash: Flo
 }
 
 internal fun vesselFraction(m: SceneModel): Float = when {
-    m.local -> 1f
+    m.local || m.cached -> 1f
     m.filling -> (m.runwaySeconds / 50f).coerceIn(0f, 1f)
     else -> (m.runwaySeconds / 120f).coerceIn(0f, 1f)
 }
@@ -276,7 +309,7 @@ internal fun vesselFraction(m: SceneModel): Float = when {
 private fun vesselColor(m: SceneModel, c: SceneColors): Color = when {
     m.level == RunwayLevel.CRIT -> c.bad
     m.level == RunwayLevel.WARN -> c.warn
-    m.local -> c.ok
+    m.local || m.cached -> c.ok
     else -> c.cover
 }
 
@@ -324,21 +357,25 @@ private class SceneTexts(
             align = TextAlign.Center,
         )
     }
-    private val onLight = vesselFraction(model) > .5f
-    private val vesselInk = if (onLight) Color.White else colors.ink
-    private val vesselShadow = Shadow(if (onLight) Color.Black.copy(alpha = .35f) else colors.surface.copy(alpha = .95f), blurRadius = 4f)
+
+    // The number's colours follow the liquid as drawn (eased), not the buffer, so they turn together.
+    private var onLight = false
+    private val vesselShadow get() = Shadow(if (onLight) Color.Black.copy(alpha = .35f) else colors.surface.copy(alpha = .95f), blurRadius = 4f)
     private val vesselValue = labels.vesselValue
     private val vesselCaption = labels.vesselCaption
     private var vesselCache: Pair<Label, Label>? = null
     private var vesselBoxWidth = -1f
 
-    fun draw(scope: DrawScope, t: Float, layout: StoryLayout?, lift: Float) {
+    fun draw(scope: DrawScope, t: Float, layout: StoryLayout?, lift: Float, vessel: Float) {
         draw(scope, left)
         right?.let { draw(scope, it) }
         if (bottom.isNotEmpty()) draw(scope, bottom[floor(t / BOTTOM_LINE_SECONDS).toInt().mod(bottom.size)])
         val box = layout?.vessel?.box ?: return
-        if (vesselBoxWidth != box.width || vesselCache == null) {
+        val light = vessel > .5f
+        if (vesselBoxWidth != box.width || vesselCache == null || light != onLight) {
             vesselBoxWidth = box.width
+            onLight = light
+            val vesselInk = if (onLight) Color.White else colors.ink
             vesselCache = fixed(vesselValue, 13f, FontWeight.ExtraBold, vesselInk, box.width - 5f, box.center.x, box.center.y + 2f) to
                 fixed(vesselCaption, 9f, FontWeight.Bold, if (onLight) Color.White.copy(alpha = .92f) else colors.ink.copy(alpha = .78f), box.width - 8f, box.center.x, box.center.y + 13f)
         }
@@ -407,6 +444,9 @@ private class SceneTexts(
 
 /** The scheme's moving time starts at the still frame, so the first live frame matches it. */
 private const val STILL_TIME = 37f
+
+/** Routes a courier covers per second of the flow clock: 0.2 at a trickle, at most 0.36 (2.8 s a route). */
+private const val COURIER_SPEED = .2f
 private const val TAP_REACH = 24f
 private const val SPLASH_SPAN = .16f
 private const val CORNER_ZONE = 128f

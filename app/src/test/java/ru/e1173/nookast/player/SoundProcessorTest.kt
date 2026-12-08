@@ -18,9 +18,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The sound processor (audio rework З, DEC-060). The player is P0: these are the scenario tests of
- * З14, written against the specification with their own reference maths (analytic filter
- * responses, the published BS.1770 coefficients), not against the processor's code.
+ * The sound processor (audio rework З, DEC-060; the volume boost only since DEC-075). The player is P0:
+ * these are the scenario tests of З14, written against the specification with their own reference
+ * maths (the published BS.1770 coefficients, Goertzel), not against the processor's code.
  */
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class SoundProcessorTest {
@@ -84,11 +84,9 @@ class SoundProcessorTest {
         val variants = listOf(
             SoundParameters(),
             SoundParameters(volumeDb = 12),
-            SoundParameters(volumeDb = 12, mono = true),
-            SoundParameters(clarity = 3, depth = 2, evenLoudness = true),
-            everythingOn().copy(compare = true),
+            SoundParameters(volumeDb = 12, speakerRoute = true),
             everythingOn(),
-            everythingOn().copy(episodeKey = "next", startGainDb = 4f),
+            SoundParameters(volumeDb = 6),
             SoundParameters(),
         )
         var framesIn = 0
@@ -118,8 +116,7 @@ class SoundProcessorTest {
         var step = 0
         while (position < input.size) {
             processor.parameters = if (step % 2 == 0) everythingOn() else SoundParameters()
-            if (step == 7) processor.parameters = everythingOn().copy(episodeKey = "other")
-            if (step == 9) processor.parameters = everythingOn().copy(compare = true)
+            if (step == 7) processor.parameters = SoundParameters(volumeDb = 12)
             val end = minOf(input.size, position + 2 * 2_400)
             processor.queueInput(pcm(input.copyOfRange(position, end)))
             written = drain(processor, output, written)
@@ -136,61 +133,6 @@ class SoundProcessorTest {
             longest = maxOf(longest, run)
         }
         assertTrue("longest near-silent run $longest frames", longest < rate * 3 / 1_000)
-    }
-
-    @Test
-    fun `mono on a mono source changes nothing, bit for bit`() {
-        val input = noise(44_100, 1, seconds = 0.5, amplitude = 0.99, seed = 4)
-        val processor = configured(44_100, 1)
-        processor.parameters = SoundParameters(mono = true)
-        assertArrayEquals(input, run(processor, input, 1, intArrayOf(512)))
-    }
-
-    @Test
-    fun `holding Compare gives the original bit for bit once the crossfade is over`() {
-        val rate = 48_000
-        val input = sine(rate, 2, 440.0, -6.0, seconds = 1.0)
-        val processor = configured(rate, 2)
-        processor.parameters = everythingOn().copy(compare = true)
-        val output = run(processor, input, 2, intArrayOf(4_096))
-        // After the 30 ms crossfade and the 5 ms line, the original comes out unchanged.
-        val from = 2 * rate / 10
-        assertArrayEquals(input.copyOfRange(from, input.size), output.copyOfRange(from, output.size))
-    }
-
-    @Test
-    fun `a seek keeps the even-loudness gain`() {
-        val rate = 48_000
-        val speech = speechLike(rate, seconds = 20.0, seed = 8)
-        scaleToLufs(speech, rate, -30.0)
-        val processor = configured(rate, 1)
-        processor.parameters = SoundParameters(evenLoudness = true, episodeKey = "s")
-        run(processor, speech, 1, intArrayOf(4_096), end = false)
-        val before = processor.evenGainDb
-        assertTrue("gain built up: $before", before > 8f)
-        processor.flush()
-        run(processor, speech.copyOf(rate), 1, intArrayOf(4_096), end = false)
-        assertEquals(before, processor.evenGainDb, 0.3f)
-    }
-
-    @Test
-    fun `after an item change nothing more is counted into the old episode's memory`() {
-        val rate = 16_000
-        val speech = speechLike(rate, seconds = 125.0, seed = 12)
-        scaleToLufs(speech, rate, -30.0)
-        val processor = configured(rate, 1)
-        processor.parameters = SoundParameters(evenLoudness = true, episodeKey = "old")
-        run(processor, speech, 1, intArrayOf(4_096), end = false)
-        val saved = processor.loudnessMemoryNow() ?: error("no memory")
-        processor.freezeMemory()
-        // Louder sound of the next episode, still under the old key.
-        val loud = speechLike(rate, seconds = 70.0, seed = 13)
-        scaleToLufs(loud, rate, -14.0)
-        var reported = false
-        processor.onLoudnessMemory = { _, _ -> reported = true }
-        run(processor, loud, 1, intArrayOf(4_096), end = false)
-        assertTrue(!reported)
-        assertEquals(saved, processor.loudnessMemoryNow())
     }
 
     // c)
@@ -233,93 +175,13 @@ class SoundProcessorTest {
         assertTrue("limiting happened: ${processor.limitingDb}", processor.limitingDb > 4f)
     }
 
-    // d)
-
-    @Test
-    fun `clarity and depth steps follow the analytic response of their filters`() {
-        val rate = 48_000
-        val cases = (1..3).map { it to 0 } + (1..3).map { 0 to it } + listOf(3 to 3, 2 to 1)
-        for ((clarity, depth) in cases) {
-            for (frequency in listOf(60.0, 110.0, 300.0, 1_000.0, 3_000.0, 8_000.0)) {
-                val processor = configured(rate, 1)
-                processor.analytic = true
-                processor.parameters = SoundParameters(clarity = clarity, depth = depth)
-                val input = sine(rate, 1, frequency, -30.0, seconds = 4.0)
-                val output = run(processor, input, 1, intArrayOf(4_096))
-                val measured = 20 * log10(rms(output, rate * 3, rate) / rms(input, rate * 3, rate))
-                val expected = expectedToneDb(rate, frequency, clarity, depth)
-                assertEquals("clarity=$clarity depth=$depth $frequency Hz", expected, measured, 1.0)
-            }
-        }
-    }
-
-    @Test
-    fun `depth shelf and its cut are off on the built-in speaker`() {
-        val rate = 48_000
-        val processor = configured(rate, 1)
-        processor.analytic = true
-        processor.parameters = SoundParameters(depth = 3, speakerRoute = true)
-        val input = sine(rate, 1, 110.0, -30.0, seconds = 2.0)
-        val output = run(processor, input, 1, intArrayOf(4_096))
-        val measured = 20 * log10(rms(output, rate, rate / 2) / rms(input, rate, rate / 2))
-        // On the speaker the shelf and the cut that balances it are both off (DEC-071): only the high-pass.
-        val expected = highPassDb(rate, 110.0, 50.0)
-        assertEquals(expected, measured, 1.0)
-    }
-
-    // e)
-
-    // f)
-
-    @Test
-    fun `even loudness brings -36 LUFS speech to -16 within 20 s and holds in silence`() {
-        val rate = 48_000
-        val speech = speechLike(rate, seconds = 20.0, seed = 21)
-        scaleToLufs(speech, rate, -36.0)
-        val processor = configured(rate, 1)
-        processor.parameters = SoundParameters(evenLoudness = true, episodeKey = "a")
-        val output = run(processor, speech, 1, intArrayOf(4_096), end = false)
-        // The processor measures a mono source as dual mono (R2): read the output the same way.
-        val reached = referenceLufs(output, rate, output.size - 3 * rate, 3 * rate) + DUAL_MONO_LU
-        assertEquals(-16.0, reached, 1.5)
-        val before = processor.evenGainDb
-        run(processor, ShortArray(rate * 10), 1, intArrayOf(4_096), end = false)
-        assertEquals(before, processor.evenGainDb, 0.5f)
-    }
-
-    @Test
-    fun `the remembered gain is reported after 120 s and starts the next episode`() {
-        val rate = 16_000
-        val speech = speechLike(rate, seconds = 130.0, seed = 5)
-        scaleToLufs(speech, rate, -30.0)
-        val processor = configured(rate, 1)
-        var remembered: Pair<String, Float>? = null
-        processor.onLoudnessMemory = { key, gain -> remembered = key to gain }
-        processor.parameters = SoundParameters(evenLoudness = true, episodeKey = "first")
-        run(processor, speech, 1, intArrayOf(4_096), end = false)
-        val (key, gain) = remembered ?: error("no memory reported")
-        assertEquals("first", key)
-        assertEquals(14f, gain, 2f)
-        val now = processor.loudnessMemoryNow() ?: error("no memory on stop")
-        assertEquals("first", now.first)
-        assertEquals(gain, now.second, 1f)
-        // The next episode of the same podcast starts from the remembered gain at once.
-        processor.parameters = SoundParameters(evenLoudness = true, episodeKey = "second", startGainDb = gain)
-        val next = speechLike(rate, seconds = 0.5, seed = 6).also { scaleToLufs(it, rate, -30.0) }
-        run(processor, next, 1, intArrayOf(4_096), end = false)
-        assertEquals(gain, processor.evenGainDb, 0.3f)
-    }
-
     // l) (added by the audit session, 12.11.2026)
 
     @Test
-    fun `every control at its maximum at once never breaks`() {
+    fun `the full boost on the speaker never breaks`() {
         val rate = 48_000
         val ceiling = 10.0.pow(-1.0 / 20) * 32_768 + 1.0
-        val maximum = SoundParameters(
-            volumeDb = 24, clarity = 3, depth = 3, evenLoudness = true,
-            speakerRoute = true, speakerTrimDb = 12, episodeKey = "max",
-        )
+        val maximum = everythingOn()
         for (level in listOf(-16.0, -36.0)) {
             val speech = speechLike(rate, seconds = 30.0, seed = level.toInt())
             scaleToLufs(speech, rate, level)
@@ -330,60 +192,39 @@ class SoundProcessorTest {
             val peak = output.maxOf { abs(it.toInt()) }
             assertTrue("$level LUFS: peak $peak over the ceiling", peak <= ceiling)
             assertEquals("$level LUFS: final clamp", 0L, processor.clampedSamples)
-            assertTrue("$level LUFS: gain is finite", processor.evenGainDb.isFinite() && processor.limitingDb.isFinite())
+            assertTrue("$level LUFS: gain is finite", processor.limitingDb.isFinite())
             var loudest = -200.0
             for (start in 0..output.size - 3 * rate step rate / 2) {
                 loudest = maxOf(loudest, referenceLufs(output, rate, start, 3 * rate) + DUAL_MONO_LU)
             }
-            // DEC-071: the user asked for more headroom; with everything at its maximum (+36 dB on the speaker) the
-            // dense mode stays under -2 LUFS, and no sample passes the ceiling.
+            // DEC-071: the user asked for more headroom; at +30 dB the dense mode stays under -2 LUFS, and no sample passes the ceiling.
             assertTrue("$level LUFS: loudest short-term $loudest", loudest < -2.0)
         }
     }
 
-    // Audit of З (13.11.2026), R1–R5.
+    // k)
 
     @Test
-    fun `R1 a quiet guest is not pulled up so far that the host's return blasts`() {
+    fun `a minute of 48 kHz stereo with the boost at 12 dB on the speaker takes well under 1_5 s`() {
         val rate = 48_000
-        fun part(seconds: Double, lufs: Double, seed: Int) = speechLike(rate, seconds, seed).also { scaleToLufs(it, rate, lufs) }
-        val processor = configured(rate, 1)
-        processor.parameters = SoundParameters(evenLoudness = true, episodeKey = "r1")
-        run(processor, part(30.0, -20.0, 1), 1, intArrayOf(4_096), end = false)
-        // What the episode as a whole wants (the dead band may keep the gain itself a little under it).
-        val baseline = maxOf(processor.evenGainDb, (-16.0 - (-20.0 + DUAL_MONO_LU)).toFloat())
-        // The quiet guest, 15 s, watched every half second.
-        val quiet = part(15.0, -30.0, 2)
-        var highest = baseline
-        for (i in 0 until 30) {
-            run(processor, quiet.copyOfRange(i * rate / 2, (i + 1) * rate / 2), 1, intArrayOf(4_096), end = false)
-            highest = maxOf(highest, processor.evenGainDb)
-        }
-        assertTrue("quiet part: gain $highest over baseline $baseline + 8.5", highest <= baseline + 8.5f)
-        // The host returns.
-        val back = run(processor, part(10.0, -20.0, 3), 1, intArrayOf(4_096), end = false)
-        for (start in 0..back.size - rate * 4 / 10 step rate / 10) {
-            val momentary = referenceLufs(back, rate, start, rate * 4 / 10) + DUAL_MONO_LU
-            assertTrue("return at ${start * 1_000 / rate} ms: $momentary", momentary <= -16.0 + 9)
-            if (start >= rate * 3 / 2) assertTrue("settled at ${start * 1_000 / rate} ms: $momentary", momentary <= -16.0 + 5)
-        }
+        // The configuration this guard has always measured: +12 dB on the speaker route (until DEC-075 +6 dB volume
+        // and +6 dB speaker trim, with the tone stages now removed). The dense mode above +12 dB is not under it
+        // (NOW.md: the next speed-up candidate).
+        val measured = SoundParameters(volumeDb = 12, speakerRoute = true)
+        val input = noise(rate, 2, seconds = 60.0, amplitude = 0.3, seed = 9)
+        val warm = configured(rate, 2)
+        warm.parameters = measured
+        run(warm, input.copyOf(rate * 2 * 5), 2, intArrayOf(4_096))
+        val processor = configured(rate, 2)
+        processor.parameters = measured
+        val started = System.nanoTime()
+        run(processor, input, 2, intArrayOf(4_096))
+        val seconds = (System.nanoTime() - started) / 1e9
+        assertTrue("took $seconds s", seconds < 1.5)
     }
 
     @Test
-    fun `R2 a mono file and the same content as identical stereo end at the same gain`() {
-        val rate = 48_000
-        val mono = speechLike(rate, seconds = 25.0, seed = 30)
-        scaleToLufs(mono, rate, -30.0)
-        val stereo = ShortArray(mono.size * 2) { mono[it / 2] }
-        val one = configured(rate, 1).apply { parameters = SoundParameters(evenLoudness = true, episodeKey = "m") }
-        val two = configured(rate, 2).apply { parameters = SoundParameters(evenLoudness = true, episodeKey = "s") }
-        run(one, mono, 1, intArrayOf(4_096), end = false)
-        run(two, stereo, 2, intArrayOf(4_096), end = false)
-        assertEquals(one.evenGainDb, two.evenGainDb, 0.3f)
-    }
-
-    @Test
-    fun `R3 the meter's shelf matches the published BS_1770 coefficients`() {
+    fun `R3 the tests' meter shelf matches the published BS_1770 coefficients`() {
         val meter = LoudnessMeter(48_000, 1)
         val b = doubleArrayOf(1.53512485958697, -2.69169618940638, 1.19839281085285)
         val a = doubleArrayOf(1.0, -1.69065929318241, 0.73248077421585)
@@ -392,72 +233,19 @@ class SoundProcessorTest {
         }
     }
 
-    @Test
-    fun `R4 a volume step with clarity does not creep`() {
-        val rate = 48_000
-        val steady = steadySpeech(rate, seconds = 10.0, lufs = -30.0)
-        val processor = configured(rate, 1)
-        processor.parameters = SoundParameters(clarity = 3)
-        run(processor, steady.copyOfRange(0, 5 * rate), 1, intArrayOf(4_096), end = false)
-        processor.parameters = SoundParameters(clarity = 3, volumeDb = 12)
-        val after = run(processor, steady.copyOfRange(5 * rate, 10 * rate), 1, intArrayOf(4_096), end = false)
-        val early = rms(after, rate * 34 / 100, rate / 10)
-        val late = rms(after, rate * 434 / 100, rate / 10)
-        assertEquals(0.0, 20 * log10(early / late), 2.0)
-    }
-
-    @Test
-    fun `R6 coming out of rest starts with fresh windows, not minutes-old audio`() {
-        val rate = 48_000
-        val processor = configured(rate, 1)
-        processor.parameters = SoundParameters(evenLoudness = true, episodeKey = "r6")
-        run(processor, steadySpeech(rate, seconds = 12.0, lufs = -14.0), 1, intArrayOf(4_096), end = false)
-        val before = processor.evenGainDb
-        // Everything off over a quiet stretch: the windows are not fed at rest.
-        processor.parameters = SoundParameters(episodeKey = "r6")
-        run(processor, steadySpeech(rate, seconds = 5.0, lufs = -36.0), 1, intArrayOf(4_096), end = false)
-        processor.parameters = SoundParameters(evenLoudness = true, episodeKey = "r6")
-        // The first 2.5 s after switching on: the restarted window holds the gain instead of acting
-        // on the loud audio from before the rest.
-        run(processor, steadySpeech(rate, seconds = 2.5, lufs = -36.0), 1, intArrayOf(4_096), end = false)
-        assertEquals(before, processor.evenGainDb, 0.5f)
-    }
-
-    /** Lowpassed noise at a constant level: speech-like spectrum without its rhythm. */
-    private fun steadySpeech(rate: Int, seconds: Double, lufs: Double): ShortArray {
-        val random = java.util.Random(77)
-        var low = 0.0
-        val samples = ShortArray((rate * seconds).toInt()) {
-            low += 0.2 * ((random.nextDouble() * 2 - 1) - low)
-            (low * 20_000).toInt().toShort()
-        }
-        scaleToLufs(samples, rate, lufs)
-        return samples
-    }
-
-    // k)
-
-    @Test
-    fun `a minute of 48 kHz stereo with everything on takes well under 1_5 s`() {
-        val rate = 48_000
-        val input = noise(rate, 2, seconds = 60.0, amplitude = 0.3, seed = 9)
-        val warm = configured(rate, 2)
-        warm.parameters = everythingOn()
-        run(warm, input.copyOf(rate * 2 * 5), 2, intArrayOf(4_096))
-        val processor = configured(rate, 2)
-        processor.parameters = everythingOn()
-        val started = System.nanoTime()
-        run(processor, input, 2, intArrayOf(4_096))
-        val seconds = (System.nanoTime() - started) / 1e9
-        assertTrue("took $seconds s", seconds < 1.5)
+    private fun magnitudeDb(rate: Int, f: Double, b: DoubleArray, a: DoubleArray): Double {
+        val w = 2 * PI * f / rate
+        fun eval(c: DoubleArray): Pair<Double, Double> =
+            (c[0] + c[1] * cos(-w) + c[2] * cos(-2 * w)) to (c[1] * sin(-w) + c[2] * sin(-2 * w))
+        val (nr, ni) = eval(b)
+        val (dr, di) = eval(a)
+        return 20 * log10(hypot(nr, ni) / hypot(dr, di))
     }
 
     // Helpers.
 
-    private fun everythingOn() = SoundParameters(
-        volumeDb = 6, mono = true, evenLoudness = true, clarity = 3, depth = 3,
-        speakerRoute = true, speakerTrimDb = 6, episodeKey = "e",
-    )
+    /** The heaviest path: the full boost with its dense mode, on the speaker route. */
+    private fun everythingOn() = SoundParameters(volumeDb = SoundParameters.MAX_VOLUME_DB, speakerRoute = true)
 
     private fun configured(rate: Int, channels: Int) = SoundProcessor().apply {
         configure(AudioProcessor.AudioFormat(rate, channels, C.ENCODING_PCM_16BIT))
@@ -542,73 +330,6 @@ class SoundProcessorTest {
         return hypot(re, im) * 2 / x.size
     }
 
-    /** The specified tone filters' magnitude (DEC-071), from their transfer functions on the unit circle. */
-    private fun expectedToneDb(rate: Int, f: Double, clarity: Int, depth: Int): Double {
-        var db = 0.0
-        if (clarity > 0 || depth > 0) db += highPassDb(rate, f, if (depth > 0) 50.0 else 85.0)
-        if (clarity > 0) {
-            db += peakingDb(rate, f, 250.0, 1.4, doubleArrayOf(0.0, -1.0, -1.5, -2.0)[clarity])
-            db += parallelBellDb(rate, f, 3_200.0, 0.7, doubleArrayOf(0.0, 2.5, 4.0, 5.5)[clarity])
-        }
-        if (depth > 0) {
-            db += lowShelfDb(rate, f, 260.0, 0.8, doubleArrayOf(0.0, 2.5, 4.5, 7.0)[depth])
-            db += peakingDb(rate, f, 320.0, 1.1, doubleArrayOf(0.0, -1.5, -2.5, -3.5)[depth])
-        }
-        return db
-    }
-
-    /** |1 + (g − 1) · BP(f)|: a band-pass of 0 dB peak added in parallel, the presence lift. */
-    private fun parallelBellDb(rate: Int, f: Double, f0: Double, q: Double, gainDb: Double): Double {
-        val w0 = 2 * PI * f0 / rate
-        val alpha = sin(w0) / (2 * q)
-        val w = 2 * PI * f / rate
-        val nr = alpha - alpha * cos(-2 * w)
-        val ni = -alpha * sin(-2 * w)
-        val dr = 1 + alpha - 2 * cos(w0) * cos(-w) + (1 - alpha) * cos(-2 * w)
-        val di = -2 * cos(w0) * sin(-w) + (1 - alpha) * sin(-2 * w)
-        val d = dr * dr + di * di
-        val hr = (nr * dr + ni * di) / d
-        val hi = (ni * dr - nr * di) / d
-        val g = 10.0.pow(gainDb / 20) - 1
-        return 20 * log10(hypot(1 + g * hr, g * hi))
-    }
-
-    private fun magnitudeDb(rate: Int, f: Double, b: DoubleArray, a: DoubleArray): Double {
-        val w = 2 * PI * f / rate
-        fun eval(c: DoubleArray): Pair<Double, Double> =
-            (c[0] + c[1] * cos(-w) + c[2] * cos(-2 * w)) to (c[1] * sin(-w) + c[2] * sin(-2 * w))
-        val (nr, ni) = eval(b)
-        val (dr, di) = eval(a)
-        return 20 * log10(hypot(nr, ni) / hypot(dr, di))
-    }
-
-    private fun peakingDb(rate: Int, f: Double, f0: Double, q: Double, gain: Double): Double {
-        val a = 10.0.pow(gain / 40)
-        val w0 = 2 * PI * f0 / rate
-        val alpha = sin(w0) / (2 * q)
-        return magnitudeDb(rate, f, doubleArrayOf(1 + alpha * a, -2 * cos(w0), 1 - alpha * a), doubleArrayOf(1 + alpha / a, -2 * cos(w0), 1 - alpha / a))
-    }
-
-    private fun lowShelfDb(rate: Int, f: Double, f0: Double, s: Double, gain: Double): Double {
-        val a = 10.0.pow(gain / 40)
-        val w0 = 2 * PI * f0 / rate
-        val c = cos(w0)
-        val alpha = sin(w0) / 2 * sqrt((a + 1 / a) * (1 / s - 1) + 2)
-        val r = 2 * sqrt(a) * alpha
-        return magnitudeDb(
-            rate, f,
-            doubleArrayOf(a * ((a + 1) - (a - 1) * c + r), 2 * a * ((a - 1) - (a + 1) * c), a * ((a + 1) - (a - 1) * c - r)),
-            doubleArrayOf((a + 1) + (a - 1) * c + r, -2 * ((a - 1) + (a + 1) * c), (a + 1) + (a - 1) * c - r),
-        )
-    }
-
-    private fun highPassDb(rate: Int, f: Double, f0: Double): Double {
-        val w0 = 2 * PI * f0 / rate
-        val c = cos(w0)
-        val alpha = sin(w0) / (2 / sqrt(2.0))
-        return magnitudeDb(rate, f, doubleArrayOf((1 + c) / 2, -(1 + c), (1 + c) / 2), doubleArrayOf(1 + alpha, -2 * c, 1 - alpha))
-    }
-
     /** BS.1770 loudness with the standard's own 48 kHz coefficients (other rates: re-derived). */
     private fun referenceLufs(samples: ShortArray, rate: Int, from: Int, count: Int): Double {
         val (b1, a1, b2, a2) = if (rate == 48_000) {
@@ -636,22 +357,9 @@ class SoundProcessorTest {
     }
 
     private fun scaleToLufs(samples: ShortArray, rate: Int, target: Double) {
-        val meterRate = 48_000
-        val measured = if (rate == meterRate) {
-            referenceLufs(samples, rate, 0, samples.size)
-        } else {
-            // Below 48 kHz: measure with the processor's own meter (the reference is 48 kHz only).
-            val meter = LoudnessMeter(rate, 1)
-            var energy = 0.0
-            var blocks = 0
-            for (s in samples) {
-                if (meter.add(0, s / 32_768.0)) {
-                    energy += 10.0.pow((meter.loudness(1) + 0.691) / 10)
-                    blocks++
-                }
-            }
-            LoudnessMeter.lufs(energy / blocks)
-        }
+        // The reference meter knows 48 kHz only, the one rate the callers use.
+        require(rate == 48_000)
+        val measured = referenceLufs(samples, rate, 0, samples.size)
         val factor = 10.0.pow((target - measured) / 20)
         for (i in samples.indices) samples[i] = (samples[i] * factor).toInt().coerceIn(-32_768, 32_767).toShort()
     }

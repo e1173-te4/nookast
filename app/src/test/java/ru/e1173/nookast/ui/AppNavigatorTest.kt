@@ -56,6 +56,23 @@ class AppNavigatorTest {
     }
 
     @Test
+    fun `back at another tab's root is the app's to take, not the system's`() {
+        // NavDisplay only answers Back with more than one screen on the stack, so the root of
+        // Feed, Podcasts or Up next needs the app's own handler to go Home (audit DP-4.1).
+        val nav = navigator()
+        assertFalse(nav.backGoesHome)
+        nav.selectTab(AppDestination.QUEUE)
+        assertTrue(nav.backGoesHome)
+        nav.push(Route.Episode(5))
+        assertFalse(nav.backGoesHome)
+        nav.pop()
+        assertTrue(nav.backGoesHome)
+        assertTrue(nav.pop())
+        assertEquals(AppDestination.HOME, nav.tab)
+        assertFalse(nav.backGoesHome)
+    }
+
+    @Test
     fun `settings and an episode card belong to the tab they were opened from`() {
         val nav = navigator()
         nav.push(Route.Settings)

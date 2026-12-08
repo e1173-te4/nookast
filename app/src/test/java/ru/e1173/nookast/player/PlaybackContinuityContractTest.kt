@@ -8,16 +8,22 @@ import org.junit.Test
 class PlaybackContinuityContractTest {
     @Test
     fun `room queue synchronization edits the playlist without reprepare`() {
-        val source = locateMainSource("player/PlaybackViewModel.kt").readText()
-        val synchronizeQueue = source
-            .substringAfter("fun synchronizeQueue")
-            .substringBefore("fun togglePlayPause")
+        // Q-31: the service follower is the one actor that edits the playlist (SYNC §6.8).
+        val synchronizeQueue = locateMainSource("player/QueuePlaylistSync.kt").readText()
 
         assertTrue(synchronizeQueue.contains("planPlaylistEdits"))
         assertTrue(synchronizeQueue.contains("moveMediaItem"))
         assertFalse(synchronizeQueue.contains("setMediaItems"))
         assertFalse(synchronizeQueue.contains("prepare()"))
         assertFalse(synchronizeQueue.contains("pause()"))
+    }
+
+    @Test
+    fun `the service follows the queue and the screen does not edit the playlist`() {
+        // Q-31: two actors editing one playlist through a controller could insert an item twice.
+        assertTrue(locateMainSource("player/PlaybackService.kt").readText().contains("QueuePlaylistFollower("))
+        assertFalse(locateMainSource("ui/NookastRoot.kt").readText().contains("synchronizeQueue"))
+        assertFalse(locateMainSource("player/PlaybackViewModel.kt").readText().contains("QueuePlaylistSync"))
     }
 
     @Test

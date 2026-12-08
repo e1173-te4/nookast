@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
@@ -105,6 +106,8 @@ fun NookSeekButton(
     scale: Float = 1f,
     /** Inside the transport: true when Play stands to the right, false to the left (4.9). */
     playOnRight: Boolean? = null,
+    // False while Now Playing previews another episode: the seek would go to what plays (DP-4.2).
+    enabled: Boolean = true,
 ) {
     val colors = nook
     val interaction = remember { MutableInteractionSource() }
@@ -125,7 +128,7 @@ fun NookSeekButton(
             .drawBehind { if (colors.isDark) drawGlassHighlight() }
             .then(if (playOnRight != null) Modifier.seekPlayReflection(playOnRight) else Modifier)
             .border(1.dp, if (colors.isDark) colors.divider.scaleAlpha(0.9f) else colors.surfaceOutline, CircleShape)
-            .clickable(interaction, indication = null, role = Role.Button, onClick = onClick)
+            .clickable(interaction, indication = null, role = Role.Button, enabled = enabled, onClick = onClick)
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
@@ -133,7 +136,7 @@ fun NookSeekButton(
         Icon(
             androidx.compose.ui.res.painterResource(seekIconRes(forward, seconds)),
             contentDescription = null,
-            tint = colors.textPrimary,
+            tint = if (enabled) colors.textPrimary else colors.textPrimary.copy(alpha = DISABLED_SEEK_ALPHA),
             modifier = Modifier.size(51.dp * scale),
         )
     }
@@ -172,8 +175,8 @@ fun NookPlayPauseButton(
                     val r = this.size.minDimension / 2f
                     val k = playLight?.playGlow() ?: glowIntensity
                     drawCssShadow(Color.Black.copy(alpha = 0.5f), 24.dp, r, dy = 8.dp)
-                    drawCssShadow(playLight.tintOr(colors.accentStrong).copy(alpha = lit(0.40f * k)), 64.dp, r)
-                    drawCssShadow(playLight.tintOr(colors.accent).copy(alpha = lit(0.65f * k)), 32.dp, r)
+                    drawCssShadow(colors.accentStrong.copy(alpha = lit(0.40f * k)), 64.dp, r)
+                    drawCssShadow(colors.accent.copy(alpha = lit(0.65f * k)), 32.dp, r)
                 }
             }
             .shadow(
@@ -307,6 +310,7 @@ fun PlayPauseGlyph(playing: Boolean, color: Color, disc: Dp) {
 private const val MORPH_CORNER = 2.4f
 
 private const val BUFFERING_GLYPH_ALPHA = 0.6f
+private const val DISABLED_SEEK_ALPHA = 0.38f
 
 /** A 270° arc 3 dp wide, 4 dp inside the disc, turning once a second (5.3). */
 @Composable
@@ -355,6 +359,8 @@ fun NookTransport(
     onSeekForward: () -> Unit,
     modifier: Modifier = Modifier,
     scale: Float = 1f,
+    // Seek buttons apart from Play: a preview of another episode starts it with Play, while seeking means nothing yet.
+    seekEnabled: Boolean = true,
 ) {
     Row(
         modifier,
@@ -362,10 +368,10 @@ fun NookTransport(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val playLight = LocalPlayLight.current
-        NookSeekButton(seekBackSeconds, forward = false, labels.seekBack, onSeekBack, scale = scale, playOnRight = true)
+        NookSeekButton(seekBackSeconds, forward = false, labels.seekBack, onSeekBack, scale = scale, playOnRight = true, enabled = seekEnabled)
         // Each tap sends a wave of light through the reflections (design audit 4.10).
         NookPlayPauseButton(playing, buffering, enabled, if (playing) labels.pause else labels.play, { playLight?.flash(starting = !playing); onPlayPause() }, scale = scale)
-        NookSeekButton(seekForwardSeconds, forward = true, labels.seekForward, onSeekForward, scale = scale, playOnRight = false)
+        NookSeekButton(seekForwardSeconds, forward = true, labels.seekForward, onSeekForward, scale = scale, playOnRight = false, enabled = seekEnabled)
     }
 }
 
@@ -423,7 +429,7 @@ fun NookTimeline(
         modifier
             .fillMaxWidth()
             .height(24.dp * scale)
-            .then(if (enabled) Modifier else Modifier.alpha(0.45f))
+            .previewDimmed(!enabled)
             .semantics {
                 contentDescription = timelineLabel
                 stateDescription = timelineValue
@@ -483,6 +489,24 @@ fun NookTimeline(
         )
     }
 }
+
+/**
+ * Dims a control of an episode that is only previewed, not played (DP-2.2). [Modifier.alpha]
+ * renders into an offscreen buffer the size of the control: the timeline's 24 dp row then cut the
+ * Winter disc at the top and bottom and half the thumb at 0 % and 100 %, and the chapter pill
+ * lost the Play light above it. Here the alpha goes onto each drawing instead, with no clip.
+ */
+fun Modifier.previewDimmed(dimmed: Boolean): Modifier =
+    if (!dimmed) {
+        this
+    } else {
+        graphicsLayer {
+            alpha = PREVIEW_DIM_ALPHA
+            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+        }
+    }
+
+private const val PREVIEW_DIM_ALPHA = 0.45f
 
 /**
  * A chapter boundary within [threshold] of [fraction] pulls the thumb onto itself. The very start
@@ -648,7 +672,7 @@ fun NookChapterPill(
                 if (colors.isDark) {
                     val r = 12.dp.toPx() * scale
                     drawCssShadow(Color.Black.copy(alpha = 0.30f), 12.dp, r, dy = 4.dp)
-                    drawCssShadow(playLight.tintOr(colors.accent).copy(alpha = lit(0.22f * k())), 14.dp, r, dy = (-2).dp)
+                    drawCssShadow(colors.accent.copy(alpha = lit(0.22f * k())), 14.dp, r, dy = (-2).dp)
                 }
             }
             .clip(shape)
@@ -660,15 +684,15 @@ fun NookChapterPill(
                 val focus = Offset(size.width / 2f, -12.dp.toPx())
                 val reach = kotlin.math.hypot(size.width / 2f, size.height + 12.dp.toPx())
                 val cone = Brush.radialGradient(
-                    0f to playLight.tintOr(colors.accent).copy(alpha = lit(0.32f * k())),
-                    0.45f to playLight.tintOr(colors.accent).copy(alpha = lit(0.08f * k())),
+                    0f to colors.accent.copy(alpha = lit(0.32f * k())),
+                    0.45f to colors.accent.copy(alpha = lit(0.08f * k())),
                     0.85f to Color.Transparent,
                     center = focus,
                     radius = reach,
                 )
                 // border-top: 1px accent .7, the other sides the hairline outline.
                 val edge = Brush.verticalGradient(
-                    0f to playLight.tintOr(colors.accent).copy(alpha = lit(0.70f * k())),
+                    0f to colors.accent.copy(alpha = lit(0.70f * k())),
                     0.35f to colors.divider,
                     1f to colors.divider,
                 )
@@ -773,7 +797,7 @@ fun NookActionDock(
                 if (colors.isDark) {
                     val r = 16.dp.toPx() * scale
                     drawCssShadow(Color.Black.copy(alpha = 0.35f), 16.dp, r, dy = 4.dp)
-                    drawCssShadow(playLight.tintOr(colors.accent).copy(alpha = lit(0.12f * dk())), 16.dp, r, dy = (-2).dp)
+                    drawCssShadow(colors.accent.copy(alpha = lit(0.12f * dk())), 16.dp, r, dy = (-2).dp)
                 }
             }
             .shadow(if (colors.isDark) 0.dp else 4.dp, shape, spotColor = colors.accent.copy(alpha = 0.10f), ambientColor = colors.accent.copy(alpha = 0.05f))
@@ -783,14 +807,14 @@ fun NookActionDock(
                 // radial-gradient(circle at 50% -16px, accent .20 0%, accent .03 60%, surface 100%)
                 // and border-top accent .45: the second, weaker reflection of Play.
                 val cone = Brush.radialGradient(
-                    0f to playLight.tintOr(colors.accent).copy(alpha = lit(0.20f * dk())),
-                    0.60f to playLight.tintOr(colors.accent).copy(alpha = lit(0.03f * dk())),
+                    0f to colors.accent.copy(alpha = lit(0.20f * dk())),
+                    0.60f to colors.accent.copy(alpha = lit(0.03f * dk())),
                     1f to Color.Transparent,
                     center = Offset(size.width / 2f, -16.dp.toPx()),
                     radius = kotlin.math.hypot(size.width / 2f, size.height + 16.dp.toPx()),
                 )
                 val edge = Brush.verticalGradient(
-                    0f to playLight.tintOr(colors.accent).copy(alpha = lit(0.45f * dk())),
+                    0f to colors.accent.copy(alpha = lit(0.45f * dk())),
                     0.35f to colors.divider,
                     1f to colors.divider,
                 )
@@ -977,6 +1001,52 @@ fun NookSourceChip(
                 )
             }
         }
+    }
+}
+
+/**
+ * The way back to what plays while Now Playing previews another episode (DP-4.2, X-2). It stands
+ * where the source chip stands, but reads as an action: the label says where it leads, the text
+ * and a hairline are in the accent, and a return arrow closes it. [glyph] shows the playing
+ * episode's state (bars that move while it plays). Never wider than [maxWidth]: the label is cut
+ * with an ellipsis before it reaches the times beside it.
+ */
+@Composable
+fun NookReturnChip(
+    label: String,
+    onClick: () -> Unit,
+    contentDescription: String,
+    maxWidth: Dp,
+    modifier: Modifier = Modifier,
+    scale: Float = 1f,
+    glyph: (@Composable () -> Unit)? = null,
+) {
+    val colors = nook
+    val interaction = remember { MutableInteractionSource() }
+    val pressed = pressScale(interaction)
+    Row(
+        modifier
+            .widthIn(max = maxWidth)
+            .scale(pressed)
+            .height(30.dp * scale)
+            .background(colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.10f), CircleShape)
+            .border(1.dp, colors.accent.copy(alpha = if (colors.isDark) 0.45f else 0.35f), CircleShape)
+            .clickable(interaction, indication = null, role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription }
+            .padding(start = 11.dp * scale, end = 9.dp * scale),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp * scale),
+    ) {
+        glyph?.invoke()
+        Text(
+            label,
+            style = TextStyle(fontFamily = Manrope, fontSize = 12.5.sp * scale, lineHeight = 16.sp * scale, fontWeight = FontWeight(700)),
+            color = colors.accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Icon(NookIcons.ChevronRight, null, tint = colors.accent, modifier = Modifier.size(14.dp * scale))
     }
 }
 

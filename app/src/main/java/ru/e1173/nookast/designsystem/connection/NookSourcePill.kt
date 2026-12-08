@@ -112,6 +112,8 @@ data class PillModel(
     /** The server does not answer, but sound plays. */
     val serverDot: Boolean,
     val description: String,
+    /** The whole episode is in the disk cache: every story's glyph gets the same mark. */
+    val cached: Boolean = false,
 ) {
     /** The badge shows only when nothing else speaks at the right. */
     val hasBadge: Boolean get() = tier != null && tail == null && tone != PillTone.RUN && tone != PillTone.BAD
@@ -163,6 +165,8 @@ fun NookSourcePill(
                 val pieces = mutableListOf(GLYPH * fs)
                 label?.let { pieces += text(it, labelStyle) }
                 when {
+                    // after a label the tail follows a plain space, without the row's gap
+                    tail != null && label != null -> pieces[pieces.lastIndex] = pieces.last() + text(" " + tail, tailStyle)
                     tail != null -> pieces += text(tail, tailStyle)
                     model.hasBadge && (d == 0 || d == 3) -> pieces += badge
                 }
@@ -250,14 +254,18 @@ fun NookSourcePill(
     ) {
         PillGlyph(model, story, palette, fg, Modifier.size(GLYPH * fs))
         if (label != null) {
-            AnimatedContent(
-                targetState = label,
-                transitionSpec = { (slideInVertically(tween(320)) { it } + fadeIn(tween(320))) togetherWith (slideOutVertically(tween(200)) { -it } + fadeOut(tween(200))) },
-                label = "pillLabel",
-            ) { text -> Text(text, style = labelStyle, color = fg, maxLines = 1, softWrap = false) }
+            // The label and its «· 46 %» read as one phrase: a plain space between them, not the row's gap.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AnimatedContent(
+                    targetState = label,
+                    transitionSpec = { (slideInVertically(tween(320)) { it } + fadeIn(tween(320))) togetherWith (slideOutVertically(tween(200)) { -it } + fadeOut(tween(200))) },
+                    label = "pillLabel",
+                ) { text -> Text(text, style = labelStyle, color = fg, maxLines = 1, softWrap = false) }
+                if (tail != null) RollingText(" " + tail, tailStyle, fg)
+            }
         }
         when {
-            tail != null -> RollingText(tail, tailStyle, fg)
+            tail != null && label == null -> RollingText(tail, tailStyle, fg)
             showBadge -> QualityBadge(model.tier!!, palette, badgeStyle, fs)
         }
     }
@@ -340,7 +348,7 @@ fun PillGlyph(model: PillModel, story: ConnectionStory, palette: ConnectionPalet
         null
     }
     val runway by animateFloatAsState(model.runway ?: 0f, tween(900, easing = LinearEasing), label = "pillRunway")
-    val tint = if (model.glyph == GlyphKind.LOCAL) palette.scene.ok else color
+    val tint = if (model.glyph == GlyphKind.LOCAL || model.cached) palette.scene.ok else color
     Canvas(modifier) {
         val k = size.width / 20f
         scale(k, k, Offset.Zero) {
@@ -367,6 +375,7 @@ fun PillGlyph(model: PillModel, story: ConnectionStory, palette: ConnectionPalet
                 drawCircle(palette.card, 3f, Offset(17f, 3.4f))
                 drawCircle(palette.scene.bad, 2.4f, Offset(17f, 3.4f))
             }
+            if (model.cached) cachedMark(Offset(15.6f, 15.6f), 4.6f, palette.scene.ok, palette.card, layers = 1)
         }
     }
 }

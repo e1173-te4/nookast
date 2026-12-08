@@ -100,6 +100,20 @@ object ArtworkImages {
     fun peek(context: Context, url: String, maxPx: Int): Bitmap? =
         loader(context).memoryCache?.get(memoryKey(url, maxPx))?.image?.toBitmap()
 
+    private val fallbacks = ArtworkFallbacks()
+
+    /** The cover of [sources] (own URL first, podcast cover second) already in memory (R-06). */
+    fun peekFirst(context: Context, sources: List<String>, maxPx: Int): Bitmap? =
+        fallbacks.peek(sources) { peek(context, it, maxPx) }
+
+    /** A fallback of [sources] in memory to hold while the first loads ([ArtworkFallbacks.interim]). */
+    fun peekInterim(context: Context, sources: List<String>, maxPx: Int): Bitmap? =
+        fallbacks.interim(sources) { peek(context, it, maxPx) }
+
+    /** The first of [sources] that decodes; the podcast cover only when the own one fails (P-16). */
+    suspend fun loadFirst(context: Context, sources: List<String>, maxPx: Int): Bitmap? =
+        fallbacks.load(sources) { load(context, it, maxPx) }
+
     private const val MEMORY_SHARE = 0.2
 }
 

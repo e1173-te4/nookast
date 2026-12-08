@@ -1,5 +1,6 @@
 package ru.e1173.nookast.data.remote
 
+import ru.e1173.nookast.data.local.boundedDescription
 import ru.e1173.nookast.core.network.HttpClients
 import java.io.IOException
 import okhttp3.OkHttpClient
@@ -93,7 +94,7 @@ class PodcastCatalogClient(
                             podcastId = podcastId,
                             name = item.optNonNullString("podcastname", "name"),
                             artworkUrl = item.optNonNullString("artworkurl", "artwork_url"),
-                            description = item.optNonNullString("description"),
+                            description = item.optNonNullString("description").boundedDescription(),
                             episodeCount = item.optNullableInt("episodecount")
                                 ?.takeIf { it >= 0 },
                             episodesPlayed = item.optInt("episodes_played", 0).coerceAtLeast(0),

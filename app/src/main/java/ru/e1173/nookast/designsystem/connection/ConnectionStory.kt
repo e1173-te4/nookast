@@ -48,7 +48,7 @@ data class SceneModel(
     val filling: Boolean,
     val level: RunwayLevel,
     val bandwidthMbps: Float,
-    /** 0…1: how lively the stream is (how many couriers). */
+    /** 0…1: whether sound streams (0: no couriers); how many come is up to the eased pace. */
     val flow: Float,
     /** The server's download of the episode, in percent, while it runs. */
     val fetchPercent: Int?,
@@ -58,6 +58,10 @@ data class SceneModel(
     val shareLeft: Float,
     val running: Boolean,
     val focus: SceneFocus?,
+    /** The rescue waits: the server takes the file from the host before it sends a byte (no percent). */
+    val serverFetching: Boolean = false,
+    /** The whole episode is in the disk cache: it plays without the network (Q-30). */
+    val cached: Boolean = false,
 )
 
 /** The scheme's words: two corners, the bottom line (rotating every 3.2 s) and the vessel's number. */
@@ -80,10 +84,21 @@ class SceneEnv(
     val colors: SceneColors,
     /** The font scale the corner words grow with, at most 1.3: the quiet zones grow with it. */
     val fontScale: Float = 1f,
+    /**
+     * The flow clock, in seconds: it runs [pace] times faster than [t]. Whatever moves with the stream
+     * (couriers, wind, current) reads it, so a change of speed never makes them jump.
+     */
+    val drift: Float = t,
+    /** How fast the stream looks, 1…[MAX_FLOW_PACE]; eased, never a jump. */
+    val pace: Float = 1f,
+    /** How full the vessel looks, 0…1: the buffer, eased while the scene moves. */
+    val vessel: Float = vesselFraction(model),
 ) {
     val dark: Boolean get() = colors.dark
     val local: Boolean get() = model.local
-    val offline: Boolean get() = model.net == LinkState.FAIL
+
+    /** No internet, and it matters: a fully cached episode plays on without it, so its scene stays calm. */
+    val offline: Boolean get() = model.net == LinkState.FAIL && !model.cached
 
     /** The ink the story draws its world with: a little lighter than the text at night. */
     val ink: Color get() = if (colors.dark) Color(0xFFF3F0FF) else colors.ink
@@ -177,3 +192,39 @@ object ConnectionStories {
 
     fun byId(id: String?): ConnectionStory = all.firstOrNull { it.id == id } ?: default
 }
+
+/**
+ * The stream's pace for a bandwidth: 1 when it trickles, rising softly and levelling off at
+ * [MAX_FLOW_PACE]. A fast download must not make the couriers flicker, so the pace saturates early.
+ */
+fun flowPace(mbps: Float): Float {
+    if (mbps.isNaN() || mbps <= 0f) return 1f
+    return 1f + (MAX_FLOW_PACE - 1f) * (1f - kotlin.math.exp(-mbps / FLOW_PACE_MBPS))
+}
+
+/** How much of courier [slot] (0 until [COURIER_SLOTS]) is there at [pace]: slot 0 always, the rest grow in. */
+fun courierPresence(pace: Float, slot: Int): Float {
+    val lively = ((pace - 1f) / (MAX_FLOW_PACE - 1f)).coerceIn(0f, 1f)
+    return (1f + (COURIER_SLOTS - 1) * lively - slot).coerceIn(0f, 1f)
+}
+
+/** The most couriers on a route at once. */
+const val COURIER_SLOTS = 3
+
+/**
+ * One frame of easing [current] toward [target], with a time constant of [FLOW_PACE_EASE_S]: two thirds
+ * of the way in 1.2 s, nearly all of it in 3.6 s. A frame longer than 0.25 s counts as 0.25 s.
+ */
+fun easePace(current: Float, target: Float, dtSeconds: Float): Float {
+    val k = 1f - kotlin.math.exp(-dtSeconds.coerceIn(0f, .25f) / FLOW_PACE_EASE_S)
+    return current + (target - current) * k
+}
+
+/** The stream never looks more than this many times faster than a trickle. */
+const val MAX_FLOW_PACE = 1.8f
+
+/** The bandwidth at which the pace has covered about two thirds of its way up. */
+private const val FLOW_PACE_MBPS = 4f
+
+/** The time constant of a change of pace. */
+private const val FLOW_PACE_EASE_S = 1.2f

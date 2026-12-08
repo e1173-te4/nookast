@@ -1,7 +1,5 @@
 package ru.e1173.nookast.ui
 
-import kotlinx.coroutines.flow.collectLatest
-import androidx.lifecycle.repeatOnLifecycle
 import ru.e1173.nookast.designsystem.playerDismissLayer
 import ru.e1173.nookast.designsystem.NookTextField
 import ru.e1173.nookast.designsystem.NookButton
@@ -77,6 +75,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.stringResource
@@ -159,6 +158,18 @@ fun NookastRoot(
     var handledOpenNowPlayingRequest by rememberSaveable { mutableLongStateOf(0L) }
     // Plan 5.1: one back stack per tab instead of loose flags (U-11).
     val navigator = rememberAppNavigator()
+    // Episode-list anchors of the open podcast pages (audit DP-4.3); a page closed in every tab
+    // forgets its anchor, so opening it again starts at the top.
+    val podcastScrollAnchors = androidx.compose.runtime.saveable.rememberSaveable(saver = PodcastScrollAnchors.Saver) { PodcastScrollAnchors() }
+    val openPodcastIds = AppNavigator.PrimaryTabs
+        .flatMap { navigator.stack(it) }
+        .mapNotNullTo(mutableSetOf()) { (it as? Route.Podcast)?.podcastId }
+    androidx.compose.runtime.SideEffect { podcastScrollAnchors.retain(openPodcastIds) }
+    // Back at the root of Podcasts, Feed or Up next goes Home as AppNavigator.pop() says;
+    // NavDisplay leaves it to the system, which closed the app (audit DP-4.1, 8.12.2026). Declared
+    // first, so even after the activity is recreated every screen, player and selection handler
+    // registered later outranks it.
+    BackHandler(enabled = navigator.backGoesHome) { navigator.pop() }
     val selectedPodcastId = (navigator.stack(AppDestination.PODCASTS).last() as? Route.Podcast)?.podcastId
     val openPlaylistId = (navigator.top as? Route.Playlist)?.playlistId
     // Episodes opened as cards, by id; after process death the card finds its episode in the lists.
@@ -240,20 +251,6 @@ fun NookastRoot(
         }
         if (state.stage == LoginStage.CONNECTED && selectedDestination == AppDestination.PODCASTS) {
             queueViewModel.refreshPodcastCatalogIfStale()
-        }
-    }
-
-    LaunchedEffect(
-        state.stage,
-        queueState.entries,
-        playbackState.currentEpisodeId,
-        playbackState.isConnected,
-    ) {
-        if (state.stage == LoginStage.CONNECTED &&
-            playbackState.isConnected &&
-            playbackState.currentEpisodeId != null
-        ) {
-            playbackViewModel.synchronizeQueue(queueState.entries)
         }
     }
 
@@ -366,6 +363,7 @@ fun NookastRoot(
     }
     CompositionLocalProvider(
         LocalTopInset provides topInset,
+        LocalPodcastScrollAnchors provides podcastScrollAnchors,
         LocalGlassVeil provides rootBackground,
         LocalPlaybackPosition provides playbackViewModel.position.collectAsStateWithLifecycle(),
         ru.e1173.nookast.designsystem.LocalNookastColors provides skyColors,
@@ -454,6 +452,23 @@ fun NookastRoot(
                 val miniBarShown = currentEpisodeId != null ||
                     // The Up Next tab is the queue itself.
                     queueState.entries.isNotEmpty() && selectedDestination != AppDestination.QUEUE
+                // The floating bar's real height (design audit DP-1): it grows with the font, the large
+                // controls and the seek buttons, so a guessed constant left the last row of a long list
+                // under it. The last measured height stays while the expanded player hides the bar, so a
+                // list does not jump when the player closes.
+                var miniBarHeight by remember { mutableStateOf<androidx.compose.ui.unit.Dp?>(null) }
+                val miniBarDensity = LocalDensity.current
+                // Room the bottom chrome takes over the content, counted once: the navigation bar, the
+                // 8 dp gap and the floating bar. The system navigation area is outside this box already
+                // (safeDrawing padding above). Content still runs under the chrome; this only lets the
+                // last row scroll fully clear of it.
+                val bottomChrome = androidx.compose.runtime.rememberUpdatedState(
+                    navigationBarHeight + if (miniBarShown) {
+                        8.dp + (miniBarHeight ?: if (largeControls) 88.dp else 70.dp)
+                    } else {
+                        8.dp
+                    },
+                )
                 val queueEntry = queueState.entries.firstOrNull { it.episodeId == currentEpisodeId }
                 // The playing episode keeps its details after it leaves the queue: marked played near the end
                 // by the server's rule, it is still being listened to (user, 11.11.2026: its description and
@@ -532,16 +547,12 @@ fun NookastRoot(
 
                 // Content runs under the navigation bar and the mini-player, which blur it like
                 // Telegram does (APK-3.6 review: an opaque band cut the list off). The space they
-                // take is added inside the scroll or handed to lazy lists as LocalBottomInset.
+                // take is added inside the scroll or handed to lazy lists as LocalBottomInset, never both.
                 val bottomInset = if (
                     state.stage == LoginStage.CONNECTED &&
                     selectedDestination != AppDestination.SETTINGS
                 ) {
-                    navigationBarHeight + if (miniBarShown) {
-                        if (largeControls) 96.dp else 78.dp
-                    } else {
-                        8.dp
-                    }
+                    bottomChrome.value
                 } else {
                     0.dp
                 }
@@ -583,11 +594,9 @@ fun NookastRoot(
                             else -> contentPadding
                         },
                         verticalPadding = if (split || destination in setOf(AppDestination.PODCASTS, AppDestination.FEED)) 0.dp else contentPadding,
-                        bottomInset = if (route is Route.Settings) 0.dp else navigationBarHeight + if (miniBarShown) {
-                            if (largeControls) 96.dp else 78.dp
-                        } else {
-                            8.dp
-                        },
+                        // Read from the State when the frame is built, so a list already on screen follows a
+                        // new bar height (font size, bar shown or hidden) without being reopened.
+                        bottomInset = if (route is Route.Settings) 0.dp else bottomChrome.value,
                         ownTopBar = ownBar,
                     )
                 }
@@ -914,44 +923,12 @@ fun NookastRoot(
                             slideOutVertically(ru.e1173.nookast.designsystem.NookMotion.settle()) { it / 6 },
                         modifier = Modifier.fillMaxSize().playerDismissLayer(playerDismiss),
                     ) {
-                        // The single light of Play in the open player (design audit 4.5).
-                        // «Light follows the voice» (design audit 5.8): only with its switch, while playing, in the
-                        // open player, without «remove animations» or the power saver; otherwise 1.
-                        val calmMotion = ru.e1173.nookast.designsystem.rememberReducedMotion()
-                        val powerSave = ru.e1173.nookast.designsystem.rememberPowerSaveMode()
-                        val voiceAllowed = displayPreferences.voiceLight && shownState.isPlaying && !calmMotion && !powerSave
-                        // The level of what is audible now; off or unknown, the light returns to rest over the
-                        // envelope's 300 ms release instead of jumping (the switch acts at once).
-                        val voiceFactor = remember { androidx.compose.animation.core.Animatable(1f) }
-                        val voiceLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-                        LaunchedEffect(voiceAllowed, voiceLifecycle) {
-                            if (!voiceAllowed) {
-                                voiceFactor.animateTo(1f, androidx.compose.animation.core.tween(VOICE_RELEASE_MS))
-                                return@LaunchedEffect
-                            }
-                            // Only while the screen is visible; each step glides over 60 ms (review of audit 5).
-                            voiceLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-                                ru.e1173.nookast.player.VoiceLevel.level.collectLatest { level ->
-                                    if (level == null) {
-                                        voiceFactor.animateTo(1f, androidx.compose.animation.core.tween(VOICE_RELEASE_MS))
-                                    } else {
-                                        voiceFactor.animateTo(VOICE_BASE + VOICE_SWING * level, androidx.compose.animation.core.tween(VOICE_STEP_MS))
-                                    }
-                                }
-                            }
-                        }
-                        // DEC-069: the light takes the cover's colour; at the buffer line amber (3.2 s), nearly empty coral (2.4 s).
-                        val lightPalette = rememberConnectionPalette(shownState.artworkUrl)
+                        // The single light of Play in the open player (design audit 4.5), always in the accent
+                        // (user, 22.11.2026). At the buffer line it breathes slower (DEC-069): 3.2 s, 2.4 s nearly empty.
                         val runwayLine = shownState.runway
                         val playLight = ru.e1173.nookast.designsystem.rememberPlayLight(
                             shownState.isPlaying,
                             shownState.isBuffering,
-                            voice = { voiceFactor.value },
-                            tint = when {
-                                runwayLine.shown && runwayLine.critical -> lightPalette.scene.bad
-                                runwayLine.shown -> lightPalette.warn
-                                else -> lightPalette.cover
-                            },
                             alertBreathMs = when {
                                 !runwayLine.shown -> null
                                 runwayLine.critical -> 2_400
@@ -1030,7 +1007,10 @@ fun NookastRoot(
                                 onMarkEpisodePlayed = queueViewModel::markEpisodePlayed,
                                 onDownloadCurrent = {
                                     (previewEntry ?: currentEntry)?.let(queueViewModel::downloadEpisode)
-                                        ?: playbackViewModel.downloadCurrentEpisode()
+                                        ?: run {
+                                            playbackViewModel.downloadCurrentEpisode()
+                                            queueViewModel.followDownload(currentEpisodeId)
+                                        }
                                 },
                                 onDeleteCurrentDownload = {
                                     queueViewModel.removeEpisodeDownload(previewEntry?.episodeId ?: currentEpisodeId)
@@ -1070,7 +1050,11 @@ fun NookastRoot(
                             // Floating card across the whole width, 8 dp from the sides on every screen (user,
                             // 29.10.2026: wider), 8 dp above the navigation.
                             .padding(start = 8.dp, end = 8.dp, bottom = navigationBarHeight + 8.dp)
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            // The bar alone, without the padding above: see bottomChrome.
+                            .onSizeChanged { size ->
+                                if (size.height > 0) miniBarHeight = with(miniBarDensity) { size.height.toDp() }
+                            },
                     ) {
                         if (currentEpisodeId != null) androidx.compose.runtime.CompositionLocalProvider(
                             ru.e1173.nookast.designsystem.LocalCoverTransition provides ru.e1173.nookast.designsystem.NookCoverTransition(coverScope, this),
@@ -1496,7 +1480,3 @@ private fun copyDeviceReport(context: Context, report: String) {
 }
 
 private const val PLAYER_EXIT_SETTLE_MS = 600L
-private const val VOICE_BASE = 0.85f
-private const val VOICE_SWING = 0.15f
-private const val VOICE_RELEASE_MS = 300
-private const val VOICE_STEP_MS = 60

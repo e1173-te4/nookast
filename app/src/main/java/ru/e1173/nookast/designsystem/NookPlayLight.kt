@@ -9,14 +9,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.layout.boundsInRoot
@@ -27,36 +24,32 @@ import kotlinx.coroutines.launch
 
 /**
  * The single light of Play in the open player (design audit 4.5, DEC-058). Night themes only; the
- * colour is the accent under the sky. Values: [light] 1 playing / 0 paused (300 ms), a [pulse] on
- * each Play/Pause tap that reaches the reflections later the farther they are (4.10), [breath] while
- * buffering longer than 400 ms (4.11) and [voice] (5.8, 1 until then).
+ * colour is always the accent (the cover's colour and the voice light were withdrawn by the user,
+ * 22.11.2026). Values: [light] 1 playing / 0 paused (300 ms), a [pulse] on each Play/Pause tap that
+ * reaches the reflections later the farther they are (4.10) and [breath] while buffering longer than
+ * 400 ms (4.11) or, slower, at the buffer line (DEC-069).
  *
- * Play's own glow is (0.55 + 0.45 · light) · (1 + pulse) · breath · voice; a reflection is
- * (0.5 + 0.5 · light) · (1 + its delayed pulse) · breath · voice. Callers keep alphas within 1.
+ * Play's own glow is (0.55 + 0.45 · light) · (1 + pulse) · breath; a reflection is
+ * (0.5 + 0.5 · light) · (1 + its delayed pulse) · breath. Callers keep alphas within 1.
  */
 @Stable
 class PlayLight internal constructor(
     private val lightState: State<Float>,
     private val breathState: State<Float>,
-    private val voiceSource: State<() -> Float>,
     private val pulses: Map<Int, Animatable<Float, *>>,
     private val scope: CoroutineScope,
     private val reducedMotion: Boolean,
-    private val tintState: State<androidx.compose.ui.graphics.Color> = mutableStateOf(androidx.compose.ui.graphics.Color.Unspecified),
 ) {
     val light: Float get() = lightState.value
 
-    /** The light's colour (DEC-069): the cover's, amber at the buffer line, coral when it is nearly empty; Unspecified keeps the accent. */
-    val tint: androidx.compose.ui.graphics.Color get() = tintState.value
     val breath: Float get() = breathState.value
-    val voice: Float get() = voiceSource.value()
     fun pulse(delayMs: Int): Float = pulses[delayMs]?.value ?: 0f
 
     /** Play's own glow factor (1 while playing at rest). */
-    fun playGlow(): Float = (0.55f + 0.45f * light) * (1f + pulse(PlayLightDelay.PLAY)) * breath * voice
+    fun playGlow(): Float = (0.55f + 0.45f * light) * (1f + pulse(PlayLightDelay.PLAY)) * breath
 
     /** A reflection's factor (1 while playing at rest, 0.5 paused). */
-    fun reflection(delayMs: Int): Float = (0.5f + 0.5f * light) * (1f + pulse(delayMs)) * breath * voice
+    fun reflection(delayMs: Int): Float = (0.5f + 0.5f * light) * (1f + pulse(delayMs)) * breath
 
     /** The wave of a Play/Pause tap (4.10): 0.5 when playback starts, 0.25 when it pauses (raised from 0.35 / 0.15: the pause wave was hidden by the dimming on frames, 13.11.2026). */
     fun flash(starting: Boolean) {
@@ -93,17 +86,11 @@ val LocalPlayLight = compositionLocalOf<PlayLight?> { null }
 /** Keep a light's alpha within 1 after the pulse lifted it. */
 fun lit(alpha: Float): Float = alpha.coerceIn(0f, 1f)
 
-/** The light's colour, or [fallback] (the accent) when it has none. */
-fun PlayLight?.tintOr(fallback: androidx.compose.ui.graphics.Color): androidx.compose.ui.graphics.Color =
-    this?.tint?.takeIf { it.isSpecified }?.copy(alpha = fallback.alpha) ?: fallback
-
 @Composable
 fun rememberPlayLight(
     playing: Boolean,
     buffering: Boolean,
-    voice: () -> Float = { 1f },
-    tint: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified,
-    /** At the buffer line the light breathes slower (DEC-069): 3.2 s amber, 2.4 s coral; null otherwise. */
+    /** At the buffer line the light breathes slower (DEC-069): 3.2 s, 2.4 s when nearly empty; null otherwise. */
     alertBreathMs: Int? = null,
 ): PlayLight {
     val reduced = rememberReducedMotion()
@@ -136,21 +123,13 @@ fun rememberPlayLight(
             }
         }
     }
-    // Read while drawing: the voice moves the glow without recomposing the player (5.8).
-    val voiceState = rememberUpdatedState(voice)
     val scope = rememberCoroutineScope()
     val pulses = remember {
         listOf(PlayLightDelay.PLAY, PlayLightDelay.SEEK, PlayLightDelay.CHAPTER, PlayLightDelay.DOCK)
             .associateWith { Animatable(0f) }
     }
     val breathState = remember { derivedBreath(breath) }
-    val tintState = androidx.compose.animation.animateColorAsState(
-        if (tint.isSpecified) tint else androidx.compose.ui.graphics.Color.Transparent,
-        NookMotion.slow(),
-        label = "playLightTint",
-    )
-    val shownTint = remember(tint.isSpecified) { derivedStateOf { if (tint.isSpecified) tintState.value else androidx.compose.ui.graphics.Color.Unspecified } }
-    return remember(reduced, shownTint) { PlayLight(light, breathState, voiceState, pulses, scope, reduced, shownTint) }
+    return remember(reduced) { PlayLight(light, breathState, pulses, scope, reduced) }
 }
 
 private fun derivedBreath(breath: Animatable<Float, *>): State<Float> = object : State<Float> {
@@ -174,7 +153,7 @@ fun androidx.compose.ui.Modifier.seekPlayReflection(playOnRight: Boolean): andro
     val colors = LocalNookastColors.current
     val light = LocalPlayLight.current
     if (light == null || !colors.isDark) return this
-    val accent = light.tintOr(colors.accent)
+    val accent = colors.accent
     return drawBehind {
         val k = light.reflection(PlayLightDelay.SEEK)
         val r = size.minDimension / 2f

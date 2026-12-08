@@ -33,8 +33,8 @@ import ru.e1173.nookast.player.QuickCheck
 import ru.e1173.nookast.player.StreamReachability
 import kotlin.math.roundToInt
 
-/** The nine states of the source card and pill (DEC-069). */
-enum class SourceState { OK, CHECKING, BLOCKED, DOWNLOADING, SERVER_COPY, RESCUE, SERVER_DOWN, OFFLINE, LOCAL }
+/** The states of the source card and pill (DEC-069; CACHED: user, 6.12.2026, Q-30). */
+enum class SourceState { OK, CHECKING, BLOCKED, DOWNLOADING, SERVER_COPY, RESCUE, SERVER_DOWN, OFFLINE, LOCAL, CACHED }
 
 /** The player's actions the pill and the card need, from the root where the player lives. */
 class SourceActions(
@@ -46,17 +46,24 @@ class SourceActions(
 
 val LocalSourceActions = compositionLocalOf<SourceActions?> { null }
 
-/** Which of the nine states the player is in; [reach] is the settled reachability the pill shows. */
+/** Which state the player is in; [reach] is the settled reachability the pill shows. */
 internal fun sourceState(s: PlaybackUiState, reach: StreamReachability): SourceState {
     val p = s.probes
     val fromServer = s.isServerCopySource || s.isUsingPinePodsFallback
+    // Sound that came is fresher evidence than one probe: a probe that timed out on a redirect chain
+    // does not call a host that plays blocked, nor a host a fully cached episode no longer needs.
+    // Only the player's own wait (originStalled) says so then.
+    val probeCounts = !s.sourceAnswered && !s.streamFullyCached
     return when {
         s.isLocalSource -> SourceState.LOCAL
+        // The whole host file is in the disk cache: it plays without the network and asks no one (Q-30).
+        // A download to the server outranks it: the transfer is what moves on the scheme then.
+        s.streamFullyCached && !fromServer && s.serverDownload !is ServerDownloadProgress.Running -> SourceState.CACHED
         p.internet.status == ProbeStatus.FAIL -> SourceState.OFFLINE
         s.serverDownload is ServerDownloadProgress.Running -> SourceState.DOWNLOADING
         s.isServerCopySource -> SourceState.SERVER_COPY
         s.isUsingPinePodsFallback -> SourceState.RESCUE
-        !fromServer && (p.origin.status == ProbeStatus.FAIL || s.originStalled || reach == StreamReachability.UNAVAILABLE) -> SourceState.BLOCKED
+        !fromServer && (s.originStalled || probeCounts && (p.origin.status == ProbeStatus.FAIL || reach == StreamReachability.UNAVAILABLE)) -> SourceState.BLOCKED
         reach == StreamReachability.CHECKING || reach == StreamReachability.IDLE -> SourceState.CHECKING
         p.server.status == ProbeStatus.FAIL -> SourceState.SERVER_DOWN
         else -> SourceState.OK
@@ -78,19 +85,30 @@ private fun link(node: NodeProbe, fallback: LinkState): LinkState = when (node.s
     ProbeStatus.UNKNOWN -> fallback
 }
 
+/**
+ * The rescue waits: PinePods sends nothing until it has the whole file from the host (0.9.2,
+ * handlers/episodes.rs:362), and again after a seek past what came.
+ */
+internal fun serverFetching(s: PlaybackUiState, state: SourceState): Boolean =
+    state == SourceState.RESCUE && s.isPlaying && s.bufferedAheadMs <= 0L && s.probes.server.status != ProbeStatus.FAIL
+
 internal fun sceneModel(s: PlaybackUiState, state: SourceState, focus: SceneFocus?): SceneModel {
     val p = s.probes
     val local = state == SourceState.LOCAL
+    val cached = state == SourceState.CACHED
     val fromServer = state == SourceState.SERVER_COPY || state == SourceState.RESCUE
     val net = if (local) LinkState.NA else link(p.internet, if (state == SourceState.OFFLINE) LinkState.FAIL else if (state == SourceState.CHECKING) LinkState.RUNNING else LinkState.OK)
     val server = if (local) LinkState.NA else link(p.server, if (state == SourceState.SERVER_DOWN) LinkState.FAIL else if (state == SourceState.CHECKING) LinkState.RUNNING else LinkState.OK)
     val host = when {
         local -> LinkState.NA
         state == SourceState.BLOCKED || state == SourceState.DOWNLOADING || state == SourceState.RESCUE -> if (p.origin.status == ProbeStatus.RUNNING) LinkState.RUNNING else LinkState.FAIL
+        // The cache needs no host; a probe's failure does not outweigh sound that came from it (see sourceState).
+        cached || !fromServer && p.origin.status == ProbeStatus.FAIL && s.sourceAnswered -> if (p.origin.status == ProbeStatus.RUNNING) LinkState.RUNNING else LinkState.OK
         else -> link(p.origin, if (state == SourceState.CHECKING) LinkState.RUNNING else LinkState.OK)
     }
     val mbps = s.bandwidthBitsPerSecond / 1e6f
-    val flows = s.isPlaying && !s.isBuffering && state !in setOf(SourceState.BLOCKED, SourceState.DOWNLOADING, SourceState.OFFLINE, SourceState.LOCAL)
+    val serverFetching = serverFetching(s, state)
+    val flows = s.isPlaying && !s.isBuffering && !serverFetching && state !in setOf(SourceState.BLOCKED, SourceState.DOWNLOADING, SourceState.OFFLINE, SourceState.LOCAL, SourceState.CACHED)
     return SceneModel(
         net = net,
         netMs = p.internet.latencyMs,
@@ -103,7 +121,7 @@ internal fun sceneModel(s: PlaybackUiState, state: SourceState, focus: SceneFocu
         runwaySeconds = s.bufferedAheadMs / 1000f,
         filling = state == SourceState.CHECKING,
         level = when {
-            local -> RunwayLevel.FULL
+            local || cached -> RunwayLevel.FULL
             s.runway.shown && s.runway.critical -> RunwayLevel.CRIT
             s.runway.shown -> RunwayLevel.WARN
             else -> RunwayLevel.NORMAL
@@ -111,6 +129,8 @@ internal fun sceneModel(s: PlaybackUiState, state: SourceState, focus: SceneFocu
         bandwidthMbps = mbps,
         flow = if (flows) (if (mbps > 0f) (mbps / 5f).coerceIn(.3f, 1f) else .4f) else 0f,
         fetchPercent = (s.serverDownload as? ServerDownloadProgress.Running)?.percent,
+        serverFetching = serverFetching,
+        cached = cached,
         offer = state == SourceState.BLOCKED && server == LinkState.OK && !s.isOnServer,
         shareLeft = if (s.durationMs > 0) ((s.durationMs - s.positionMs).toFloat() / s.durationMs).coerceIn(0f, 1f) else .9f,
         running = p.running || state == SourceState.CHECKING,
@@ -172,8 +192,10 @@ private fun Resources.speedLines(s: PlaybackUiState, story: ConnectionStory): Li
 internal fun sceneLabels(r: Resources, s: PlaybackUiState, state: SourceState, scene: SceneModel, story: ConnectionStory, nowMs: Long): SceneLabels {
     val local = state == SourceState.LOCAL
     val offline = scene.net == LinkState.FAIL
+    // A fully cached episode needs no network: its absence is calm, not a fault (curator round 2).
+    val calm = offline && scene.cached
     val topLeft = when {
-        local -> r.getString(R.string.src_scene_no_network)
+        local || calm -> r.getString(R.string.src_scene_no_network)
         offline -> r.getString(R.string.src_scene_offline, r.getString(story.strings.offlineWord))
         scene.net == LinkState.RUNNING || scene.netMs == null -> r.getString(R.string.src_scene_internet_checking)
         else -> r.getString(R.string.src_scene_internet, scene.netMs.toInt())
@@ -189,7 +211,9 @@ internal fun sceneLabels(r: Resources, s: PlaybackUiState, state: SourceState, s
     }
     val bottom = when {
         local -> listOf(r.getString(R.string.src_scene_local))
+        scene.cached -> listOf(r.getString(R.string.src_scene_cached))
         scene.fetchPercent != null -> listOf(r.getString(R.string.src_scene_fetching, scene.fetchPercent))
+        scene.serverFetching && !offline && scene.server == LinkState.OK -> listOf(r.getString(R.string.src_scene_fetching_wait))
         scene.offer -> listOf(r.getString(R.string.src_scene_can_fetch))
         scene.flow > 0f && scene.net == LinkState.OK -> r.speedLines(s, story)
         else -> emptyList()
@@ -197,17 +221,17 @@ internal fun sceneLabels(r: Resources, s: PlaybackUiState, state: SourceState, s
     val runway = (s.bufferedAheadMs / 1000).coerceAtLeast(0)
     return SceneLabels(
         topLeft = topLeft,
-        topLeftBad = offline,
+        topLeftBad = offline && !calm,
         topLeftWide = offline || local,
         topRight = topRight,
         bottom = bottom,
-        bottomMuted = local,
+        bottomMuted = local || scene.cached,
         vesselValue = when {
-            local -> clock(s.durationMs / 1000)
+            local || scene.cached -> clock(s.durationMs / 1000)
             scene.filling -> "…"
             else -> r.runwayText(runway)
         },
-        vesselCaption = r.getString(if (local) R.string.src_vessel_all else R.string.src_vessel_buffer),
+        vesselCaption = r.getString(if (local || scene.cached) R.string.src_vessel_all else R.string.src_vessel_buffer),
     )
 }
 
@@ -221,6 +245,7 @@ private val TITLES = mapOf(
     SourceState.SERVER_DOWN to R.string.src_title_server_down,
     SourceState.OFFLINE to R.string.src_title_offline,
     SourceState.LOCAL to R.string.src_title_local,
+    SourceState.CACHED to R.string.src_title_cached,
 )
 
 private val WHYS = mapOf(
@@ -233,11 +258,13 @@ private val WHYS = mapOf(
     SourceState.SERVER_DOWN to R.string.src_why_server_down,
     SourceState.OFFLINE to R.string.src_why_offline,
     SourceState.LOCAL to R.string.src_why_local,
+    SourceState.CACHED to R.string.src_why_cached,
 )
 
 /** Every explanation of the current language, for the line count that suits them all. */
 internal fun Resources.allWhys(): List<Pair<String, Boolean>> =
-    WHYS.map { (state, id) -> getString(id) to (state == SourceState.SERVER_COPY) } + (getString(R.string.src_why_always) to true)
+    WHYS.map { (state, id) -> getString(id) to (state == SourceState.SERVER_COPY) } +
+        (getString(R.string.src_why_always) to true) + (getString(R.string.src_why_cached_host_down) to false)
 
 internal fun Resources.cardModel(
     s: PlaybackUiState,
@@ -254,6 +281,7 @@ internal fun Resources.cardModel(
     val why = when {
         repeat && s.alwaysViaServer -> getString(R.string.src_why_always)
         state == SourceState.SERVER_COPY && !repeat -> getString(R.string.src_why_rescue)
+        state == SourceState.CACHED && (s.cachedHostDown || s.probes.origin.status == ProbeStatus.FAIL) -> getString(R.string.src_why_cached_host_down)
         else -> getString(WHYS.getValue(state))
     }
     val subtitle = when {
@@ -261,10 +289,14 @@ internal fun Resources.cardModel(
         scene.fromServer -> getString(R.string.src_sub_copy, s.serverHost.ifBlank { "PinePods" })
         else -> getString(R.string.src_sub_rss, s.originHost.ifBlank { s.streamHost })
     }
+    // Without the internet neither the server nor the host can be asked: their old answers and the retries'
+    // blinking between «no answer» and «—» say nothing (curator round 2).
+    val asked = scene.net != LinkState.FAIL
     val ms = { link: LinkState, value: Long?, none: Int ->
-        when (link) {
-            LinkState.OK -> value?.let { getString(R.string.src_ms, it.toInt()) } ?: "—"
-            LinkState.FAIL -> getString(none)
+        when {
+            none == R.string.src_desc_no_answer && !asked -> "—"
+            link == LinkState.OK -> value?.let { getString(R.string.src_ms, it.toInt()) } ?: "—"
+            link == LinkState.FAIL -> getString(none)
             else -> "—"
         }
     }
@@ -273,7 +305,7 @@ internal fun Resources.cardModel(
         ms(scene.net, scene.netMs, R.string.src_desc_none),
         ms(scene.server, scene.serverMs, R.string.src_desc_no_answer),
         ms(scene.host, scene.hostMs, R.string.src_desc_no_answer),
-        if (scene.local) getString(R.string.src_desc_whole) else runwayText((s.bufferedAheadMs / 1000).coerceAtLeast(0)),
+        if (scene.local || scene.cached) getString(R.string.src_desc_whole) else runwayText((s.bufferedAheadMs / 1000).coerceAtLeast(0)),
     )
     val history = focus?.let {
         val node = when (it) {
@@ -325,7 +357,8 @@ internal fun Resources.cardModel(
         sceneDescription = description,
         history = history,
         slot = slot,
-        intro = if (introSeen) null else getString(story.strings.intro),
+        // The hint tells how sound travels: over a scheme where nothing travels it would cover the words.
+        intro = if (introSeen || scene.cached || scene.local) null else getString(story.strings.intro),
         introClose = getString(R.string.src_intro_close),
     )
 }
@@ -340,10 +373,16 @@ internal fun Resources.pillModel(s: PlaybackUiState, state: SourceState, quick: 
         SourceState.BLOCKED -> { label = getString(R.string.src_pill_host_down); short = getString(R.string.src_pill_host_down_short); tone = PillTone.BAD }
         SourceState.DOWNLOADING -> { label = getString(R.string.src_pill_fetching); short = getString(R.string.src_pill_fetching_short); tone = PillTone.ACCENT }
         SourceState.SERVER_COPY -> { label = getString(R.string.src_pill_from_server); short = label; tone = PillTone.NORMAL }
-        SourceState.RESCUE -> { label = getString(R.string.src_pill_via_server); short = label; tone = PillTone.NORMAL }
+        // The rescue's PinePods takes the whole file from the host before the first byte: say it waits.
+        SourceState.RESCUE -> if (serverFetching(s, state)) {
+            label = getString(R.string.src_pill_server_waits); short = getString(R.string.src_pill_server_waits_short); tone = PillTone.RUN
+        } else {
+            label = getString(R.string.src_pill_via_server); short = label; tone = PillTone.NORMAL
+        }
         SourceState.SERVER_DOWN -> { label = getString(R.string.src_pill_direct); short = label; tone = PillTone.NORMAL }
         SourceState.OFFLINE -> { label = getString(R.string.src_pill_offline); short = label; tone = PillTone.BAD }
         SourceState.LOCAL -> { label = getString(R.string.src_pill_local); short = label; tone = PillTone.NORMAL }
+        SourceState.CACHED -> { label = getString(R.string.src_pill_cached); short = label; tone = PillTone.NORMAL }
     }
     var tail: String? = null
     var bare: String? = null
@@ -408,6 +447,7 @@ internal fun Resources.pillModel(s: PlaybackUiState, state: SourceState, quick: 
         runway = if (quick == null && runway.shown) (runway.seconds / 60f) else null,
         runwayCritical = runway.critical,
         serverDot = quick == null && state == SourceState.SERVER_DOWN,
+        cached = quick == null && state == SourceState.CACHED,
         description = "$label$said. ${getString(R.string.src_pill_hint)}",
     )
 }

@@ -20,6 +20,7 @@ import ru.e1173.nookast.player.PlaybackViewModel.Companion.EXTRA_DESCRIPTION
 import ru.e1173.nookast.player.PlaybackViewModel.Companion.EXTRA_DURATION_MS
 import ru.e1173.nookast.player.PlaybackViewModel.Companion.EXTRA_ARTWORK_URL
 import ru.e1173.nookast.player.PlaybackViewModel.Companion.EXTRA_FALLBACK_ARTWORK_URL
+import ru.e1173.nookast.player.PlaybackViewModel.Companion.EXTRA_FALLBACK_BY_MEMORY
 import ru.e1173.nookast.player.PlaybackViewModel.Companion.EXTRA_FALLBACK_MEDIA_URL
 import ru.e1173.nookast.player.PlaybackViewModel.Companion.EXTRA_PINEPODS_MEDIA_URL
 import ru.e1173.nookast.player.PlaybackViewModel.Companion.EXTRA_PRIMARY_MEDIA_URL
@@ -41,6 +42,8 @@ internal class PlaybackItemFactory(
     private val downloadManager: EpisodeDownloadManager,
     /** Whether the episode is stored on the PinePods server (DEC-023). */
     private val isOnServer: (Int) -> Boolean = { false },
+    /** Whether the host of a URL failed recently ([UnreachableHosts]): then the item starts on the fallback. */
+    private val isHostUnreachable: (String) -> Boolean = { false },
 ) {
     /** Resume point (docs/SYNC.md §5.9): newest local intent, otherwise the accepted server state. */
     suspend fun resumePositionMs(entry: QueueListEntry): Long {
@@ -63,6 +66,7 @@ internal class PlaybackItemFactory(
         downloadManager.localUriIfReady(entry.episodeId) != null ||
             mediaSources(entry, session).let { it.primaryUrl != null || it.fallbackUrl != null }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     fun mediaItem(
         entry: QueueListEntry,
         resumePositionMs: Long,
@@ -70,10 +74,15 @@ internal class PlaybackItemFactory(
     ): MediaItem {
         val mediaSources = mediaSources(entry, session)
         val localUri = downloadManager.localUriIfReady(entry.episodeId)
+        // A host that missed a check a moment ago (Q-32) starts on PinePods as one remembered for hours.
+        val network = startSource(mediaSources.primaryUrl, mediaSources.fallbackUrl, { url -> isHostUnreachable(url) || ProbeHints.shared.isHinted(url) }) { url ->
+            StreamCacheKeys.forUrl(entry.episodeId, url, session?.serverUrl)
+                ?.let { key -> EpisodeStreamCache.active?.hasCached(key) } == true
+        }
         val selectedUri = localUri?.toString()
-            ?: mediaSources.primaryUrl
-            ?: mediaSources.fallbackUrl
+            ?: network?.first
             ?: error("No playable source for episode ${entry.episodeId}")
+        val startsOnFallback = localUri == null && network?.second == true && mediaSources.primaryUrl != null
         val artworkSources = session?.let {
             ArtworkUrlResolver.sources(it.serverUrl, entry.artworkUrl.orEmpty())
         }
@@ -88,7 +97,9 @@ internal class PlaybackItemFactory(
             artworkSources?.fallbackUrl?.let { putString(EXTRA_FALLBACK_ARTWORK_URL, it) }
             (artworkSources?.primaryUrl ?: entry.artworkUrl)?.takeIf(String::isNotBlank)
                 ?.let { putString(EXTRA_ARTWORK_URL, it) }
-            putBoolean(EXTRA_USING_FALLBACK_MEDIA_SOURCE, false)
+            putBoolean(EXTRA_USING_FALLBACK_MEDIA_SOURCE, startsOnFallback)
+            // Chosen from memory, not from a failure of this play: the pill keeps its calm state (Q-29).
+            putBoolean(EXTRA_FALLBACK_BY_MEMORY, startsOnFallback)
         }
         val metadata = MediaMetadata.Builder()
             .setTitle(entry.episodeTitle.orEmpty())
@@ -107,6 +118,7 @@ internal class PlaybackItemFactory(
         return MediaItem.Builder()
             .setMediaId(entry.episodeId.toString())
             .setUri(selectedUri.toUri())
+            .setCustomCacheKey(StreamCacheKeys.forUrl(entry.episodeId, selectedUri, session?.serverUrl))
             .setMediaMetadata(metadata)
             .build()
     }

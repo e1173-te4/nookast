@@ -153,6 +153,12 @@ internal class AppNavigator(initialTab: AppDestination, initialStacks: Map<AppDe
         if (current.size > 1) current[current.lastIndex] = route else current.add(route)
     }
 
+    /**
+     * True at the root of a tab other than Home. NavDisplay answers Back only with more than one
+     * screen on the stack, so here the app must take Back itself, or the system closes the app.
+     */
+    val backGoesHome: Boolean get() = tab != AppDestination.HOME && stacks.getValue(tab).size == 1
+
     /** Back: pops the current tab, and from the root of another tab goes Home. False at Home's root. */
     fun pop(): Boolean {
         val current = stacks.getValue(tab)

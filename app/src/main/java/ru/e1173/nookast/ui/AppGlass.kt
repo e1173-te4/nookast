@@ -33,6 +33,7 @@ import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import ru.e1173.nookast.designsystem.LocalNookastColors
+import ru.e1173.nookast.designsystem.legacyGlass
 import ru.e1173.nookast.designsystem.nookElevation
 
 /**
@@ -58,8 +59,9 @@ internal val LocalGlassVeil = compositionLocalOf { Color.Unspecified }
  * the screen's own background and cover light included (every glass screen puts them into its haze
  * source), so the glass takes the colour of the screen next to it and text scrolled under it shows
  * as a soft blur (user, 31.10.2026). The veil only steadies it. Content sources fade out at the screen's
- * edges ([glassEdgeFade]), so the blur has no text at its edge to smear into a flash. Blur needs
- * API 31; earlier devices get the veil only.
+ * edges ([glassEdgeFade]), so the blur has no text at its edge to smear into a flash. Android 12 and
+ * newer blur through Haze's RenderEffect; older versions through [legacyGlass]. [progressive] is
+ * honoured on Android 12 and newer only.
  */
 @Composable
 internal fun Modifier.appGlass(
@@ -73,15 +75,21 @@ internal fun Modifier.appGlass(
 ): Modifier {
     val colors = LocalNookastColors.current
     val background = tint.takeOrElse { colors.background }
+    val veilColor = background.copy(alpha = if (colors.isDark || veil == 0f) veil else veil + 0.1f)
+    // Android 11 and older: Haze's RenderScript blur runs a frame or more behind the content and
+    // flickered under scrolled lists on a wide screen (user, 7.12.2026); this blur stays in the frame.
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) {
+        return legacyGlass(state, background, veilColor, blurRadius, mask, alpha)
+    }
     return hazeEffect(
         state = state,
         style = HazeStyle(
             backgroundColor = background,
-            tints = listOf(HazeTint(background.copy(alpha = if (colors.isDark || veil == 0f) veil else veil + 0.1f))),
+            tints = listOf(HazeTint(veilColor)),
             blurRadius = blurRadius,
             noiseFactor = 0f,
-            // Android 11 and older: no blur, a lighter veil of the screen's own colour (1.2.1 used 0.94, which
-            // read darker than the cover-lit screen, user 3.11.2026).
+            // Only when blur is unavailable on Android 12+ (a software canvas): a light veil of the
+            // screen's own colour (0.94 read darker than the cover-lit screen, user 3.11.2026).
             fallbackTint = HazeTint(background.copy(alpha = 0.86f)),
         ),
     ) {
@@ -91,9 +99,8 @@ internal fun Modifier.appGlass(
         // The blur reads the content at full resolution (user, 2.11.2026: covers and bold titles
         // shimmered under the glass while scrolling, as a downscaled input steps from pixel to pixel).
         inputScale = HazeInputScale.None
-        // Real blur on Android 11 too (RenderScript). Without it (1.2.4) a header over a scrolled list turned
-        // into a dark slab and text showed through the bars on the head unit (user, 11.11.2026); the uneven
-        // shadows reported on 9.11 were Android's elevation shadows, now floatingShadow.
+        // Always a real blur: without one (1.2.4) a header over a scrolled list turned into a dark slab
+        // and text showed through the bars (user, 11.11.2026).
         blurEnabled = true
     }
 }

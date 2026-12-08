@@ -1,5 +1,6 @@
 package ru.e1173.nookast.data.remote
 
+import ru.e1173.nookast.data.local.boundedDescription
 import ru.e1173.nookast.core.network.HttpClients
 import java.io.FilterInputStream
 import java.io.IOException
@@ -256,7 +257,7 @@ private class PublicRssHandler : DefaultHandler() {
                     episodes += PublicRssEpisode(
                         guid = candidate.guid.trim(),
                         title = candidate.title.trim(),
-                        description = candidate.description.trim(),
+                        description = candidate.description.trim().boundedDescription(),
                         publishedAt = candidate.publishedAt.trim(),
                         durationSeconds = candidate.durationSeconds.coerceAtLeast(0),
                         artworkUrl = candidate.artworkUrl.safePublicUrl(),
@@ -277,7 +278,7 @@ private class PublicRssHandler : DefaultHandler() {
         }
         return PublicRssFeed(
             title = feedTitle.trim(),
-            description = feedDescription.trim(),
+            description = feedDescription.trim().boundedDescription(),
             author = feedAuthor.trim(),
             artworkUrl = feedArtwork.safePublicUrl(),
             episodes = episodes,

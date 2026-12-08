@@ -79,11 +79,11 @@ object MeadowStory : ConnectionStory {
         val c = env.colors
         drawRect(Brush.verticalGradient(listOf(c.sky1, c.sky2), 0f, SCENE_H), size = Size(SCENE_W, SCENE_H))
         // The wind: two strokes that end in a curl drift across the sky; in a calm they are gone.
-        if (!env.offline && !env.local) {
+        if (!env.offline && !env.local && !env.model.cached) {
             val wind = c.cover.copy(alpha = if (env.dark) .34f else .26f)
-            val speed = 9f + env.model.bandwidthMbps.coerceAtMost(20f) * 4f
             listOf(Triple(31f, 52f, 0f), Triple(46f, 34f, 170f)).forEach { (y, len, shift) ->
-                val x = ((env.t * speed + shift) % (SCENE_W + 150f)) - 60f
+                // dp per second of the flow clock: 12 in a trickle, about 22 at full pace
+                val x = ((env.drift * 12f + shift) % (SCENE_W + 150f)) - 60f
                 val a = (minOf(x + 50f, SCENE_W + 10f - x) / 46f).coerceIn(0f, 1f)
                 if (a <= 0f) return@forEach
                 val stroke = Path().apply {
@@ -104,7 +104,7 @@ object MeadowStory : ConnectionStory {
     /** The near slope hides where the stalks and the fence meet the ground; a few blades lean with the wind. */
     override fun DrawScope.foreground(env: SceneEnv) {
         drawPath(slope(::nearY), soil(env).second)
-        val wind = if (env.offline || env.local) 0f else .5f + env.model.bandwidthMbps.coerceAtMost(20f) * .25f
+        val wind = if (env.offline || env.local || env.model.cached) 0f else .5f + (env.pace - 1f) * 5f
         val blade = env.ink.copy(alpha = if (env.dark) .24f else .22f)
         val lean = floatArrayOf(-2.4f, 1.2f, 3f, -1.6f, 2.2f)
         floatArrayOf(16f, 22f, 90f, 96f, 102f, 186f, 192f, 258f, 264f, 270f).forEachIndexed { i, x ->

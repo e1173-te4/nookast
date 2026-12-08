@@ -63,6 +63,7 @@ import kotlin.math.absoluteValue
 import ru.e1173.nookast.MainActivity
 import ru.e1173.nookast.R
 import ru.e1173.nookast.app.appGraph
+import ru.e1173.nookast.core.network.HttpClients
 import ru.e1173.nookast.core.session.SessionRepository
 import ru.e1173.nookast.data.local.SyncDatabase
 import ru.e1173.nookast.data.local.SyncStore
@@ -98,16 +99,20 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
 
     /** The next SEEK discontinuity comes from the app restoring a position, not the user. */
     private var appSeekPending = false
+
+    // A host source that failed in a way that blocks the host ([isHostBlocked]): marked unreachable only
+    // once PinePods plays the same episode instead, so a dead network marks nothing (Q-29).
+    private var pendingHostFailure: Pair<String, String>? = null
     private lateinit var sessionStore: SessionRepository
     private lateinit var downloadManager: EpisodeDownloadManager
     private lateinit var streamCache: EpisodeStreamCache
     private lateinit var itemFactory: PlaybackItemFactory
+    private var queuePlaylistFollower: QueuePlaylistFollower? = null
     private lateinit var playbackPreferences: PlaybackPreferences
     private lateinit var connectivityManager: ConnectivityManager
 
-    // The app's own sound processing (audio rework З, DEC-060), after the voice tee.
+    // The app's own sound processing (audio rework З, DEC-060).
     private val soundProcessor = SoundProcessor()
-    private val silenceSkipper = androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor()
     private var soundController: SoundController? = null
     private lateinit var mediaDeviceIdentity: MediaDeviceIdentity
     private val carSkipKeyMapper = CarSkipKeyMapper()
@@ -152,6 +157,8 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
                     player.setSeekForwardIncrementMs(playbackPreferences.seekForwardSeconds * 1_000L)
                     mediaLibrarySession?.setMediaButtonPreferences(seekButtons())
                 }
+                // «Prepare episodes on mobile data» (Q-32) and anything else: the preload follows.
+                else -> playerScope.launch { updatePreload() }
             }
         }
 
@@ -169,18 +176,47 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
     private var trackedMediaItem: MediaItem? = null
     private val completionQueueRemovals = mutableSetOf<Int>()
     private val attemptedMediaUrls = linkedSetOf<String>()
+    private lateinit var unreachableHosts: UnreachableHosts
     private var recoveryPending = false
+
+    // The item whose network answer UpstreamTransfers holds (BL-012).
+    private var answerItemUrl: String? = null
     private var recoveryAttempt = 0
     private var networkCallbackRegistered = false
     private var keepCompletedContextOnEmptyTransition = false
+
+    @Volatile
+    private var seenNetwork: Network? = null
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             journal.record(ControlJournal.Category.DEVICE, "network available")
-            playerScope.launch { retryCurrentSourceForNewNetwork() }
+            // Android delivers the current network right after registration: that is the network the
+            // episode is starting on, not a new route, and must not compete with its start.
+            val previous = seenNetwork
+            seenNetwork = network
+            if (previous == null || previous == network) {
+                playerScope.launch { retryCurrentSourceForNewNetwork() }
+                return
+            }
+            // Another route (Q-32): old connections and minute-long host hints belong to the last one.
+            HttpClients.evictIdleConnections()
+            ProbeHints.shared.clearAll()
+            playerScope.launch {
+                retryCurrentSourceForNewNetwork()
+                updatePreload()
+                warmNext(force = true)
+            }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, capabilities: android.net.NetworkCapabilities) {
+            // Metered or not may change on the same network (a hotspot): the preload follows (Q-32).
+            playerScope.launch { updatePreload() }
         }
 
         override fun onLost(network: Network) {
             journal.record(ControlJournal.Category.DEVICE, "network lost")
+            HttpClients.evictIdleConnections()
             playerScope.launch {
                 val player = mediaLibrarySession?.player ?: return@launch
                 if (player.playWhenReady && player.currentMediaItem?.isRemoteMedia() == true) {
@@ -256,13 +292,16 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         playbackPreferences = PlaybackPreferences(this)
         playbackPreferences.registerListener(playbackPreferenceListener)
         downloadManager = EpisodeDownloadManager(this)
-        itemFactory = PlaybackItemFactory(database, downloadManager, appGraph.serverDownloads::isOnServer)
+        unreachableHosts = UnreachableHosts.of(this)
+        itemFactory = PlaybackItemFactory(database, downloadManager, appGraph.serverDownloads::isOnServer, unreachableHosts::isUnreachable)
         ioScope.launch { PlaybackMediaCache.prepare(this@PlaybackService) }
         val memoryBudgetBytes = PlaybackMediaCache.memoryBudgetBytes(
             playbackPreferences.aheadCacheMegabytes,
             PlaybackMediaCache.heapMegabytes(this),
         )
-        val upstreamFactory = ResolvingDataSource.Factory(
+        // Every network byte under the cache is reported, so the pill tells the host's answer from
+        // a start out of the cache (BL-012).
+        val upstreamFactory = UpstreamTransfers.shared.listening(ResolvingDataSource.Factory(
             playbackNetworkDataSourceFactory(this) { uri ->
                 val session = sessionStore.load()
                 session != null &&
@@ -295,15 +334,11 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
 
                 override fun resolveReportedUri(uri: Uri): Uri = uri.withoutQueryParameter("api_key")
             },
-        )
+        ))
         streamCache = EpisodeStreamCache(this, upstreamFactory, libraryScope)
         EpisodeStreamCache.active = streamCache
-        if (!playbackPreferences.downloadWholeEpisodeOnPlayback) {
-            // The setting is off: leftovers of an earlier fill are not kept on disk.
-            ioScope.launch { java.io.File(cacheDir, EpisodeStreamCache.DIRECTORY).deleteRecursively() }
-        }
-        // Streams stay in RAM (DEC-039): the byte budget stops loading ahead, and the last 30 minutes
-        // are kept behind the position so seeking back does not request the file again.
+        // The player's buffer in RAM: the byte budget stops loading ahead, and the last 30 minutes
+        // are kept behind the position. Everything streamed also lands in the disk cache (Q-29).
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
@@ -323,35 +358,22 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
             .build()
-        // «Light follows the voice» (design audit 5.8): Media3's pass-through tee is always in the chain,
-        // so the switch works at once and never touches the sound; off, the listener only checks a flag.
-        // The sink wrapper times each window by media position, so the light follows what is audible.
-        ru.e1173.nookast.preferences.VoiceLightSwitch.on = ru.e1173.nookast.preferences.voiceLightEnabled(this)
-        // With «Shorten pauses» the voice light rests at 1 (З10: its alignment there is not verified).
-        val voiceOn = { ru.e1173.nookast.preferences.VoiceLightSwitch.on && !SoundSession.shortenPauses }
-        val voiceTap = VoiceLevelTap(enabled = voiceOn)
         val renderers = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: android.content.Context,
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
-            ): androidx.media3.exoplayer.audio.AudioSink = VoiceAlignedAudioSink(
+            ): androidx.media3.exoplayer.audio.AudioSink =
                 androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    // Our own silence skipper in Media3's chain, so the popover can say how much «Shorten pauses»
-                    // removed (DEC-071); the order is the default one: our processors, the skipper, Sonic.
+                    // Our processor first, then Media3's own silence skipper (never switched on, DEC-075) and Sonic for speed.
                     .setAudioProcessorChain(
                         androidx.media3.exoplayer.audio.DefaultAudioSink.DefaultAudioProcessorChain(
-                            arrayOf(androidx.media3.exoplayer.audio.TeeAudioProcessor(voiceTap), soundProcessor),
-                            silenceSkipper,
-                            androidx.media3.common.audio.SonicAudioProcessor(),
+                            soundProcessor,
                         ),
                     )
-                    .build(),
-                voiceTap,
-                enabled = voiceOn,
-            )
+                    .build()
         }
         val player = ExoPlayer.Builder(this)
             .setRenderersFactory(renderers)
@@ -360,18 +382,17 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
                 // time and filled it with what is already on disk (P-11).
                 androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
                     RoutingDataSource.Factory(
-                        // «Download started episodes» streams through the shared disk cache so the
-                        // episode is fetched once; otherwise RAM only (DEC-039, user 28.10.2026).
-                        primary = androidx.media3.datasource.DataSource.Factory {
-                            if (playbackPreferences.downloadWholeEpisodeOnPlayback) {
-                                streamCache.playbackFactory.createDataSource()
-                            } else {
-                                upstreamFactory.createDataSource()
-                            }
-                        },
+                        // Every stream goes through the disk cache, keyed by episode and source, so an
+                        // episode is fetched once (user 22.11.2026, Q-29).
+                        // Resolved per source on a loader thread: opening the cache blocks (index read).
+                        primary = androidx.media3.datasource.DataSource.Factory { streamCache.playbackFactory.createDataSource() },
                         alternate = DefaultDataSource.Factory(this),
                         useAlternate = { uri -> uri.scheme != "http" && uri.scheme != "https" },
                     ),
+                ).setLoadErrorHandlingPolicy(
+                    // A host that cannot be reached hands over to PinePods at once instead of after
+                    // Media3's three retries (user 22.11.2026).
+                    FastFallbackLoadErrorPolicy(::isNetworkValidated),
                 ),
             )
             .setLoadControl(loadControl)
@@ -383,6 +404,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             .setSeekForwardIncrementMs(playbackPreferences.seekForwardSeconds * 1_000L)
             .build()
         player.addListener(this)
+        updatePreload(player)
         soundController = SoundController(
             context = this,
             processor = soundProcessor,
@@ -396,7 +418,6 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
                     ?.let { dao.findEpisodeByMediaUrl(it) })?.podcastId
             },
             wideVehicleProfile = detectBuiltInMediaProfileId(mediaDeviceIdentity) != null,
-            skippedFrames = { silenceSkipper.skippedFrames },
         )
         mediaLibrarySession = MediaLibrarySession.Builder(
             this,
@@ -708,6 +729,15 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
                 ),
             )
             .build()
+        // Q-31: the playlist follows the Room queue here, also with the screen off or the app closed.
+        queuePlaylistFollower = QueuePlaylistFollower(
+            player = player,
+            queue = database.queueDao().observeQueueEntries(),
+            sync = QueuePlaylistSync(itemFactory) { withContext(Dispatchers.IO) { sessionStore.load() } },
+            onFailure = { failure ->
+                journal.record(ControlJournal.Category.PLAYER) { "queue follow failed: ${failure.javaClass.simpleName}" }
+            },
+        ).also { it.start(playerScope) }
 
         ContextCompat.registerReceiver(
             this,
@@ -742,6 +772,9 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
                     persistProgress(ProgressCause.PERIODIC)
                     persistPlaybackContext(completed = false)
                     checkReplay(player)
+                    // The last minutes: check the next episode's host once more, on today's network.
+                    val left = player.duration - player.currentPosition
+                    if (player.duration > 0 && left in 0..NEXT_WARM_BEFORE_END_MS) warmNext(force = false, lastMinutes = true)
                 }
             }
         }
@@ -754,6 +787,8 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
     }
 
     override fun onDestroy() {
+        // A player restored later in this process (the host may be down by then) starts with no answers (BL-012).
+        UpstreamTransfers.shared.clear()
         persistFinalProgressSynchronously()
         PlaybackActivity.openEpisodeId = null
         soundController?.stop()
@@ -769,6 +804,8 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback)
         runCatching { unregisterReceiver(powerReceiver) }
         controlReadJob?.cancel()
+        queuePlaylistFollower?.stop()
+        queuePlaylistFollower = null
         mediaLibrarySession?.let { session ->
             session.player.removeListener(this)
             session.player.release()
@@ -826,6 +863,118 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         metadataBroadcast.publish(mediaLibrarySession?.player ?: return, "isPlaying")
     }
 
+    /** Whether the active network reaches the internet: only then does a host failure say something about the host. */
+    private fun isNetworkValidated(): Boolean {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val capabilities = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
+        return capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private var warmedNext: String? = null
+    private var warmNextJob: Job? = null
+
+    /** The next episode after a transition or a queue change, once the current one has started. */
+    private fun scheduleWarmNext() {
+        updatePreload()
+        warmNextJob?.cancel()
+        warmNextJob = playerScope.launch {
+            delay(NEXT_WARM_DELAY_MS)
+            // Only for a queue that plays: a restored, paused one costs nothing (Q-32).
+            if (mediaLibrarySession?.player?.playWhenReady == true) warmNext(force = false)
+        }
+    }
+
+    /**
+     * Checks the next episode's host and caches its start (Q-32): a manual "next" or the end of this
+     * one then starts at once, and a host that refuses is replaced by PinePods beforehand.
+     */
+    private fun warmNext(force: Boolean, lastMinutes: Boolean = false) {
+        val player = mediaLibrarySession?.player ?: return
+        val index = player.nextMediaItemIndex
+        // One item repeating: "next" is the one playing.
+        if (index == C.INDEX_UNSET || index == player.currentMediaItemIndex) return
+        // Never while this episode is still finding its source: a host falling back to PinePods
+        // needs the connection more than the next one does.
+        if (player.playbackState != Player.STATE_READY) return
+        val next = player.getMediaItemAt(index)
+        val mark = next.mediaId + if (lastMinutes) ":end" else ":start"
+        if (!force && warmedNext == mark) return
+        warmedNext = mark
+        if (!next.isRemoteMedia()) return
+        val serverUrl = sessionStore.load()?.serverUrl
+        EpisodePrefetcher.of(this).warmItem(next, serverUrl) { hostAnswered ->
+            hostAnswered ?: return@warmItem
+            val key = next.localConfiguration?.customCacheKey
+            // Fully cached from the host: it plays without it (Q-29).
+            if (!hostAnswered && key != null && streamCache.hasCached(key)) return@warmItem
+            playerScope.launch { routeNext(next.mediaId, serverUrl, hostAnswered) }
+        }
+    }
+
+    /**
+     * Moves the next item to PinePods when its host refused a check, or back to the host when a
+     * start from memory finds the host answering on this network.
+     */
+    private fun routeNext(mediaId: String, serverUrl: String?, hostAnswered: Boolean) {
+        val player = mediaLibrarySession?.player ?: return
+        val index = player.nextMediaItemIndex
+        if (index == C.INDEX_UNSET || index == player.currentMediaItemIndex) return
+        val item = player.getMediaItemAt(index)
+        if (item.mediaId != mediaId) return
+        val extras = item.mediaMetadata.extras ?: return
+        val primary = extras.getString(PlaybackViewModel.EXTRA_PRIMARY_MEDIA_URL) ?: return
+        val fallback = extras.getString(PlaybackViewModel.EXTRA_FALLBACK_MEDIA_URL) ?: return
+        val uri = item.localConfiguration?.uri?.toString()
+        val target = when {
+            !hostAnswered && uri == primary && ProbeHints.shared.isHinted(primary) -> fallback
+            hostAnswered && uri == fallback && extras.getBoolean(PlaybackViewModel.EXTRA_FALLBACK_BY_MEMORY) &&
+                !unreachableHosts.isUnreachable(primary) -> primary
+            else -> return
+        }
+        val onServer = target == fallback
+        val updatedExtras = Bundle().apply {
+            putAll(extras)
+            putBoolean(PlaybackViewModel.EXTRA_USING_FALLBACK_MEDIA_SOURCE, onServer)
+            // Chosen before it played, as a start from memory: the pill keeps its calm state.
+            putBoolean(PlaybackViewModel.EXTRA_FALLBACK_BY_MEMORY, onServer)
+        }
+        val replacement = item.buildUpon()
+            .setUri(target.toUri())
+            .setCustomCacheKey(StreamCacheKeys.forUrl(mediaId.toIntOrNull() ?: 0, target, serverUrl))
+            .setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(updatedExtras).build())
+            .build()
+        journal.record(ControlJournal.Category.PLAYER) {
+            if (onServer) "next episode starts on the server: its host refused" else "next episode back on its host"
+        }
+        player.replaceMediaItem(index, replacement)
+        updatePreload()
+    }
+
+    private var appliedPreloadUs = -1L
+
+    /**
+     * Media3 buffers the start of the next item once this one is loaded, when traffic allows (Q-32).
+     * Never a PinePods on-demand download: the server would fetch the whole file for a maybe (BL-011).
+     */
+    private fun updatePreload(player: ExoPlayer? = mediaLibrarySession?.player as? ExoPlayer) {
+        player ?: return
+        val nextIndex = player.nextMediaItemIndex
+        val nextUri = nextIndex.takeIf { it != C.INDEX_UNSET }?.let { player.getMediaItemAt(it).localConfiguration?.uri?.toString() }
+        val serverUrl = sessionStore.load()?.serverUrl
+        val serverDownload = nextUri != null && serverUrl != null && MediaSourceResolver.isPinePodsDownloadRequest(serverUrl, nextUri)
+        val wantedUs = if (!serverDownload && PrefetchGate.allowed(this, playbackPreferences.prefetchOnMobile)) NEXT_PRELOAD_US else 0L
+        if (wantedUs == appliedPreloadUs) return
+        appliedPreloadUs = wantedUs
+        player.preloadConfiguration = if (wantedUs > 0) ExoPlayer.PreloadConfiguration(wantedUs) else ExoPlayer.PreloadConfiguration.DEFAULT
+    }
+
+    /** A host URL (not the user's PinePods server) of a signed-in account: PinePods can take over. */
+    private fun hasPinePodsFallback(url: String): Boolean {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return false
+        val session = sessionStore.load() ?: return false
+        return !MediaSourceResolver.isPinePodsMediaRequest(session.serverUrl, url)
+    }
+
     private fun fillStreamCache(item: MediaItem?) {
         if (item == null || !playbackPreferences.downloadWholeEpisodeOnPlayback) return
         val uri = item.localConfiguration?.uri ?: return
@@ -834,6 +983,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         streamCache.fill(
             episodeId = episodeId,
             uri = uri,
+            cacheKey = item.localConfiguration?.customCacheKey,
             title = item.mediaMetadata.title?.toString().orEmpty(),
             podcast = item.mediaMetadata.artist?.toString().orEmpty(),
             artworkUrl = item.artworkSourceUrl(),
@@ -853,10 +1003,26 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
                 player.clearMediaItems()
             }
         }
-        if (playbackState == Player.STATE_READY) clearRecoveryState()
+        if (playbackState == Player.STATE_READY) {
+            clearRecoveryState()
+            val current = mediaLibrarySession?.player?.currentMediaItem
+            val url = current?.localConfiguration?.uri?.toString()
+            val failed = pendingHostFailure
+            pendingHostFailure = null
+            if (url != null && hasPinePodsFallback(url)) {
+                // The host answered: an earlier failure no longer sends its episodes to the server.
+                ioScope.launch { unreachableHosts.markReachable(url) }
+            } else if (url != null && failed != null && failed.first == current.mediaId && url.startsWith("http")) {
+                // PinePods played what the host could not: remembered for a few hours, so the next
+                // start goes to PinePods without waiting (user 22.11.2026).
+                ioScope.launch { unreachableHosts.markUnreachable(failed.second) }
+            }
+        }
     }
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        // A restored queue that starts now: its next episode is prepared like after a transition (Q-32).
+        if (playWhenReady) scheduleWarmNext()
         journal.record(ControlJournal.Category.PLAYER) {
             "playWhenReady=$playWhenReady reason=${ControlJournalFormat.playWhenReadyReason(reason)}"
         }
@@ -897,7 +1063,15 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         val extras = item.mediaMetadata.extras
         val currentUrl = item.localConfiguration?.uri?.toString()
         currentUrl?.let(attemptedMediaUrls::add)
+        // A source that failed on the network has to answer again; a decoder error keeps its answer (BL-012).
+        if (UpstreamTransfers.isNetworkError(error.errorCode)) UpstreamTransfers.shared.forget(currentUrl)
         recoveryPending = true
+        if (currentUrl != null && hasPinePodsFallback(currentUrl) &&
+            StreamCacheKeys.isHostKey(item.localConfiguration?.customCacheKey) &&
+            error.cause?.let(::isHostBlocked) == true
+        ) {
+            pendingHostFailure = item.mediaId to currentUrl
+        }
         val nextUrl = nextRecoverySource(
             currentUrl = currentUrl,
             primaryUrl = extras?.getString(PlaybackViewModel.EXTRA_PRIMARY_MEDIA_URL),
@@ -917,7 +1091,40 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         scheduleRecoveryRetry()
     }
 
+    override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+        // The queue changed: the next episode may be another one (Q-32).
+        if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+            // An episode loaded ahead and then dropped from the queue keeps no answer (BL-012).
+            UpstreamTransfers.shared.itemChanged(answerItemUrl, answerItemUrl, nextItemUrl(), requeued = false)
+            scheduleWarmNext()
+        }
+    }
+
+    /** The URL of the item after the current one, which the player may load ahead. */
+    private fun nextItemUrl(): String? {
+        val player = mediaLibrarySession?.player ?: return null
+        val index = player.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET } ?: return null
+        return player.getMediaItemAt(index).localConfiguration?.uri?.toString()
+    }
+
+    override fun onRepeatModeChanged(repeatMode: Int) {
+        // The queue follower sets repeat after its edits (Q-31): after the bottom, "next" becomes the
+        // top, which may be a PinePods download that must not be preloaded (Q-32).
+        scheduleWarmNext()
+    }
+
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        // The item left must answer anew when it comes back: from the cache, its old bytes prove
+        // nothing about its host (BL-012). The new item keeps what was loaded ahead for it.
+        val itemUrl = mediaItem?.localConfiguration?.uri?.toString()
+        UpstreamTransfers.shared.itemChanged(
+            previous = answerItemUrl,
+            current = itemUrl,
+            next = nextItemUrl(),
+            requeued = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED,
+        )
+        answerItemUrl = itemUrl
+        scheduleWarmNext()
         PlaybackActivity.openEpisodeId = mediaItem?.mediaId?.toIntOrNull()?.takeIf { it != 0 }
         soundController?.itemChanged(mediaItem, repeat = reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
         resumedHereAfterPause = false
@@ -967,6 +1174,9 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             // Automatic: the stream cache fills the rest on Wi-Fi and becomes the download (P-04).
             fillStreamCache(mediaItem)
         }
+        streamCache.playingKey = mediaItem?.localConfiguration?.let { it.customCacheKey ?: it.uri.toString() }
+        // A queued item built before its episode finished downloading still names the network.
+        if (mediaItem != null) switchToDownloadedFileIfReady()
         val resumePositionMs = mediaItem?.mediaMetadata?.extras
             ?.getLong(PlaybackViewModel.EXTRA_RESUME_POSITION_MS, 0)
             ?: 0
@@ -1020,7 +1230,9 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
                 val positionMs = player.currentPosition.coerceAtLeast(0)
                 val shouldPlay = player.playWhenReady
                 journal.record(ControlJournal.Category.PLAYER) { "source switched to download" }
-                player.replaceMediaItem(itemIndex, current.buildUpon().setUri(localUri).build())
+                player.replaceMediaItem(itemIndex, current.buildUpon().setUri(localUri).setCustomCacheKey(null).build())
+                streamCache.playingKey = localUri.toString()
+                appSeekPending = true
                 player.seekTo(itemIndex, positionMs)
                 player.prepare()
                 if (shouldPlay) player.play()
@@ -1043,9 +1255,15 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
                 PlaybackViewModel.EXTRA_USING_FALLBACK_MEDIA_SOURCE,
                 targetUrl == fallbackUrl,
             )
+            // A switch follows a failure of this play, so the status says so.
+            putBoolean(PlaybackViewModel.EXTRA_FALLBACK_BY_MEMORY, false)
         }
         val replacement = item.buildUpon()
             .setUri(targetUri)
+            // Each source has its own cache entry: the server's copy carries other tags than the host's.
+            .setCustomCacheKey(
+                StreamCacheKeys.forUrl(item.mediaId.toIntOrNull() ?: 0, targetUrl, sessionStore.load()?.serverUrl),
+            )
             .setMediaMetadata(
                 item.mediaMetadata.buildUpon()
                     .setExtras(updatedExtras)
@@ -1057,6 +1275,9 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         val resumePositionMs = player.currentPosition.coerceAtLeast(0)
         val shouldPlay = player.playWhenReady
         player.replaceMediaItem(itemIndex, replacement)
+        streamCache.playingKey = replacement.localConfiguration?.let { it.customCacheKey ?: it.uri.toString() }
+        // Same place on the new source: not a user seek (S-01).
+        appSeekPending = true
         player.seekTo(itemIndex, resumePositionMs)
         player.prepare()
         if (shouldPlay) player.play()
@@ -1609,7 +1830,11 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         val items = entries.map { entry ->
             itemFactory.mediaItem(entry, itemFactory.resumePositionMs(entry), session)
         }
-        val position = if (startPositionMs == C.TIME_UNSET || entries !== requestedEntries) {
+        // Expanded within the queue: the episode resumes where it stopped. One episode outside the
+        // queue (followed by the queue, Q-31) keeps the position the controller asked for.
+        val expandedWithinQueue = entries !== requestedEntries &&
+            queue.any { it.episodeId == requestedEntries.singleOrNull()?.episodeId }
+        val position = if (startPositionMs == C.TIME_UNSET || expandedWithinQueue) {
             items[index].mediaMetadata.extras
                 ?.getLong(PlaybackViewModel.EXTRA_RESUME_POSITION_MS, 0) ?: 0
         } else {
@@ -1645,6 +1870,15 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         const val PAUSE_BEFORE_DARK_MS = 10_000L
         const val SESSION_ID = "nookast-playback"
         const val PROGRESS_INTERVAL_MS = 5_000L
+
+        /** Q-32: the next episode is checked this long after a start, so the two do not compete. */
+        private const val NEXT_WARM_DELAY_MS = 15_000L
+
+        /** Q-32: and once more in the last minutes of this one. */
+        private const val NEXT_WARM_BEFORE_END_MS = 5L * 60 * 1_000
+
+        /** Q-32: what Media3 buffers of the next item ahead, in microseconds. */
+        private const val NEXT_PRELOAD_US = 30_000_000L
 
         /** A pause longer than this starts a new playback session on resume. */
         const val LONG_PAUSE_MS = 60_000L

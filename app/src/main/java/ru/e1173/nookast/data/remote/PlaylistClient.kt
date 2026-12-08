@@ -1,5 +1,6 @@
 package ru.e1173.nookast.data.remote
 
+import ru.e1173.nookast.data.local.boundedDescription
 import java.io.IOException
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -88,7 +89,7 @@ fun parsePlaylistEpisodes(json: String): PlaylistEpisodes {
             ?.let { value -> if (value > 600) value / 60 else value }
         PlaylistRules(
             name = it.optString("name"),
-            description = it.optString("description"),
+            description = it.optString("description").boundedDescription(),
             includeUnplayed = it.optBoolean("include_unplayed", true),
             includePartiallyPlayed = it.optBoolean("include_partially_played", true),
             includePlayed = it.optBoolean("include_played", false),

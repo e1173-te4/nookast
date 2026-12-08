@@ -71,7 +71,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.Canvas
@@ -89,6 +88,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 import ru.e1173.nookast.R
+import ru.e1173.nookast.designsystem.settingsTile
 import ru.e1173.nookast.data.remote.QueueLoadError
 import ru.e1173.nookast.player.PlaybackPreferences
 import ru.e1173.nookast.player.PlaybackUiState
@@ -376,7 +376,7 @@ internal fun SettingsSidebar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                SettingsSectionGlyph(section, glyphSize = 30.dp, solid = true)
+                SettingsSectionGlyph(section, glyphSize = 30.dp)
                 Text(
                     text = stringResource(section.titleResource),
                     style = ru.e1173.nookast.designsystem.NookType.barTitle,
@@ -410,7 +410,7 @@ private fun SettingsSectionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        SettingsSectionGlyph(section, glyphSize = 30.dp, solid = true)
+        SettingsSectionGlyph(section, glyphSize = 30.dp)
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = stringResource(section.titleResource),
@@ -836,6 +836,30 @@ private fun OfflineSettingsPanel(
             )
         }
         ru.e1173.nookast.designsystem.NookRowDivider()
+        // Q-32: the quiet prefetch of an opened or next episode uses Wi-Fi only unless allowed here.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.prefetch_on_mobile),
+                    style = ru.e1173.nookast.designsystem.NookType.barTitle,
+                )
+                Text(
+                    text = stringResource(R.string.prefetch_on_mobile_help),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            NookSwitch(
+                checked = playerSettings.prefetchOnMobile,
+                onCheckedChange = settingsViewModel::setPrefetchOnMobile,
+            )
+        }
+        ru.e1173.nookast.designsystem.NookRowDivider()
         DeviceDownloadCleanupSettings(
             deletePlayed = playerSettings.deletePlayedDownloads,
             deleteAfterDays = playerSettings.deleteDownloadsAfterDays,
@@ -914,7 +938,7 @@ private fun OfflineSettingsPanel(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 16.dp),
         )
-        // Only a disk cache left by an older version can be cleared; streams now live in RAM.
+        // The episode cache on disk (Q-29) and leftovers of older versions.
         if (queueState.aheadCacheBytes > 0L || queueState.aheadCacheClearPending) NookButton(size = NookButtonSize.L, variant = NookButtonVariant.Outline,
             onClick = onClearAheadCache,
             enabled = !queueState.aheadCacheClearPending,
@@ -1385,47 +1409,6 @@ private fun PalettePanel(touchTarget: Dp) {
             }
             NookSwitch(checked = display.artworkTint, onCheckedChange = preferences::setArtworkTint)
         }
-        // The panel's own divider between the two switches (design audit, 12.11.2026).
-        HorizontalDivider(
-            modifier = Modifier.padding(vertical = 2.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
-        )
-        // «Light follows the voice» (design audit 5.8, DEC-058): off by default.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = touchTarget.compactRow())
-                .clip(ru.e1173.nookast.designsystem.NookShapes.s)
-                .clickable { preferences.setVoiceLight(!display.voiceLight) }
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.settings_voice_light),
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Text(
-                    text = stringResource(R.string.settings_voice_light_help),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-                // Said here too: a switch that is on and does nothing must say so (audit of З, R7).
-                val soundContext = androidx.compose.ui.platform.LocalContext.current
-                val pausesShortened = remember(soundContext) { ru.e1173.nookast.player.SoundSettingsStore.open(soundContext).global().shortenPauses }
-                if (pausesShortened) {
-                    Text(
-                        text = stringResource(R.string.settings_voice_light_paused),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-            }
-            NookSwitch(checked = display.voiceLight, onCheckedChange = preferences::setVoiceLight)
-        }
     }
 
     // «Immersion» (user, 29.10.2026): each sky and the New Year mood switch on their own.
@@ -1889,40 +1872,18 @@ internal fun SettingsPanel(
     Column(modifier.fillMaxWidth().nookCard().padding(13.dp)) { content() }
 }
 
-/** iOS-style tile colours of the settings list: one hue per section, only the player in the accent. */
-@Composable
-private fun sectionTile(section: SettingsSection): Color = when (section) {
-    SettingsSection.PLAYER -> MaterialTheme.colorScheme.primary
-    SettingsSection.APPEARANCE -> ru.e1173.nookast.designsystem.NookFixedColors.TileAppearance
-    SettingsSection.SERVER -> ru.e1173.nookast.designsystem.NookFixedColors.TileServer
-    SettingsSection.DIAGNOSTICS -> ru.e1173.nookast.designsystem.NookFixedColors.TileDiagnostics
-    SettingsSection.ABOUT -> ru.e1173.nookast.designsystem.NookFixedColors.TileAbout
-}
-
-@Composable
-private fun sectionAccent(section: SettingsSection): Color = when (section) {
-    SettingsSection.PLAYER -> MaterialTheme.colorScheme.primary
-    SettingsSection.APPEARANCE -> MaterialTheme.colorScheme.tertiary
-    SettingsSection.SERVER -> ru.e1173.nookast.designsystem.NookFixedColors.serverAccent(MaterialTheme.colorScheme.background.luminance() < 0.5f)
-    SettingsSection.DIAGNOSTICS -> MaterialTheme.colorScheme.secondary
-    SettingsSection.ABOUT -> ru.e1173.nookast.designsystem.NookFixedColors.AboutAccent
-}
-
+/** A settings section's tile: its glyph on the theme's muted tone, the same for every section. */
 @Composable
 private fun SettingsSectionGlyph(
     section: SettingsSection,
-    glyphSize: Dp = 38.dp,
-    solid: Boolean = false,
+    glyphSize: Dp,
 ) {
-    val tile = if (solid) sectionTile(section) else sectionAccent(section)
-    // Solid: an iOS-style coloured tile with a light glyph; otherwise a tinted tile.
-    val accent = if (solid) Color.White else tile
     Box(
         modifier = Modifier
             .size(glyphSize)
             .background(
-                if (solid) tile else tile.copy(alpha = 0.13f),
-                RoundedCornerShape(if (solid) glyphSize * 0.27f else ru.e1173.nookast.designsystem.NookShapes.mRadius),
+                ru.e1173.nookast.designsystem.LocalNookastColors.current.settingsTile,
+                RoundedCornerShape(glyphSize * 0.27f),
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -1934,7 +1895,7 @@ private fun SettingsSectionGlyph(
             SettingsSection.DIAGNOSTICS -> ru.e1173.nookast.designsystem.NookIcons.Activity
             SettingsSection.ABOUT -> ru.e1173.nookast.designsystem.NookIcons.Info
         }
-        androidx.compose.material3.Icon(icon, null, tint = accent, modifier = Modifier.size(if (solid) glyphSize * 0.6f else 20.dp))
+        androidx.compose.material3.Icon(icon, null, tint = Color.White, modifier = Modifier.size(glyphSize * 0.6f))
     }
 }
 

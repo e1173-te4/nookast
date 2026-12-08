@@ -13,6 +13,7 @@ import ru.e1173.nookast.player.QueueSwipeAction
 /** The player and queue settings as Settings and the queue show them. */
 internal data class PlayerSettings(
     val downloadWholeEpisodeOnPlayback: Boolean = false,
+    val prefetchOnMobile: Boolean = false,
     val aheadCacheMegabytes: Int = PlaybackPreferences.DEFAULT_AHEAD_CACHE_MB,
     val playbackStartQueuePosition: QueueInsertionPosition = QueueInsertionPosition.FIRST,
     val manualQueuePosition: QueueInsertionPosition = QueueInsertionPosition.AFTER_CURRENT,
@@ -44,6 +45,7 @@ internal class PlayerSettingsViewModel(application: Application) : AndroidViewMo
 
     private fun read() = PlayerSettings(
         downloadWholeEpisodeOnPlayback = preferences.downloadWholeEpisodeOnPlayback,
+        prefetchOnMobile = preferences.prefetchOnMobile,
         aheadCacheMegabytes = preferences.aheadCacheMegabytes,
         playbackStartQueuePosition = preferences.playbackStartQueuePosition,
         manualQueuePosition = preferences.manualQueuePosition,
@@ -72,6 +74,8 @@ internal class PlayerSettingsViewModel(application: Application) : AndroidViewMo
     }
 
     fun setDownloadWholeEpisodeOnPlayback(enabled: Boolean) = change { downloadWholeEpisodeOnPlayback = enabled }
+
+    fun setPrefetchOnMobile(enabled: Boolean) = change { prefetchOnMobile = enabled }
 
     fun setAheadCacheMegabytes(megabytes: Int) = change { aheadCacheMegabytes = megabytes }
 

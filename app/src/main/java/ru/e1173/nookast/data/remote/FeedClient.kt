@@ -1,5 +1,6 @@
 package ru.e1173.nookast.data.remote
 
+import ru.e1173.nookast.data.local.boundedDescription
 import java.io.IOException
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -69,7 +70,7 @@ fun parseFeedEpisodes(json: String, newestFirst: Boolean = true): List<QueueList
             durationSeconds = item.optInt("episodeduration", 0).takeIf { it > 0 },
             listenDurationSeconds = item.optDouble("listenduration", 0.0).takeIf { it > 0.0 },
             completed = item.optBoolean("completed", false),
-            description = item.optString("episodedescription").takeIf(String::isNotBlank),
+            description = item.optString("episodedescription").takeIf(String::isNotBlank)?.boundedDescription(),
             publishedAt = item.optString("episodepubdate").takeIf(String::isNotBlank),
             downloaded = item.optBoolean("downloaded", false),
             refreshedAtEpochMs = null,

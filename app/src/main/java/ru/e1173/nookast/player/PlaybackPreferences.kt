@@ -15,6 +15,11 @@ class PlaybackPreferences(context: Context) {
         get() = preferences.getBoolean(KEY_DOWNLOAD_ON_PLAYBACK, false)
         set(value) = preferences.edit { putBoolean(KEY_DOWNLOAD_ON_PLAYBACK, value) }
 
+    /** Quiet prefetch of an opened or next episode on a metered network too (Q-32); off by default. */
+    var prefetchOnMobile: Boolean
+        get() = preferences.getBoolean(KEY_PREFETCH_ON_MOBILE, false)
+        set(value) = preferences.edit { putBoolean(KEY_PREFETCH_ON_MOBILE, value) }
+
     var aheadCacheMegabytes: Int
         get() = preferences.getInt(KEY_AHEAD_CACHE_MB, DEFAULT_AHEAD_CACHE_MB)
             .coerceIn(MIN_AHEAD_CACHE_MB, MAX_AHEAD_CACHE_MB)
@@ -150,6 +155,7 @@ class PlaybackPreferences(context: Context) {
 
         private const val NAME = "playback_preferences"
         private const val KEY_DOWNLOAD_ON_PLAYBACK = "download_whole_episode_on_playback"
+        private const val KEY_PREFETCH_ON_MOBILE = "prefetch_on_mobile"
         private const val KEY_AHEAD_CACHE_MB = "ahead_cache_megabytes"
         private const val KEY_SEEK_BACK_SECONDS = "seek_back_seconds"
         private const val KEY_SEEK_FORWARD_SECONDS = "seek_forward_seconds"

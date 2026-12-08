@@ -115,6 +115,9 @@ class CrashReportStore(context: Context) {
                 val report = sanitizeCrashReport(header + error.stackTraceToString())
                 reportFile.parentFile?.mkdirs()
                 reportFile.writeText(report, Charsets.UTF_8)
+            }.onFailure {
+                // Out of memory the full report may not fit: the error's name still says what happened.
+                runCatching { reportFile.writeText("Nookast ${BuildConfig.VERSION_NAME}\n${error.javaClass.name}\n", Charsets.UTF_8) }
             }
             previous?.uncaughtException(thread, error)
                 ?: android.os.Process.killProcess(android.os.Process.myPid())

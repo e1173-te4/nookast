@@ -249,3 +249,29 @@ fun cosF(v: Float) = cos(v)
 fun sinF(v: Float) = sin(v)
 
 const val PI_F = PI.toFloat()
+
+/**
+ * The mark of an episode held whole in the disk cache (Q-30), the same in every story: a disc of
+ * [fill] cut out of the background by a ring of [cut], with stacked bars (stored layers). A small mark
+ * ([layers] = 1) keeps one thicker bar: two thin ones merge into «=» at the pill's size.
+ */
+fun DrawScope.cachedMark(center: Offset, r: Float, fill: Color, cut: Color, layers: Int = 2) {
+    drawCircle(cut, r + r * .28f, center)
+    drawCircle(fill, r, center)
+    val w = r * .9f
+    val h = if (layers == 1) r * .32f else r * .2f
+    for (dy in if (layers == 1) listOf(0f) else listOf(-r * .3f, r * .3f)) {
+        drawRoundRect(cut, Offset(center.x - w / 2, center.y + dy - h / 2), Size(w, h), CornerRadius(h / 2, h / 2))
+    }
+}
+
+/**
+ * The scene's own sign of a cached episode, over any story's vessel: a dotted halo that hugs the
+ * vessel and drifts slowly (the clock stops with the scene), and the pill's mark at its shoulder.
+ */
+fun DrawScope.cacheHalo(vessel: VesselShape, t: Float, color: Color, cut: Color) {
+    val halo = vessel.shape(5f)
+    drawPath(halo, color.copy(alpha = .22f), style = Stroke(3f))
+    drawPath(halo, color.copy(alpha = .75f), style = Stroke(1.3f, cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(.1f, 5f), -t * 3f)))
+    cachedMark(Offset(vessel.box.right - 1f, vessel.box.top + 1f), 5.2f, color, cut)
+}

@@ -13,17 +13,25 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import ru.e1173.nookast.auth.LoginViewModel
 import ru.e1173.nookast.app.appGraph
 import ru.e1173.nookast.diagnostics.ControlJournal
 import ru.e1173.nookast.diagnostics.ControlJournalFormat
 import ru.e1173.nookast.diagnostics.DeviceSnapshot
+import ru.e1173.nookast.diagnostics.ExitKind
+import ru.e1173.nookast.diagnostics.ExitReasonReports
+import ru.e1173.nookast.diagnostics.ExitReport
 import ru.e1173.nookast.ui.NookastRoot
 import ru.e1173.nookast.ui.QueueViewModel
 import ru.e1173.nookast.ui.CrashRecoveryScreen
@@ -33,6 +41,7 @@ import ru.e1173.nookast.preferences.AppPreferencesViewModel
 
 class MainActivity : ComponentActivity() {
     private var openNowPlayingRequest by mutableLongStateOf(0L)
+    private var exitReport by mutableStateOf<ExitReport?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,17 +50,31 @@ class MainActivity : ComponentActivity() {
         consumeLaunchIntent(intent)
         enableEdgeToEdge()
         val crashStore = CrashReportStore(this)
-        val pendingCrashReport = crashStore.read()
+        val exitReports = ExitReasonReports(this)
+        val savedCrashReport = crashStore.read()
+        if (savedCrashReport == null) {
+            // An ANR or a native crash leaves no file: the system's record of the exit stands in.
+            // Reading it is a call to the system and maybe a trace, so it stays off the first frame.
+            lifecycleScope.launch { exitReport = withContext(Dispatchers.IO) { exitReports.read() } }
+        }
         setContent {
             val appPreferencesViewModel: AppPreferencesViewModel = viewModel()
             val displayPreferences by appPreferencesViewModel.state.collectAsStateWithLifecycle()
             NookastTheme(themeMode = displayPreferences.themeMode, palette = displayPreferences.palette) {
+                val shownExit = exitReport
+                val pendingCrashReport = savedCrashReport ?: shownExit?.text
                 if (pendingCrashReport != null) {
                     CrashRecoveryScreen(
                         report = pendingCrashReport,
+                        froze = savedCrashReport == null && shownExit?.kind == ExitKind.FROZE,
                         onRetry = {
-                            crashStore.clear()
-                            recreate()
+                            lifecycleScope.launch {
+                                withContext(Dispatchers.IO) {
+                                    crashStore.clear()
+                                    if (shownExit != null) exitReports.markHandled(shownExit) else exitReports.markCrashHandled()
+                                }
+                                recreate()
+                            }
                         },
                     )
                     return@NookastTheme

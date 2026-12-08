@@ -91,6 +91,8 @@
     <string name="player_error_refused">Источник отказался отдать файл. Проверьте вход или откройте выпуск позже.</string>
     <string name="player_error_unsupported">Устройство не умеет воспроизводить этот формат файла.</string>
     <string name="offline_and_cache">Офлайн и кэш</string>
+    <string name="prefetch_on_mobile">Готовить выпуски по мобильной сети</string>
+    <string name="prefetch_on_mobile_help">Когда вы открываете выпуск или подходит черёд следующего в очереди, около минуты звука загружается заранее, и Play начинает сразу. По Wi-Fi так всегда, кроме режима энергосбережения. По мобильной сети нужен этот переключатель, а экономия трафика загрузку отключает.</string>
     <string name="download_on_playback">Загружать эпизод целиком при начале воспроизведения</string>
     <string name="download_on_playback_help">Эпизод останется доступен без подключения к сети. Плеер и загрузка делят дисковый кэш, поэтому выпуск не качается дважды; остаток докачивается только по Wi-Fi. Когда файл готов, плеер переходит на него при паузе или перемотке. Через сутки после прослушивания файл удаляется; выпуски, скачанные вручную, остаются.</string>
     <string name="storage_usage">Потоковый кэш: %1$s · Офлайн-выпуски: %2$s</string>
@@ -101,6 +103,7 @@
     <string name="theme_light">Светлая</string>
     <string name="theme_dark">Тёмная</string>
     <string name="crash_recovery_title">Нукаст завершился со сбоем</string>
+    <string name="crash_recovery_title_frozen">Нукаст завис, и система его закрыла</string>
     <string name="crash_recovery_help">Технический отчёт сохранён без пароля и API-ключа. Скопируйте его перед повторным запуском.</string>
     <string name="crash_report_clip_label">Отчёт о сбое Нукаста</string>
     <string name="copy_crash_report">Скопировать отчёт</string>
@@ -118,6 +121,11 @@
     <string name="freshness_abandoned">Заброшен</string>
     <string name="freshness_feed_unavailable">Лента недоступна</string>
     <string name="return_to_now_playing">Сейчас играет: %1$s. Вернуться к нему</string>
+    <string name="preview_return">К текущему</string>
+    <string name="return_to_paused_episode">На паузе: %1$s. Вернуться к нему</string>
+    <string name="preview_play">Слушать этот выпуск</string>
+    <string name="queue_next_marker">Следующий</string>
+    <string name="queue_next_with_time">Следующий · %1$s</string>
     <string name="open_up_next">Открыть следующие</string>
     <string name="open_source_status">Открыть состояние источника воспроизведения</string>
     <string name="current_chapter">Текущая глава</string>
@@ -134,24 +142,7 @@
     <string name="episode_number_season">С%1$d</string>
     <string name="open_now_playing">Открыть плеер</string>
     <string name="sound_this_podcast">Этот подкаст</string>
-    <string name="sound_all_podcasts">Все подкасты</string>
     <string name="sound_volume">Громкость</string>
-    <string name="sound_mono">Моно</string>
-    <string name="sound_even_loudness">Ровная громкость</string>
-    <string name="sound_even_loudness_hint">Подтягивает тихие подкасты и тихие голоса</string>
-    <string name="sound_speech_clarity">Чёткость речи</string>
-    <string name="sound_voice_depth">Глубина голоса</string>
-    <string name="sound_shorten_pauses">Сжимать паузы</string>
-    <string name="sound_shorten_pauses_hint">Долгая тишина между фразами становится короче. Речь не ускоряется.</string>
-    <string name="sound_shorten_pauses_removed">В этом выпуске убрано %1$s тишины</string>
-    <string name="sound_shorten_pauses_none">В этом выпуске долгих пауз пока не было</string>
-    <string name="sound_minutes_seconds">%1$d мин %2$d с</string>
-    <string name="sound_seconds_short">%1$d с</string>
-    <string name="sound_speaker_trim">На встроенном динамике</string>
-    <string name="sound_compare">Сравнить</string>
-    <string name="sound_compare_hint">Удерживайте, чтобы услышать исходный звук</string>
-    <string name="sound_compare_on">Исходный звук</string>
-    <string name="sound_voice_light_rests">Свет в такт голосу на это время отдыхает</string>
     <string name="sound_limiter_holding">Ограничитель сдерживает пики</string>
     <string name="sound_unavailable">Недоступно для этого выпуска</string>
     <string name="sound_off">Выкл.</string>
@@ -228,7 +219,7 @@
     <string name="settings_new_year_always">Всегда</string>
     <string name="settings_new_year_off">Выкл.</string>
     <string name="settings_ahead_cache_title">Буфер в памяти</string>
-    <string name="settings_ahead_cache_description">8–128 МБ оперативной памяти вперёд и до 30 минут назад для перемотки. Поток не записывается во внутреннюю память — на диск попадают только скачанные выпуски.</string>
+    <string name="settings_ahead_cache_description">8–128 МБ оперативной памяти вперёд и до 30 минут назад для перемотки. Прослушанное ещё хранится на диске, до 1 ГБ, поэтому возврат к выпуску не качает его заново. Старые выпуски уходят первыми.</string>
     <string name="settings_megabytes_value">%1$d МБ</string>
     <plurals name="settings_seconds_value">
         <item quantity="one">%1$d с</item>
@@ -600,7 +591,7 @@
     <string name="control_journal_empty">Записей пока нет.</string>
     <string name="control_journal_share_subject">Журнал команд управления Нукаста</string>
     <string name="control_journal_broadcast">Транслировать метаданные (эксперимент)</string>
-    <string name="control_journal_broadcast_description">Для старых магнитол, которые читают широковещательные сообщения com.android.music вместо медиасессии. Пока включено, названия эпизодов и подкастов может прочитать любое приложение.</string>
+    <string name="control_journal_broadcast_description">Для старых плееров и экранов, которые читают широковещательные сообщения com.android.music вместо медиасессии. Пока включено, названия эпизодов и подкастов может прочитать любое приложение.</string>
 
     <!-- Медиабиблиотека для внешних контроллеров (2b.2). -->
     <string name="library_root">Нукаст</string>
@@ -761,9 +752,6 @@
     <string name="empty_search_title">Поиск подкастов</string>
     <string name="empty_search_nothing_message">Попробуйте другое название или вставьте ссылку на RSS-ленту.</string>
     <string name="empty_search_failed_title">Поиск недоступен</string>
-    <string name="settings_voice_light">Свет в такт голосу</string>
-    <string name="settings_voice_light_help">Свечение кнопки Play слегка следует за громкостью речи</string>
-    <string name="settings_voice_light_paused">Не действует, пока включено «Сжимать паузы»</string>
     <string name="device_cleanup_delete_played">Удалять прослушанные загрузки</string>
     <string name="device_cleanup_delete_played_help">Через час после отметки «прослушано» файл эпизода удаляется с этого телефона. Эпизод, скачанный уже прослушанным, остаётся; загрузки, сделанные до появления этой настройки, считаются обычными. Загрузки на сервере не затрагиваются.</string>
     <string name="device_cleanup_delete_after">Удалять загрузки через</string>
@@ -792,6 +780,7 @@
     <string name="src_title_server_down">Сервер недоступен</string>
     <string name="src_title_offline">Нет интернета</string>
     <string name="src_title_local">Выпуск на устройстве</string>
+    <string name="src_title_cached">Выпуск в кеше</string>
     <string name="src_why_ok">Хост отвечает, запас полный. Прогресс сохраняется на сервере.</string>
     <string name="src_why_checking">Проверяем интернет, сервер и хост. Запас тем временем растёт.</string>
     <string name="src_why_blocked">Отсюда до хоста не достучаться. Сервер может скачать выпуск сам.</string>
@@ -801,6 +790,8 @@
     <string name="src_why_server_down">Звук идёт с хоста и не прервётся. Прогресс отправим позже.</string>
     <string name="src_why_offline">Играет запас, потом будет пауза. Звук вернётся вместе с сетью.</string>
     <string name="src_why_local">Сеть не нужна. Прогресс уйдёт на сервер при первой связи.</string>
+    <string name="src_why_cached">Весь выпуск в кеше и играет без сети.</string>
+    <string name="src_why_cached_host_down">Выпуск в кеше. Хост недавно не отвечал, но он не нужен.</string>
     <string name="src_why_always">Готово. Этот подкаст теперь идёт с сервера.</string>
     <string name="src_pill_direct">Напрямую</string>
     <string name="src_pill_checking">Проверка…</string>
@@ -810,8 +801,11 @@
     <string name="src_pill_fetching_short">Качает</string>
     <string name="src_pill_from_server">С сервера</string>
     <string name="src_pill_via_server">Через сервер</string>
+    <string name="src_pill_server_waits">Сервер забирает выпуск</string>
+    <string name="src_pill_server_waits_short">Сервер забирает</string>
     <string name="src_pill_offline">Нет интернета</string>
     <string name="src_pill_local">На устройстве</string>
+    <string name="src_pill_cached">В кеше</string>
     <string name="src_pill_tail_percent">· %1$d %%</string>
     <string name="src_pill_tail_percent_bare">%1$d %%</string>
     <string name="src_quick_no_internet">Интернета нет</string>
@@ -863,7 +857,9 @@
     <string name="src_ago_now">только что</string>
     <string name="src_ago_minutes">%1$d мин назад</string>
     <string name="src_scene_local">весь выпуск на этом устройстве</string>
+    <string name="src_scene_cached">весь выпуск в кеше</string>
     <string name="src_scene_fetching">сервер забирает выпуск у хоста · %1$d %%</string>
+    <string name="src_scene_fetching_wait">сервер забирает выпуск у хоста</string>
     <string name="src_scene_can_fetch">сервер может забрать выпуск у хоста</string>
     <string name="src_speed_flow">%1$s %2$s Мбит/с</string>
     <plurals name="src_speed_times">

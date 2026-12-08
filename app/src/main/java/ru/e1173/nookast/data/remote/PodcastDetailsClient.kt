@@ -1,5 +1,6 @@
 package ru.e1173.nookast.data.remote
 
+import ru.e1173.nookast.data.local.boundedDescription
 import ru.e1173.nookast.core.network.optText
 import ru.e1173.nookast.core.network.HttpClients
 import java.io.IOException
@@ -211,7 +212,7 @@ class PodcastDetailsClient(
                 podcastId = podcastId,
                 name = details.optText("podcastname", details.optText("name")),
                 artworkUrl = details.optText("artworkurl", details.optText("artwork_url")),
-                description = details.optText("description"),
+                description = details.optText("description").boundedDescription(),
                 author = details.optText("author"),
                 categories = categories,
                 episodeCount = details.optNullableInt("episodecount"),
@@ -259,7 +260,7 @@ class PodcastDetailsClient(
                         description = item.optText(
                             "Episodedescription",
                             item.optText("episodedescription"),
-                        ),
+                        ).boundedDescription(),
                         artworkUrl = item.optText(
                             "Episodeartwork",
                             item.optText("episodeartwork"),

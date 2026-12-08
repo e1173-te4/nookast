@@ -502,6 +502,31 @@ class QueueViewModel(
         }
     }
 
+    /**
+     * A download started elsewhere (the player's own, for an episode outside the queue): once the manager
+     * has it, put it in [QueueUiState.downloadStates], so the 750 ms poll follows it and the dock shows
+     * progress and then «downloaded». The enqueue runs on its own coroutine, hence the short wait; a
+     * FAILED left by an earlier try is not its answer, so the wait goes on until the new one shows.
+     */
+    fun followDownload(episodeId: Int) {
+        if (episodeId <= 0) return
+        viewModelScope.launch {
+            var progress = withContext(Dispatchers.IO) { downloadManager.progress(episodeId) }
+            var tries = 1
+            while (progress.state !in FOLLOWED_DOWNLOAD_STATES && tries < FOLLOW_DOWNLOAD_TRIES) {
+                delay(250)
+                progress = withContext(Dispatchers.IO) { downloadManager.progress(episodeId) }
+                tries++
+            }
+            _state.update {
+                it.copy(
+                    downloadStates = it.downloadStates + (episodeId to progress.state),
+                    downloadProgress = it.downloadProgress + (episodeId to progress.fraction),
+                )
+            }
+        }
+    }
+
     fun removeEpisodeDownload(episodeId: Int) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { downloadManager.remove(episodeId) }
@@ -1186,10 +1211,11 @@ class QueueViewModel(
             val progress = withContext(Dispatchers.IO) {
                 ids.associateWith(downloadManager::progress)
             }
+            // Merge, not replace: an id added while this read ran (followDownload) must stay followed.
             _state.update {
                 it.copy(
-                    downloadStates = progress.mapValues { item -> item.value.state },
-                    downloadProgress = progress.mapValues { item -> item.value.fraction },
+                    downloadStates = it.downloadStates + progress.mapValues { item -> item.value.state },
+                    downloadProgress = it.downloadProgress + progress.mapValues { item -> item.value.fraction },
                 )
             }
         }
@@ -1313,6 +1339,8 @@ class QueueViewModel(
                     // The feed cache belongs to the account being cleared.
                     feedCacheFile(getApplication()).delete()
                     downloadManager.clearAll()
+                    // Cached episodes are keyed by the old server's ids.
+                    ru.e1173.nookast.player.PlaybackStorage(getApplication()).clearForAccountReset()
                 }
             } finally {
                 onFinished()
@@ -1341,6 +1369,12 @@ private fun MutableStateFlow<List<Int>>.focus(id: Int) {
 private const val MAX_FOCUSED_IDS = 6
 private const val DASHBOARD_FRESH_MS = 5 * 60_000L
 private const val PODCAST_DETAILS_DEBOUNCE_MS = 300L
+
+/** How long [QueueViewModel.followDownload] waits for the player's enqueue: 20 × 250 ms. */
+private const val FOLLOW_DOWNLOAD_TRIES = 20
+
+/** What [QueueViewModel.followDownload] takes for the new download's answer. */
+private val FOLLOWED_DOWNLOAD_STATES = setOf(EpisodeDownloadState.QUEUED, EpisodeDownloadState.DOWNLOADING, EpisodeDownloadState.DOWNLOADED)
 
 private fun buildPodcastDetailsSnapshot(
     cachedPodcasts: List<ru.e1173.nookast.data.local.CachedPodcastDetails>,

@@ -100,8 +100,9 @@ object SeaStory : ConnectionStory {
             }
         }
         // the current: soft streaks drifting across; they stop in still water
-        if (!env.offline && !env.local) {
-            val phase = -t * (14f + env.model.bandwidthMbps.coerceAtMost(20f) * 6f)
+        if (!env.offline && !env.local && !env.model.cached) {
+            // dp per second of the flow clock: 18 in a trickle, about 32 at full pace
+            val phase = -env.drift * 18f
             listOf(42f to 4f, 118f to 5f).forEachIndexed { i, (y, a) ->
                 val streak = Path()
                 var x = -10f

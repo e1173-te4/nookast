@@ -36,6 +36,8 @@ import ru.e1173.nookast.R
 fun CrashRecoveryScreen(
     report: String,
     onRetry: () -> Unit,
+    // The app froze and the system closed it (ANR): another title, the same report.
+    froze: Boolean = false,
 ) {
     val context = LocalContext.current
     val crashReportClipLabel = stringResource(R.string.crash_report_clip_label)
@@ -47,7 +49,7 @@ fun CrashRecoveryScreen(
             .padding(20.dp),
     ) {
         Text(
-            stringResource(R.string.crash_recovery_title),
+            stringResource(if (froze) R.string.crash_recovery_title_frozen else R.string.crash_recovery_title),
             style = ru.e1173.nookast.designsystem.NookType.heroTitle,
         )
         Spacer(Modifier.height(8.dp))

@@ -69,6 +69,8 @@ data class PlaybackUiState(
     val streamReachability: StreamReachability = StreamReachability.IDLE,
     val streamHost: String = "",
     val isUsingPinePodsFallback: Boolean = false,
+    /** Started on the server because its host failed recently (Q-29): not a fresh failure of this podcast. */
+    val fallbackByMemory: Boolean = false,
     /** Playing the copy stored on the PinePods server (DEC-023). */
     val isServerCopySource: Boolean = false,
     /** The current episode is stored on the PinePods server. */
@@ -77,6 +79,15 @@ data class PlaybackUiState(
     val serverDownload: ServerDownloadProgress? = null,
     /** The origin has not started playing 15 s after the first attempt (DEC-023 offer). */
     val originStalled: Boolean = false,
+    /**
+     * Bytes of the current network source came over the network (not only from the cache) since it
+     * was chosen, and it has not failed on the network since (BL-012).
+     */
+    val sourceAnswered: Boolean = false,
+    /** The current network source is wholly in the disk cache: its sound needs no network (Q-29). */
+    val streamFullyCached: Boolean = false,
+    /** With [streamFullyCached]: the episode's host failed lately (remembered for hours), the cache plays instead. */
+    val cachedHostDown: Boolean = false,
     val isLocalSource: Boolean = false,
     val isMarkedPlayed: Boolean = false,
     val mediaSizeBytes: Long? = null,
@@ -148,7 +159,8 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
     private val sessionStore = application.appGraph.session
     private val downloadManager = EpisodeDownloadManager(application)
     private val serverDownloads = application.appGraph.serverDownloads
-    private val itemFactory = PlaybackItemFactory(database, downloadManager, application.appGraph.serverDownloads::isOnServer)
+    private val unreachableHosts = UnreachableHosts.of(application)
+    private val itemFactory = PlaybackItemFactory(database, downloadManager, application.appGraph.serverDownloads::isOnServer, unreachableHosts::isUnreachable)
     private val playbackPreferences = PlaybackPreferences(application)
     private val reachabilityClient = StreamReachabilityClient()
     private val mediaTechnicalInfoClient = MediaTechnicalInfoClient()
@@ -158,12 +170,14 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
     private var controller: MediaController? = null
     private var connectJob: Job? = null
     private var positionJob: Job? = null
-    private var queueSyncJob: Job? = null
     private var probeJob: Job? = null
     private var diagnosticsJob: Job? = null
     private var mediaTechnicalInfoJob: Job? = null
     private var activeSourceUrl: String? = null
     private val runwayWatch = RunwayWatch()
+
+    // The position the screens show: even steps forward while it plays (user, 7.12.2026).
+    private val positionSmoother = PositionSmoother()
     private val routes = PodcastRouteStore(application)
     private var quickJob: Job? = null
     private var podcastLookupEpisodeId: Int? = null
@@ -183,6 +197,11 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
 
     // When the current remote source started waiting without playing; 0 while it plays.
     private var originWaitStartedElapsedMs: Long = 0
+    private var sourceAnswered = false
+    private var streamFullyCached = false
+    private var cacheProbeOwed = false
+    private var cacheCheckedAtEnd = false
+    private var cacheCheckJob: Job? = null
     private var bufferingSinceElapsedMs: Long = 0
     private var bufferingRevealJob: Job? = null
 
@@ -286,6 +305,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
     // 29.10.2026: Now Playing showed the previous episode and spinners for seconds).
     private var pendingOpen: QueueListEntry? = null
     private var pendingOpenTimeout: Job? = null
+    private var openJob: Job? = null
 
     private fun showPendingOpen(entry: QueueListEntry) {
         pendingOpen = entry
@@ -329,8 +349,23 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         startPositionMs: Long? = null,
     ) {
         val selected = entries.getOrNull(selectedIndex) ?: return
+        // The newest tap wins: an open still resolving its items must not replace this one.
+        openJob?.cancel()
+        val active = controller
+        if (active != null && active.currentMediaItem?.mediaId == selected.episodeId.toString() &&
+            active.playbackState == Player.STATE_READY && selected.completed != true
+        ) {
+            // The episode already loaded and playable: keep its buffer and source instead of
+            // preparing it again, which dropped everything buffered (user 22.11.2026). A completed
+            // episode or one stuck buffering is rebuilt as before.
+            pendingOpen = null
+            startPositionMs?.let(active::seekTo)
+            if (autoPlay) active.play()
+            publishPlayerState(active)
+            return
+        }
         showPendingOpen(selected)
-        viewModelScope.launch {
+        openJob = viewModelScope.launch {
             val session = withContext(Dispatchers.IO) { sessionStore.load() }
             // "Download started episodes" is handled by the player service on the item transition;
             // starting it here as well raced it into a second download (P-04).
@@ -340,7 +375,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
             }
             val playableEntries = withContext(Dispatchers.IO) {
                 // docs/SYNC.md §6.8: an episode started outside Up Next plays alone, followed by
-                // the queue (synchronizeQueue appends it). Loading a whole podcast (hundreds of
+                // the queue (the service queue follower appends it). Loading a whole podcast (hundreds of
                 // items) and trimming it item by item crashed the system Bluetooth service.
                 val queued = database.queueDao().getQueue().map { it.episodeId }.toSet()
                 val source = if (selected.episodeId in queued) entries else listOf(selected)
@@ -373,74 +408,6 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /**
-     * Keeps Media3's actual Up Next list aligned with the local-first Room queue. The currently
-     * playing item is never interrupted when another client removes it from PinePods: it remains
-     * as the active item while the following items adopt the newest effective queue order.
-     */
-    fun synchronizeQueue(entries: List<QueueListEntry>) {
-        val mediaController = controller ?: return
-        val currentItem = mediaController.currentMediaItem ?: return
-        val currentEpisodeId = currentItem.mediaId.toIntOrNull()?.takeIf { it > 0 } ?: return
-
-        queueSyncJob?.cancel()
-        queueSyncJob = viewModelScope.launch {
-            val session = withContext(Dispatchers.IO) { sessionStore.load() }
-            val desiredItems = withContext(Dispatchers.IO) {
-                val queueItems = entries.mapNotNull { entry ->
-                    if (entry.episodeId == currentEpisodeId) {
-                        currentItem
-                    } else {
-                        val playable = itemFactory.isPlayable(entry, session)
-                        if (!playable) return@mapNotNull null
-                        itemFactory.mediaItem(entry, itemFactory.resumePositionMs(entry), session)
-                    }
-                }
-                val byEpisodeId = queueItems.associateBy { it.mediaId.toIntOrNull() }
-                desiredPlaybackOrder(
-                    currentEpisodeId = currentEpisodeId,
-                    queueEpisodeIds = entries.map(QueueListEntry::episodeId),
-                ).mapNotNull { episodeId ->
-                    if (episodeId == currentEpisodeId) currentItem else byEpisodeId[episodeId]
-                }
-            }
-
-            val activeController = controller ?: return@launch
-            if (activeController.currentMediaItem?.mediaId != currentItem.mediaId) return@launch
-            val currentIds = (0 until activeController.mediaItemCount).mapNotNull { index ->
-                activeController.getMediaItemAt(index).mediaId.toIntOrNull()
-            }
-            val desiredIds = desiredItems.mapNotNull { it.mediaId.toIntOrNull() }
-            if (currentIds == desiredIds) return@launch
-
-            val itemsByEpisodeId = desiredItems.associateBy { it.mediaId.toIntOrNull() }
-            val edits = planPlaylistEdits(currentIds, desiredIds) ?: return@launch
-            if (edits.size <= MAX_INCREMENTAL_PLAYLIST_EDITS) {
-                edits.forEach { edit ->
-                    when (edit) {
-                        is PlaylistEdit.Remove -> activeController.removeMediaItem(edit.index)
-                        is PlaylistEdit.Move -> activeController.moveMediaItem(edit.fromIndex, edit.toIndex)
-                        is PlaylistEdit.Insert -> {
-                            val item = itemsByEpisodeId.getValue(edit.episodeId)
-                            activeController.addMediaItem(edit.index, item)
-                        }
-                    }
-                }
-            } else {
-                // Many edits: two batch replacements around the playing item (§6.8). Every queue
-                // change makes Bluetooth and the head-unit shell re-read the whole queue.
-                val currentIndex = activeController.currentMediaItemIndex
-                val desiredCurrent = desiredIds.indexOf(currentEpisodeId).takeIf { it >= 0 } ?: return@launch
-                activeController.replaceMediaItems(
-                    currentIndex + 1,
-                    activeController.mediaItemCount,
-                    desiredItems.subList(desiredCurrent + 1, desiredItems.size),
-                )
-                activeController.replaceMediaItems(0, currentIndex, desiredItems.subList(0, desiredCurrent))
-            }
-        }
-    }
-
     fun togglePlayPause() {
         controller?.let { player ->
             if (player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)) player.pause() else player.play()
@@ -449,6 +416,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun seekTo(positionMs: Long) {
+        positionSmoother.reset()
         controller?.seekTo(positionMs.coerceAtLeast(0))
         controller?.let(::publishPlayerState)
     }
@@ -457,6 +425,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         val player = controller ?: return
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
         val target = (player.currentPosition + deltaMs).coerceAtLeast(0)
+        positionSmoother.reset()
         player.seekTo(if (duration != null) target.coerceAtMost(duration) else target)
         publishPlayerState(player)
     }
@@ -525,6 +494,11 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
      * if it was playing (user, 29.10.2026); with nothing queued the player empties and closes.
      */
     fun markCurrentPlayed(next: List<QueueListEntry> = emptyList()) {
+        // Q-31: the episode that was right below it, or the top after the bottom; read the
+        // playlist before the completion takes the episode out of it.
+        val playlistIds = controller?.let { player ->
+            (0 until player.mediaItemCount).mapNotNull { player.getMediaItemAt(it).mediaId.toIntOrNull() }
+        }.orEmpty()
         val current = _state.value
         val episodeId = current.currentEpisodeId ?: return
         if (current.isMarkedPlayed) return
@@ -567,8 +541,10 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             val following = next.filter { it.episodeId != episodeId }
+            val nextId = episodeAfterMarkedPlayed(episodeId, next.map(QueueListEntry::episodeId), playlistIds)
+            val nextIndex = following.indexOfFirst { it.episodeId == nextId }.coerceAtLeast(0)
             if (following.isNotEmpty()) {
-                openQueue(following, 0, autoPlay = wasPlaying)
+                openQueue(following, nextIndex, autoPlay = wasPlaying)
             } else {
                 controller?.clearMediaItems()
                 controller?.let(::publishPlayerState)
@@ -591,7 +567,15 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
             PlaybackErrorKind.UNSUPPORTED -> PlaybackError.UNSUPPORTED
             PlaybackErrorKind.TRANSIENT -> PlaybackError.PLAYBACK
         }
-        _state.update { it.copy(error = shown, isBuffering = false) }
+        // A failed source no longer counts as one that plays (see sourceState); the service forgets
+        // its network answer when the failure was on the network (BL-012).
+        sourceAnswered = false
+        // Nor as a cached one: the entry may have been evicted while it played.
+        streamFullyCached = false
+        cacheCheckJob?.cancel()
+        cacheCheckJob = null
+        _state.update { it.copy(error = shown, isBuffering = false, sourceAnswered = false, streamFullyCached = false) }
+        refreshInternet()
         scheduleStreamProbe(force = true)
     }
 
@@ -685,16 +669,17 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         return CheckTargets(server, origin)
     }
 
+    /** The internet: Google or Yandex, whichever answers (see [runExtendedDiagnostics]). */
+    private suspend fun probeInternet(): NodeResult = withContext(Dispatchers.IO) {
+        val both = listOf(StreamReachabilityClient.CONNECTIVITY_CHECK_URL, StreamReachabilityClient.YANDEX_CHECK_URL)
+            .map { url -> async { reachabilityClient.probe(url) } }
+            .awaitAll()
+        val ok = both.filter(EndpointProbeResult::isAvailable)
+        NodeResult(ok.isNotEmpty(), ok.minOfOrNull(EndpointProbeResult::latencyMs) ?: 0L, both)
+    }
+
     private suspend fun probeEach(targets: CheckTargets, onResult: (Node, NodeResult) -> Unit) = coroutineScope {
-        launch {
-            val both = withContext(Dispatchers.IO) {
-                listOf(StreamReachabilityClient.CONNECTIVITY_CHECK_URL, StreamReachabilityClient.YANDEX_CHECK_URL)
-                    .map { url -> async { reachabilityClient.probe(url) } }
-                    .awaitAll()
-            }
-            val ok = both.filter(EndpointProbeResult::isAvailable)
-            onResult(Node.INTERNET, NodeResult(ok.isNotEmpty(), ok.minOfOrNull(EndpointProbeResult::latencyMs) ?: 0L, both))
-        }
+        launch { onResult(Node.INTERNET, probeInternet()) }
         targets.server?.let { url ->
             launch {
                 val r = withContext(Dispatchers.IO) { reachabilityClient.probe(url, probeHeaders(url)) }
@@ -742,7 +727,21 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
             val before = _state.value.probes.internet.status
             if (!validated && before != ProbeStatus.FAIL) {
                 _state.update { it.copy(probes = it.probes.copy(internet = it.probes.internet.answered(false, 0L))) }
-            } else if (validated && before == ProbeStatus.FAIL && diagnosticsJob?.isActive != true) {
+            } else if (validated && before == ProbeStatus.FAIL) {
+                // Checks begun without the network would answer for the outage: they start again.
+                probeJob?.cancel()
+                lastProbeStartedElapsedMs = 0
+                diagnosticsJob?.cancel()
+                // What was learnt offline describes the outage: the host's «unreachable» and the player's
+                // wait start over, else «Хост недоступен» flashes until the check answers (curator 5.12).
+                originWaitStartedElapsedMs = 0
+                _state.update {
+                    if (it.streamReachability == StreamReachability.LOCAL || it.streamReachability == StreamReachability.IDLE) {
+                        it.copy(originStalled = false)
+                    } else {
+                        it.copy(streamReachability = StreamReachability.CHECKING, originStalled = false)
+                    }
+                }
                 runExtendedDiagnostics()
             }
         }
@@ -779,7 +778,8 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         val podcastId = s.currentPodcastId ?: return
         val episodeId = s.currentEpisodeId ?: return
         if (hostFailureMarked == episodeId) return
-        val failed = s.isUsingPinePodsFallback || s.originStalled || s.probes.origin.status == ProbeStatus.FAIL
+        val failed = (s.isUsingPinePodsFallback && !s.fallbackByMemory) || s.originStalled ||
+            (s.probes.origin.status == ProbeStatus.FAIL && !s.sourceAnswered && !s.streamFullyCached)
         if (!failed) return
         hostFailureMarked = episodeId
         val session = sessionStore.load() ?: return
@@ -797,6 +797,8 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        // A jump of any kind: the shown position takes the player's at once, even a short step back.
+        positionSmoother.reset()
         // A seek: the runway keeps quiet for its first 15 s, as after a start.
         if (reason == Player.DISCONTINUITY_REASON_SEEK) runwayWatch.restart(SystemClock.elapsedRealtime())
     }
@@ -944,6 +946,19 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
             originWaitStartedElapsedMs = 0
             probeJob?.cancel()
             lastProbeStartedElapsedMs = 0
+            sourceAnswered = false
+            streamFullyCached = false
+            cacheCheckedAtEnd = false
+            cacheCheckJob?.cancel()
+            cacheCheckJob = null
+        }
+        // The host has answered once its bytes came over the network for this item, loaded ahead
+        // included: a READY alone may come from the cached beginning (DEC-077) while the host is down
+        // (BL-012). The service forgets the answer when the item is left or fails on the network.
+        if (!sourceAnswered && remoteSourceUrl != null && pinePodsHealthUrl(remoteSourceUrl) == null &&
+            UpstreamTransfers.shared.answered(remoteSourceUrl)
+        ) {
+            sourceAnswered = true
         }
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
             ?: item?.mediaMetadata?.extras?.getLong(EXTRA_DURATION_MS, 0)
@@ -961,9 +976,16 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         } else {
             player.bufferedPosition.coerceAtLeast(position) - position
         }.coerceAtLeast(0)
+        val shownPosition = positionSmoother.next(
+            item?.mediaId,
+            position,
+            player.isPlaying,
+            player.playbackParameters.speed,
+            SystemClock.elapsedRealtime(),
+        ).let { if (duration > 0) it.coerceAtMost(duration) else it }
         _position.value = PlaybackPosition(
             episodeId = item?.mediaId?.toIntOrNull(),
-            positionMs = position,
+            positionMs = shownPosition,
             durationMs = duration.coerceAtLeast(0),
             bufferedAheadMs = bufferedAhead,
         )
@@ -972,7 +994,8 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         val playingNow = player.isPlaying
         if (item?.mediaId?.toIntOrNull() != _state.value.currentEpisodeId || (playingNow && !wasPlaying)) runwayWatch.restart(now)
         wasPlaying = playingNow
-        val runway = runwayWatch.update(now, bufferedAhead, playingNow, localSource)
+        // A fully cached episode needs no network either: no runway warning near its end.
+        val runway = runwayWatch.update(now, bufferedAhead, playingNow, localSource || streamFullyCached)
         val bandwidth = bandwidthEstimate()
         val originHost = originUrl(item)?.let(Uri::parse)?.host.orEmpty()
         val serverHost = sessionStore.load()?.serverUrl?.let { ru.e1173.nookast.auth.ServerAddress.normalize(it).getOrNull()?.host }.orEmpty()
@@ -997,7 +1020,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 // Only a wait the listener asked for shows (user, 31.10.2026): an episode opened from the
                 // queue prepares quietly, and Play just starts once it is ready.
                 isBuffering = settledBuffering(player.playbackState == Player.STATE_BUFFERING && player.playWhenReady),
-                positionMs = if (fromTicker && !episodeChanged) it.positionMs else position,
+                positionMs = if (fromTicker && !episodeChanged) it.positionMs else shownPosition,
                 durationMs = duration.coerceAtLeast(0),
                 bufferedAheadMs = if (fromTicker && !episodeChanged) it.bufferedAheadMs else bufferedAhead,
                 streamReachability = when {
@@ -1007,13 +1030,19 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                     else -> it.streamReachability
                 },
                 streamHost = remoteSourceUrl?.let(Uri::parse)?.host.orEmpty(),
+                // The rescue is PinePods' download only: a stored copy's fallback is the RSS host itself.
                 isUsingPinePodsFallback = item?.mediaMetadata?.extras
-                    ?.getBoolean(EXTRA_USING_FALLBACK_MEDIA_SOURCE, false)
+                    ?.getBoolean(EXTRA_USING_FALLBACK_MEDIA_SOURCE, false) == true &&
+                    remoteSourceUrl != null && isServerDownload(remoteSourceUrl),
+                fallbackByMemory = item?.mediaMetadata?.extras
+                    ?.getBoolean(EXTRA_FALLBACK_BY_MEMORY, false)
                     ?: false,
                 isServerCopySource = remoteSourceUrl != null && isServerStream(remoteSourceUrl),
                 isOnServer = episodeId != null && serverDownloads.isOnServer(episodeId),
                 serverDownload = episodeId?.let { id -> serverDownloads.progress.value[id] },
                 originStalled = originStalled,
+                sourceAnswered = sourceAnswered,
+                streamFullyCached = streamFullyCached,
                 isLocalSource = localSource,
                 isMarkedPlayed = if (episodeId != it.currentEpisodeId) false else it.isMarkedPlayed,
                 mediaSizeBytes = if (technicalInfoSourceChanged) null else it.mediaSizeBytes,
@@ -1036,7 +1065,20 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         item?.mediaId?.toIntOrNull()?.takeIf { it > 0 && it != feedChaptersEpisodeId }?.let(::loadFeedChapters)
         item?.mediaId?.toIntOrNull()?.takeIf { it > 0 && it != podcastLookupEpisodeId }?.let { lookUpPodcast(it, localSource) }
         noteHostFailure()
-        if (remoteSourceUrl != null) scheduleStreamProbe(force = sourceChanged)
+        if (remoteSourceUrl != null) {
+            // Whether the cache holds it all decides whether the host is asked at all (cache-fallback
+            // curator, 6.12.2026: every seek sent the host a probe). The answer comes first, then the probe.
+            // Only once loading stopped and the real duration is known: earlier the last span is not written yet.
+            val bufferedToEnd = !streamFullyCached && !cacheCheckedAtEnd && !player.isLoading && player.duration > 0 &&
+                position + bufferedAhead >= player.duration
+            if (sourceChanged || bufferedToEnd) {
+                // Buffered to the end, the whole file has passed through the cache: ask once more.
+                if (bufferedToEnd) cacheCheckedAtEnd = true
+                checkStreamCache(item, remoteSourceUrl, probeAfter = sourceChanged)
+            } else {
+                scheduleStreamProbe(force = false)
+            }
+        }
         if (technicalInfoSourceChanged && sourceUri != null) {
             scheduleMediaTechnicalInfo(sourceUri, duration.coerceAtLeast(0))
         }
@@ -1103,8 +1145,40 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
             if (index < 0 || cursor.isNull(index)) null else cursor.getLong(index).takeIf { it > 0 }
         }
 
+    /**
+     * Whether the cache holds all of [sourceUrl] (on IO, once per source and once more when the player
+     * has buffered to the end). A fully cached episode plays without the network, so its host is not
+     * probed; otherwise the start's probe follows when [probeAfter].
+     */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun checkStreamCache(item: MediaItem?, sourceUrl: String, probeAfter: Boolean) {
+        // Only the host's file: a cached server copy changes nothing about what the host does.
+        val fromHost = pinePodsHealthUrl(sourceUrl) == null
+        // The key the factory gave the item; the controller's copy may not carry it, so it is rebuilt.
+        val key = item?.localConfiguration?.customCacheKey
+            ?: item?.mediaId?.toIntOrNull()?.let { id -> StreamCacheKeys.forUrl(id, sourceUrl, sessionStore.load()?.serverUrl) }
+        // A check replaced before it answered still owes its probe.
+        val probe = probeAfter || (cacheCheckJob?.isActive == true && cacheProbeOwed)
+        cacheProbeOwed = probe
+        cacheCheckJob?.cancel()
+        cacheCheckJob = viewModelScope.launch {
+            val cached = fromHost && key != null && withContext(Dispatchers.IO) { EpisodeStreamCache.active?.hasCached(key) == true }
+            // The cache asks no host, so only the memory of a recent failure can tell the listener about it.
+            val hostDown = cached && withContext(Dispatchers.IO) { unreachableHosts.isUnreachable(sourceUrl) }
+            if (activeSourceUrl != sourceUrl) return@launch
+            streamFullyCached = cached
+            _state.update { it.copy(streamFullyCached = cached, cachedHostDown = hostDown) }
+            // The check is over: the probe it held back may go now.
+            cacheCheckJob = null
+            cacheProbeOwed = false
+            if (!cached && probe) scheduleStreamProbe(force = true)
+        }
+    }
+
     private fun scheduleStreamProbe(force: Boolean) {
         val sourceUrl = activeSourceUrl ?: return
+        // The cache plays it: asking the host would only send it a request per seek.
+        if (streamFullyCached || cacheCheckJob?.isActive == true) return
         val now = SystemClock.elapsedRealtime()
         if (probeJob?.isActive == true) return
         if (!force && now - lastProbeStartedElapsedMs < STREAM_PROBE_INTERVAL_MS) return
@@ -1136,6 +1210,13 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                     diagnosticResults = if (reach != it.streamReachability) emptyList() else it.diagnosticResults,
                     probes = if (fromServer) it.probes.copy(server = node) else it.probes.copy(origin = node),
                 )
+            }
+            // A source that does not answer may mean no internet at all: the pill then says so instead of
+            // «Через сервер» (cache-fallback curator, 6.12.2026).
+            // And a source that answers while the internet is marked down proves that mark stale.
+            if (!result.isAvailable || _state.value.probes.internet.status == ProbeStatus.FAIL) {
+                val internet = probeInternet()
+                applyProbe(Node.INTERNET, internet)
             }
             // Sound from the host: the server is checked beside it, so «Сервер недоступен» shows while sound plays.
             if (!fromServer) {
@@ -1235,6 +1316,11 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         return MediaSourceResolver.isPinePodsStreamRequest(session.serverUrl, sourceUrl)
     }
 
+    private fun isServerDownload(sourceUrl: String): Boolean {
+        val session = sessionStore.load() ?: return false
+        return MediaSourceResolver.isPinePodsDownloadRequest(session.serverUrl, sourceUrl)
+    }
+
     private fun pinePodsHealthUrl(sourceUrl: String): String? {
         val session = sessionStore.load() ?: return null
         if (!MediaSourceResolver.isPinePodsMediaRequest(session.serverUrl, sourceUrl)) return null
@@ -1259,7 +1345,6 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         quickJob?.cancel()
         connectJob?.cancel()
         positionJob?.cancel()
-        queueSyncJob?.cancel()
         probeJob?.cancel()
         diagnosticsJob?.cancel()
         mediaTechnicalInfoJob?.cancel()
@@ -1271,8 +1356,6 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
     companion object {
         private const val PENDING_OPEN_TIMEOUT_MS = 8_000L
 
-        /** Above this, playlist reconciliation uses batch replacements instead of single edits. */
-        private const val MAX_INCREMENTAL_PLAYLIST_EDITS = 3
         private const val PINEPODS_HEALTH_PATH = "/api/pinepods_check"
         private const val ORIGIN_STALL_OFFER_MS = 15_000L
 
@@ -1290,6 +1373,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         const val EXTRA_ARTWORK_URL = "ru.e1173.nookast.extra.ARTWORK_URL"
         const val EXTRA_DESCRIPTION = "ru.e1173.nookast.extra.DESCRIPTION"
         const val EXTRA_PUBLISHED_AT = "ru.e1173.nookast.extra.PUBLISHED_AT"
+        const val EXTRA_FALLBACK_BY_MEMORY = "ru.e1173.nookast.extra.FALLBACK_BY_MEMORY"
         const val EXTRA_USING_FALLBACK_MEDIA_SOURCE =
             "ru.e1173.nookast.extra.USING_FALLBACK_MEDIA_SOURCE"
         private const val STREAM_PROBE_INTERVAL_MS = 60_000L

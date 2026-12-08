@@ -1,5 +1,6 @@
 package ru.e1173.nookast.data.remote
 
+import ru.e1173.nookast.data.local.boundedDescription
 import ru.e1173.nookast.core.network.optText
 import ru.e1173.nookast.core.network.HttpClients
 import java.io.IOException
@@ -90,7 +91,7 @@ class QueueClient(
                         durationSeconds = item.optInt("episodeduration").coerceAtLeast(0),
                         listenDurationSeconds = item.optNullableDouble("listenduration"),
                         completed = item.optBoolean("completed"),
-                        description = item.optText("episodedescription"),
+                        description = item.optText("episodedescription").boundedDescription(),
                         publishedAt = item.optText("episodepubdate"),
                         downloaded = item.optBoolean("downloaded"),
                     ),

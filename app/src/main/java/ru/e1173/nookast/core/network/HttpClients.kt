@@ -13,11 +13,21 @@ import okhttp3.Response
  */
 object HttpClients {
     const val API_KEY_HEADER = "Api-Key"
+    const val MEDIA_CONNECT_TIMEOUT_SECONDS = 4L
 
     private val base: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .addNetworkInterceptor(CredentialOriginGuard)
             .build()
+    }
+
+    /**
+     * A new network or a lost one (Q-32): idle kept-alive connections belong to the old route and
+     * would hang until their read timeout, so the next request opens a fresh one. Connections in use
+     * are left alone.
+     */
+    fun evictIdleConnections() {
+        base.connectionPool.evictAll()
     }
 
     /** Authenticated PinePods JSON API: never follows redirects (the key must not move hosts). */
@@ -31,10 +41,15 @@ object HttpClients {
             .build()
     }
 
-    /** Playback streams: redirects allowed; the origin guard strips the key on a foreign hop. */
+    /**
+     * Playback streams: redirects allowed; the origin guard strips the key on a foreign hop. Connect
+     * timeout 4 s (Q-29): reachable podcast hosts connected in 0.04–0.24 s and finished TLS within
+     * 0.65 s in the measurement of 5.12.2026; an unreachable one never answers, so a longer wait only
+     * delays the PinePods fallback.
+     */
     val media: OkHttpClient by lazy {
         base.newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(MEDIA_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)

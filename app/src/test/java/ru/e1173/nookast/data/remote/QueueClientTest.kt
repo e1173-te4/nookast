@@ -60,6 +60,26 @@ class QueueClientTest {
     }
 
     @Test
+    fun aHugeDescriptionArrivesBoundedSoItFitsTheDatabase() {
+        val picture = "A".repeat(3_000_000)
+        val result = client.parseResponse(
+            org.json.JSONObject().put(
+                "data",
+                org.json.JSONArray().put(
+                    org.json.JSONObject()
+                        .put("episodeid", 30)
+                        .put("queueposition", 0)
+                        .put("episodetitle", "Mix")
+                        .put("episodedescription", "<p>Mix</p><img src=\"data:image/jpeg;base64,$picture\"/>")
+                        .put("completed", false),
+                ),
+            ).toString(),
+        )
+
+        assertEquals("<p>Mix</p><img src=\"\"/>", result.single().description)
+    }
+
+    @Test
     fun preservesServerOrderWhenPositionsAreMissing() {
         val result = client.parseResponse(
             """

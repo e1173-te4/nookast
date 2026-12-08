@@ -61,7 +61,8 @@ class MediaLibraryTreeTest {
         val queue = listOf(1, 2, 3)
 
         assertEquals(queue to 1, MediaLibraryTree.expandToQueue(listOf(2), queue) { a, b -> a == b })
-        assertEquals(listOf(9) to 0, MediaLibraryTree.expandToQueue(listOf(9), queue) { a, b -> a == b })
+        // Q-31: an episode outside the queue is followed by the whole queue, on any controller.
+        assertEquals(listOf(9, 1, 2, 3) to 0, MediaLibraryTree.expandToQueue(listOf(9), queue) { a, b -> a == b })
         assertEquals(listOf(3, 1) to 0, MediaLibraryTree.expandToQueue(listOf(3, 1), queue) { a, b -> a == b })
     }
 

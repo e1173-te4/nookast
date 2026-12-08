@@ -93,7 +93,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
@@ -161,12 +160,11 @@ import ru.e1173.nookast.designsystem.DockDownloadState
 import ru.e1173.nookast.designsystem.NookActionDock
 import ru.e1173.nookast.designsystem.NookIcons
 import ru.e1173.nookast.designsystem.NookSourceBadge
-import ru.e1173.nookast.designsystem.SourceHealth
 import ru.e1173.nookast.designsystem.NookChapterPill
 import ru.e1173.nookast.designsystem.NookTimecodes
 import ru.e1173.nookast.designsystem.NookExpandable
 import ru.e1173.nookast.designsystem.NookMiniPlayer
-import ru.e1173.nookast.designsystem.NookSourceChip
+import ru.e1173.nookast.designsystem.NookReturnChip
 import ru.e1173.nookast.designsystem.connection.NookSourcePill
 import ru.e1173.nookast.designsystem.qualityLabel
 import ru.e1173.nookast.designsystem.drawGlowBar
@@ -174,6 +172,7 @@ import ru.e1173.nookast.designsystem.drawCssShadow
 import androidx.compose.ui.draw.drawBehind
 import ru.e1173.nookast.designsystem.MiniPlayerLabels
 import ru.e1173.nookast.designsystem.NookTimeline
+import ru.e1173.nookast.designsystem.previewDimmed
 import ru.e1173.nookast.designsystem.NookTransport
 import ru.e1173.nookast.designsystem.TransportLabels
 import ru.e1173.nookast.data.local.PodcastSubscriptionEntity
@@ -199,6 +198,9 @@ private const val PREVIEW_ARTWORK_PREFIX = "preview://"
 
 // Cycles keep their own lengths (design audit 2.2).
 private const val PLAYING_BARS_CYCLE_MS = 900
+
+// Paused: the bars stand still at three different heights, so they still read as bars.
+private const val PAUSED_BARS_PHASE = 0.2f
 private const val SOURCE_PULSE_CYCLE_MS = 1800
 
 /**
@@ -312,6 +314,14 @@ internal fun NowPlayingScreen(
     sourceStatusInitiallyExpanded: Boolean = false,
 ) {
     val playerSettings by androidx.lifecycle.viewmodel.compose.viewModel<PlayerSettingsViewModel>().settings.collectAsStateWithLifecycle()
+    // A preview shows the picked episode's own state; the return chip needs to know whether the other one
+    // still plays or was paused meanwhile (headset, notification).
+    val activePlayback = androidx.lifecycle.viewmodel.compose.viewModel<ru.e1173.nookast.player.PlaybackViewModel>()
+    val activeState = activePlayback.state.collectAsStateWithLifecycle()
+    // Only a change of playing/paused recomposes the screen, not every position tick.
+    val elsewherePlaying by remember(activeState) { androidx.compose.runtime.derivedStateOf { activeState.value.isPlaying } }
+    // DP-4.2: Back in a preview first returns to what plays, as the chip does; the next Back closes the player.
+    androidx.activity.compose.BackHandler(enabled = playingElsewhere != null) { onReturnToPlaying() }
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
     // Phone: the two tabs are pages that follow the finger (design audit 4.3).
     val tabPager = androidx.compose.foundation.pager.rememberPagerState(initialPage = selectedTab.ordinal) { NowPlayingTab.entries.size }
@@ -446,13 +456,15 @@ internal fun NowPlayingScreen(
                         onRunDiagnostics = onRunDiagnostics,
                         onDownloadToServer = onDownloadToServer,
                         playingElsewhere = playingElsewhere,
+                        elsewherePlaying = elsewherePlaying,
                         onReturnToPlaying = onReturnToPlaying,
                         modifier = Modifier
                             .weight(playerWeight)
                             .fillMaxHeight()
                             .padding(end = if (largeControls) 0.dp else 4.dp)
-                            // The cover starts just under the header, level with the right pane (user, 3.11.2026).
-                            .padding(top = if (largeControls) 0.dp else headerHeight + WIDE_TOP_GAP),
+                            // The cover starts just under the header, level with the right pane (user, 3.11.2026). Car: the
+                            // panes keep their 20 dp inset (user, 28.10.2026), so the cover starts as low (DP-2.3: it stood 30 px higher).
+                            .padding(top = if (largeControls) CAR_PANE_TOP_INSET else headerHeight + WIDE_TOP_GAP),
                     )
                     Box(
                         modifier = Modifier
@@ -543,6 +555,7 @@ internal fun NowPlayingScreen(
                                 onRunDiagnostics = onRunDiagnostics,
                                 onDownloadToServer = onDownloadToServer,
                                 playingElsewhere = playingElsewhere,
+                                elsewherePlaying = elsewherePlaying,
                                 onReturnToPlaying = onReturnToPlaying,
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -618,7 +631,6 @@ internal fun NowPlayingScreen(
             val windowDp = with(LocalDensity.current) { windowInfo.containerSize.width.toDp() to windowInfo.containerSize.height.toDp() }
             SoundPopover(
                 largeControls = largeControls,
-                wide = wide,
                 maxWidth = windowDp.first - popoverX - 16.dp,
                 maxHeight = windowDp.second - statusInset - 96.dp,
                 modifier = Modifier
@@ -645,18 +657,22 @@ internal fun NowPlayingScreen(
     }
 }
 
-/** Three bars rising and falling out of step: something is playing. */
+/** Three bars rising and falling out of step: something is playing. Still bars: it is paused. */
 @Composable
-private fun PlayingBars(modifier: Modifier = Modifier) {
-    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "playing-bars")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            tween(PLAYING_BARS_CYCLE_MS, easing = androidx.compose.animation.core.LinearEasing),
-        ),
-        label = "phase",
-    )
+private fun PlayingBars(modifier: Modifier = Modifier, moving: Boolean = true) {
+    val phase = if (moving) {
+        val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "playing-bars")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                tween(PLAYING_BARS_CYCLE_MS, easing = androidx.compose.animation.core.LinearEasing),
+            ),
+            label = "phase",
+        ).value
+    } else {
+        PAUSED_BARS_PHASE
+    }
     val color = PlayerControlPurple
     androidx.compose.foundation.Canvas(modifier) {
         val gap = size.width / 7f
@@ -1063,7 +1079,7 @@ private fun SourceStatusPopover(
     val border = colors.divider
     val tone = when (sourceNow) {
         SourceState.BLOCKED, SourceState.OFFLINE -> palette.scene.bad
-        SourceState.LOCAL, SourceState.OK, SourceState.SERVER_COPY, SourceState.RESCUE -> palette.scene.ok
+        SourceState.LOCAL, SourceState.CACHED, SourceState.OK, SourceState.SERVER_COPY, SourceState.RESCUE -> palette.scene.ok
         else -> palette.muted
     }
     Box(
@@ -1152,6 +1168,8 @@ private fun PlayerPane(
     // The title of what plays while this pane previews another episode (user, 5.11.2026): the source
     // chip says so and leads back, the timeline and the chapter pill do not move.
     playingElsewhere: String? = null,
+    // Whether that episode plays or stands paused (the shown state is the preview's own).
+    elsewherePlaying: Boolean = true,
     onReturnToPlaying: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -1262,23 +1280,47 @@ private fun PlayerPane(
             // A title too long even at the smallest size scrolls as a marquee instead of being cut
             // (user, 29.10.2026: long titles could not be read anywhere).
             val npTitle = cleanEpisodeTitle(state.title).composed().ifBlank { stringResource(R.string.player_title) }
-            var titleOverflows by remember(npTitle) { mutableStateOf(false) }
             val titleStyle = MaterialTheme.typography.titleLarge.copy(
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = ru.e1173.nookast.designsystem.NookPlayerType.titleWeight,
                 textAlign = if (alignMetadataStart) TextAlign.Start else TextAlign.Center,
             )
+            val runningStyle = titleStyle.merge(ru.e1173.nookast.designsystem.NookPlayerType.fitted(titleMin)).copy(textAlign = TextAlign.Start)
+            // DP-2.4: whether the title runs is measured before it is drawn, for this width, so the first
+            // frame of a new episode, a return or a new width never shows the other kind of title. The
+            // line keeps the height of the largest size, so a long title moves nothing below it.
+            val titleMeasurer = androidx.compose.ui.text.rememberTextMeasurer()
+            val titleDensity = LocalDensity.current
+            val titleSlot = remember(titleStyle, titleMax, titleDensity) {
+                with(titleDensity) { titleMeasurer.measure(npTitle, titleStyle.merge(ru.e1173.nookast.designsystem.NookPlayerType.fitted(titleMax)), maxLines = 1).size.height.toDp() }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth().height(titleSlot), contentAlignment = Alignment.CenterStart) {
+            val titleOverflows = remember(npTitle, runningStyle, constraints.maxWidth) {
+                titleMeasurer.measure(npTitle, runningStyle, maxLines = 1, softWrap = false).size.width > constraints.maxWidth
+            }
             if (titleOverflows) {
-                androidx.compose.foundation.text.BasicText(
-                    npTitle,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 2_000, repeatDelayMillis = 2_500)
-                        .clip(ru.e1173.nookast.designsystem.NookShapes.s)
-                        .clickable(onClick = onOpenPodcast),
-                    style = titleStyle.merge(ru.e1173.nookast.designsystem.NookPlayerType.fitted(titleMin)).copy(textAlign = TextAlign.Start),
-                    maxLines = 1,
-                )
+                // A new episode starts its title from the beginning, with the same pause.
+                androidx.compose.runtime.key(npTitle) {
+                    androidx.compose.foundation.text.BasicText(
+                        npTitle,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            // Under the open connection card a running title showed in scraps at its sides: it
+                            // waits there, cut with an ellipsis, its beginning readable.
+                            .then(
+                                if (sourceStatusExpanded) {
+                                    Modifier
+                                } else {
+                                    Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 2_000, repeatDelayMillis = 2_500)
+                                },
+                            )
+                            .clip(ru.e1173.nookast.designsystem.NookShapes.s)
+                            .clickable(onClick = onOpenPodcast),
+                        style = runningStyle,
+                        maxLines = 1,
+                        overflow = if (sourceStatusExpanded) TextOverflow.Ellipsis else TextOverflow.Clip,
+                    )
+                }
             } else {
                 androidx.compose.foundation.text.BasicText(
                     npTitle,
@@ -1289,13 +1331,13 @@ private fun PlayerPane(
                     style = titleStyle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    onTextLayout = { if (it.hasVisualOverflow) titleOverflows = true },
                     autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(
                         minFontSize = titleMin,
                         maxFontSize = titleMax,
                         stepSize = 0.5.sp,
                     ),
                 )
+            }
             }
             Spacer(Modifier.height(if (largeControls) 10.dp else 4.dp))
             Text(
@@ -1344,15 +1386,17 @@ private fun PlayerPane(
                     // DEC-029, DEC-069: the source pill lives under the timeline, centred between the times.
                     val reach = rememberSettledReachability(state.streamReachability, waiting = state.isPlaying)
                     if (playingElsewhere != null) {
-                        NookSourceChip(
-                            label = stringResource(R.string.preview_other_playing),
-                            quality = null,
-                            health = SourceHealth.HEALTHY,
-                            busy = false,
+                        // DP-4.2, X-2: an action that leads back to what plays; Play below starts this one.
+                        NookReturnChip(
+                            label = stringResource(R.string.preview_return),
                             onClick = onReturnToPlaying,
-                            contentDescription = stringResource(R.string.return_to_now_playing, playingElsewhere),
+                            contentDescription = stringResource(
+                                if (elsewherePlaying) R.string.return_to_now_playing else R.string.return_to_paused_episode,
+                                playingElsewhere,
+                            ),
+                            maxWidth = pillRoom,
                             scale = componentScale,
-                            glyph = { PlayingBars(Modifier.size(11.dp * componentScale)) },
+                            glyph = { PlayingBars(Modifier.size(11.dp * componentScale), moving = elsewherePlaying) },
                         )
                         return@NookTimecodes
                     }
@@ -1464,13 +1508,15 @@ private fun PlayerPane(
                 labels = TransportLabels(
                     seekBack = stringResource(R.string.seek_back_seconds, state.seekBackSeconds),
                     seekForward = stringResource(R.string.seek_forward_seconds, state.seekForwardSeconds),
-                    play = stringResource(R.string.play),
+                    // In a preview Play starts this episode, not the one that plays (DP-4.2).
+                    play = stringResource(if (preview) R.string.preview_play else R.string.play),
                     pause = stringResource(R.string.pause),
                 ),
                 onSeekBack = onSeekBack,
                 onPlayPause = onTogglePlayback,
                 onSeekForward = onSeekForward,
                 scale = componentScale,
+                seekEnabled = !preview,
             )
             // Always shown: the current chapter, or that the episode has none (user, APK-3.1).
             Spacer(Modifier.height(if (largeControls) 16.dp else 12.dp))
@@ -1484,7 +1530,7 @@ private fun PlayerPane(
                     placeholder = true,
                     playing = state.isPlaying,
                     scale = componentScale,
-                    modifier = if (preview) Modifier.alpha(0.45f) else Modifier,
+                    modifier = Modifier.previewDimmed(preview),
                 )
             } else {
                 val currentIndex = chapters.indexOfLast { it.positionMs <= state.positionMs }.coerceAtLeast(0)
@@ -1498,7 +1544,7 @@ private fun PlayerPane(
                     nextLabel = stringResource(R.string.next_chapter),
                     onPrevious = chapters.getOrNull(previousIndex)?.takeUnless { preview }?.let { { onSeekTo(it.positionMs) } },
                     onNext = chapters.getOrNull(nextIndex)?.takeUnless { preview }?.let { { onSeekTo(it.positionMs) } },
-                    modifier = if (preview) Modifier.alpha(0.45f) else Modifier,
+                    modifier = Modifier.previewDimmed(preview),
                     playing = state.isPlaying,
                     chapterIndex = currentIndex,
                     scale = componentScale,
@@ -1629,7 +1675,7 @@ private fun DescriptionPane(
                     // Car: the same inset from the panel edge on all sides (user, 28.10.2026:
                     // the Description block almost touched the panel's top edge).
                     vertical = when {
-                        largeControls -> 20.dp
+                        largeControls -> CAR_PANE_TOP_INSET
                         compact -> 3.dp
                         else -> contentPadding
                     },
@@ -1978,7 +2024,10 @@ private fun DetailCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     title,
-                    style = if (largeControls) MaterialTheme.typography.titleMedium.merge(ru.e1173.nookast.designsystem.NookPlayerType.cardTitle) else MaterialTheme.typography.titleMedium.merge(ru.e1173.nookast.designsystem.NookPlayerType.bold),
+                    style = MaterialTheme.typography.titleMedium.merge(
+                        if (largeControls) ru.e1173.nookast.designsystem.NookPlayerType.cardLabelLarge else ru.e1173.nookast.designsystem.NookPlayerType.cardLabel,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (badge != null) {
                     // A quiet capsule, like the secondary tags of Apple's apps.
@@ -2120,6 +2169,19 @@ private fun UpNextPanel(
         }
     }
 
+    // X-3: the row that plays after the current one, by the rule the player itself follows (DEC-078):
+    // played rows are skipped and the bottom wraps to the top. While a row is dragged it follows the
+    // order on screen. Unmarked when the current episode is not in the list: then the playlist decides.
+    val nextEpisodeIdShown by remember(currentEpisodeId) {
+        androidx.compose.runtime.derivedStateOf {
+            val current = currentEpisodeId ?: return@derivedStateOf null
+            val ids = visualEntries.map(QueueListEntry::episodeId)
+            if (current !in ids) return@derivedStateOf null
+            val completed = visualEntries.filter { it.completed == true }.map(QueueListEntry::episodeId).toSet()
+            ru.e1173.nookast.player.nextEpisodeId(current, ru.e1173.nookast.player.queueIdsForPlayback(current, ids, completed))
+        }
+    }
+
     LaunchedEffect(entries, draggedEpisodeId) {
         if (draggedEpisodeId == null && visualEntries != entries) {
             visualEntries.clear()
@@ -2162,7 +2224,7 @@ private fun UpNextPanel(
             // Rows run nearly edge to edge (user, 29.10.2026: wider queue).
             start = if (largeControls) 12.dp else 2.dp,
             end = if (largeControls) 12.dp else 2.dp,
-            top = topInset + if (alignWithDescription) (if (largeControls) 20.dp else 12.dp) else if (largeControls) 3.dp else 10.dp,
+            top = topInset + if (alignWithDescription) (if (largeControls) CAR_PANE_TOP_INSET else 12.dp) else if (largeControls) 3.dp else 10.dp,
             bottom = LocalBottomInset.current + if (largeControls) 3.dp else 10.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(
@@ -2211,6 +2273,7 @@ private fun UpNextPanel(
                 UpNextRow(
                 entry = entry,
                 isCurrent = entry.episodeId == currentEpisodeId,
+                isNext = entry.episodeId == nextEpisodeIdShown,
                 downloadState = downloadStates[entry.episodeId]
                     ?: EpisodeDownloadState.NOT_DOWNLOADED,
                 downloadProgress = downloadProgress[entry.episodeId],
@@ -2275,6 +2338,7 @@ private fun UpNextPanel(
 private fun UpNextRow(
     entry: QueueListEntry,
     isCurrent: Boolean,
+    isNext: Boolean,
     downloadState: EpisodeDownloadState,
     downloadProgress: Float?,
     compact: Boolean,
@@ -2441,9 +2505,19 @@ private fun UpNextRow(
                 timeText = when {
                     isCurrent -> stringResource(R.string.current_episode)
                     entry.completed == true -> stringResource(R.string.played)
-                    durationSeconds > 0 && listenedSeconds > 0 -> minutesLeftLabel(remainingMinutes)
-                    durationSeconds > 0 -> minutesLabel(remainingMinutes)
-                    else -> null
+                    else -> {
+                        val time = when {
+                            durationSeconds > 0 && listenedSeconds > 0 -> minutesLeftLabel(remainingMinutes)
+                            durationSeconds > 0 -> minutesLabel(remainingMinutes)
+                            else -> null
+                        }
+                        // X-3: a quiet word before the time, no colour of its own.
+                        when {
+                            !isNext -> time
+                            time != null -> stringResource(R.string.queue_next_with_time, time)
+                            else -> stringResource(R.string.queue_next_marker)
+                        }
+                    }
                 },
                 started = false,
                 completed = entry.completed == true,
@@ -2628,6 +2702,7 @@ internal fun Artwork(
     reloadKey: Any? = null,
     fallbackUrl: String? = null,
     decodeSize: Dp? = null,
+    holdFallbackWhileLoading: Boolean = false,
 ) {
     val placeholder = placeholderBrush(title)
     // Every cover and picture of the app is less rounded (user, 29.10.2026): callers keep their
@@ -2638,7 +2713,7 @@ internal fun Artwork(
     if (decodeSize != null) {
         val decodePx = with(LocalDensity.current) { decodeSize.roundToPx() }
         Box(modifier.clip(shape)) {
-            ArtworkLayers(decodePx, url, title, downloaded, badgeSize, reloadKey, fallbackUrl, placeholder)
+            ArtworkLayers(decodePx, url, title, downloaded, badgeSize, reloadKey, fallbackUrl, placeholder, holdFallbackWhileLoading)
         }
         return
     }
@@ -2651,7 +2726,7 @@ internal fun Artwork(
             )
             else -> with(density) { 400.dp.roundToPx() }
         }
-        ArtworkLayers(decodePx, url, title, downloaded, badgeSize, reloadKey, fallbackUrl, placeholder)
+        ArtworkLayers(decodePx, url, title, downloaded, badgeSize, reloadKey, fallbackUrl, placeholder, holdFallbackWhileLoading)
     }
 }
 
@@ -2665,9 +2740,10 @@ private fun BoxScope.ArtworkLayers(
     reloadKey: Any?,
     fallbackUrl: String?,
     placeholder: Brush,
+    holdFallbackWhileLoading: Boolean = false,
 ) {
     run {
-        val bitmap = rememberArtworkBitmap(url, reloadKey, fallbackUrl, decodePx)
+        val bitmap = rememberArtworkBitmap(url, reloadKey, fallbackUrl, decodePx, holdFallbackWhileLoading)
         val artworkAlpha by animateFloatAsState(
             targetValue = if (bitmap == null) 0f else 1f,
             animationSpec = ru.e1173.nookast.designsystem.NookMotion.standard(), // design audit 5.4
@@ -2846,6 +2922,7 @@ internal fun rememberArtworkBitmap(
     reloadKey: Any? = null,
     fallbackUrl: String? = null,
     maxPx: Int = Int.MAX_VALUE,
+    holdFallbackWhileLoading: Boolean = false,
 ): androidx.compose.ui.graphics.ImageBitmap? {
     if (LocalInspectionMode.current) return null
     val context = LocalContext.current
@@ -2853,23 +2930,22 @@ internal fun rememberArtworkBitmap(
         listOf(url, fallbackUrl.orEmpty()).filter(String::isNotBlank).distinct()
     }
     // Coil (plan 5.3): a cover already decoded at this size shows at once, without a flash.
+    // The podcast cover in memory must not hide the episode's own (R-06).
     val memoryBitmap = remember(sources, maxPx) {
-        sources.firstNotNullOfOrNull { ru.e1173.nookast.player.ArtworkImages.peek(context, it, maxPx) }?.asImageBitmap()
+        ru.e1173.nookast.player.ArtworkImages.peekFirst(context, sources, maxPx)?.asImageBitmap()
     }
-    val bitmap by produceState(initialValue = memoryBitmap, sources, reloadKey, maxPx) {
+    // A chapter image keeps the episode cover on screen until it has loaded.
+    val interimBitmap = remember(sources, maxPx, holdFallbackWhileLoading) {
+        if (holdFallbackWhileLoading) ru.e1173.nookast.player.ArtworkImages.peekInterim(context, sources, maxPx)?.asImageBitmap() else null
+    }
+    val bitmap by produceState(initialValue = memoryBitmap ?: interimBitmap, sources, reloadKey, maxPx) {
         // produceState keeps its value across key changes: without this reset the previous
         // episode's cover stayed on screen when the new one failed to load (APK-2).
-        value = memoryBitmap
+        value = memoryBitmap ?: interimBitmap
         if (memoryBitmap != null) return@produceState
         // Artwork is decoration: a failure here must never take the screen down. A dead episode
         // cover falls back to the podcast cover (P-16).
-        for (source in sources) {
-            val loaded = runCatching { ru.e1173.nookast.player.ArtworkImages.load(context, source, maxPx) }.getOrNull()
-            if (loaded != null) {
-                value = loaded.asImageBitmap()
-                return@produceState
-            }
-        }
+        ru.e1173.nookast.player.ArtworkImages.loadFirst(context, sources, maxPx)?.let { value = it.asImageBitmap() }
     }
     return bitmap
 }
@@ -3121,6 +3197,7 @@ internal fun ChapterCover(
                 url = (picture as? String) ?: artworkUrl,
                 title = title,
                 fallbackUrl = if (picture is String) artworkUrl else podcastArtworkFallback(podcastName),
+                holdFallbackWhileLoading = picture is String,
                 downloaded = false,
                 badgeSize = 0.dp,
                 cornerRadius = cornerRadius,
@@ -3181,6 +3258,9 @@ internal fun QueueBar(
         glass = glass,
     )
 }
+
+// The car's right panes (queue heading, first Description card) and the cover start this far below the row top.
+private val CAR_PANE_TOP_INSET = 20.dp
 
 /** The wide player's gap under the header: the cover and the right pane start there. */
 private val WIDE_TOP_GAP = 4.dp

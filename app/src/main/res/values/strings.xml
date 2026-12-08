@@ -95,6 +95,8 @@
     <string name="player_error_refused">The source refused to give the file. Check the sign-in or open the episode again later.</string>
     <string name="player_error_unsupported">The device cannot play this file format.</string>
     <string name="offline_and_cache">Offline and cache</string>
+    <string name="prefetch_on_mobile">Prepare episodes on mobile data</string>
+    <string name="prefetch_on_mobile_help">When you open an episode, or the next one in Up Next is close, about a minute of it loads ahead so Play starts at once. On Wi-Fi this always happens unless battery saver is on. On mobile data it needs this switch, and Data Saver stops it.</string>
     <string name="download_on_playback">Download the full episode when playback starts</string>
     <string name="download_on_playback_help">The episode remains available without a network connection. Playback and the download share a disk cache, so nothing is fetched twice; the rest is filled over Wi-Fi only. Once the file is ready, playback moves to it on a pause or a seek. A day after the episode is played the file is deleted; episodes downloaded by hand stay.</string>
     <string name="storage_usage">Streaming cache: %1$s · Offline episodes: %2$s</string>
@@ -105,6 +107,7 @@
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
     <string name="crash_recovery_title">Nookast stopped unexpectedly</string>
+    <string name="crash_recovery_title_frozen">Nookast froze and the system closed it</string>
     <string name="crash_recovery_help">A technical report was saved without your password or API key. Copy it before trying to start the app again.</string>
     <string name="crash_report_clip_label">Nookast crash report</string>
     <string name="copy_crash_report">Copy report</string>
@@ -122,6 +125,11 @@
     <string name="freshness_abandoned">Abandoned</string>
     <string name="freshness_feed_unavailable">Feed unavailable</string>
     <string name="return_to_now_playing">Now playing: %1$s. Return to it</string>
+    <string name="preview_return">Back to current</string>
+    <string name="return_to_paused_episode">Paused: %1$s. Return to it</string>
+    <string name="preview_play">Play this episode</string>
+    <string name="queue_next_marker">Next</string>
+    <string name="queue_next_with_time">Next · %1$s</string>
     <string name="open_up_next">Open Up next</string>
     <string name="open_source_status">Open playback source status</string>
     <string name="current_chapter">Current chapter</string>
@@ -138,24 +146,7 @@
     <string name="episode_number_season">S%1$d</string>
     <string name="open_now_playing">Open player</string>
     <string name="sound_this_podcast">This podcast</string>
-    <string name="sound_all_podcasts">All podcasts</string>
     <string name="sound_volume">Volume boost</string>
-    <string name="sound_mono">Mono</string>
-    <string name="sound_even_loudness">Even loudness</string>
-    <string name="sound_even_loudness_hint">Brings up quiet shows and quiet voices</string>
-    <string name="sound_speech_clarity">Speech clarity</string>
-    <string name="sound_voice_depth">Voice depth</string>
-    <string name="sound_shorten_pauses">Shorten pauses</string>
-    <string name="sound_shorten_pauses_hint">Long silences between phrases get shorter. Speech keeps its pace.</string>
-    <string name="sound_shorten_pauses_removed">%1$s of silence removed in this episode</string>
-    <string name="sound_shorten_pauses_none">No long silences in this episode so far</string>
-    <string name="sound_minutes_seconds">%1$d min %2$d s</string>
-    <string name="sound_seconds_short">%1$d s</string>
-    <string name="sound_speaker_trim">On the built-in speaker</string>
-    <string name="sound_compare">Compare</string>
-    <string name="sound_compare_hint">Hold to hear the original sound</string>
-    <string name="sound_compare_on">Original sound</string>
-    <string name="sound_voice_light_rests">The voice light rests meanwhile</string>
     <string name="sound_limiter_holding">The limiter is holding the peaks</string>
     <string name="sound_unavailable">Not available for this episode</string>
     <string name="sound_off">Off</string>
@@ -232,7 +223,7 @@
     <string name="settings_new_year_always">Always</string>
     <string name="settings_new_year_off">Off</string>
     <string name="settings_ahead_cache_title">Memory buffer</string>
-    <string name="settings_ahead_cache_description">8–128 MB of RAM ahead and up to 30 minutes behind for seeking back. Streams are never written to internal storage; only downloaded episodes go to disk.</string>
+    <string name="settings_ahead_cache_description">8–128 MB of RAM ahead and up to 30 minutes behind for seeking back. What you listened to also stays on disk, up to 1 GB, so going back to an episode does not download it again. The oldest episodes go first.</string>
     <string name="settings_megabytes_value">%1$d MB</string>
     <plurals name="settings_seconds_value">
         <item quantity="one">%1$d sec</item>
@@ -584,7 +575,7 @@
     <string name="control_journal_empty">No records yet.</string>
     <string name="control_journal_share_subject">Nookast control journal</string>
     <string name="control_journal_broadcast">Broadcast track info (experiment)</string>
-    <string name="control_journal_broadcast_description">For older head units that read the com.android.music broadcasts instead of the media session. While on, any app can read episode and podcast titles.</string>
+    <string name="control_journal_broadcast_description">For older players and displays that read the com.android.music broadcasts instead of the media session. While on, any app can read episode and podcast titles.</string>
 
     <!-- Media library for external controllers (2b.2). -->
     <string name="library_root">Nookast</string>
@@ -733,9 +724,6 @@
     <string name="empty_search_title">Find a podcast</string>
     <string name="empty_search_nothing_message">Try another name or paste a link to the RSS feed.</string>
     <string name="empty_search_failed_title">Search is unavailable</string>
-    <string name="settings_voice_light">Light follows the voice</string>
-    <string name="settings_voice_light_help">The glow of Play gently follows the loudness of speech</string>
-    <string name="settings_voice_light_paused">Has no effect while «Shorten pauses» is on</string>
     <string name="device_cleanup_delete_played">Delete played downloads</string>
     <string name="device_cleanup_delete_played_help">An hour after an episode is marked played, its file on this phone is deleted. An episode downloaded after it was already played stays; downloads made before this setting existed count as ordinary ones. Downloads on the server are never touched.</string>
     <string name="device_cleanup_delete_after">Delete downloads after</string>
@@ -762,6 +750,7 @@
     <string name="src_title_server_down">Server unreachable</string>
     <string name="src_title_offline">No internet</string>
     <string name="src_title_local">Episode on device</string>
+    <string name="src_title_cached">Episode in the cache</string>
     <string name="src_why_ok">The host is responding and the buffer is full. Progress saves to the server.</string>
     <string name="src_why_checking">Checking the internet, the server and the host. The buffer keeps filling.</string>
     <string name="src_why_blocked">This device cannot reach the host. The server can fetch the episode itself.</string>
@@ -771,6 +760,8 @@
     <string name="src_why_server_down">Sound comes from the host and will not stop. Progress will sync later.</string>
     <string name="src_why_offline">Playing the buffer, then a pause. Sound returns with the network.</string>
     <string name="src_why_local">No network needed. Progress syncs once the server is reachable.</string>
+    <string name="src_why_cached">The whole episode is cached and plays without the network.</string>
+    <string name="src_why_cached_host_down">The episode is cached. Its host was down lately, but it is not needed.</string>
     <string name="src_why_always">Done. This podcast now plays from the server.</string>
     <string name="src_pill_direct">Direct</string>
     <string name="src_pill_checking">Checking…</string>
@@ -780,8 +771,11 @@
     <string name="src_pill_fetching_short">Fetching</string>
     <string name="src_pill_from_server">From server</string>
     <string name="src_pill_via_server">Via server</string>
+    <string name="src_pill_server_waits">Server fetching the episode</string>
+    <string name="src_pill_server_waits_short">Server fetching</string>
     <string name="src_pill_offline">No internet</string>
     <string name="src_pill_local">On device</string>
+    <string name="src_pill_cached">Cached</string>
     <string name="src_pill_tail_percent">· %1$d%%</string>
     <string name="src_pill_tail_percent_bare">%1$d%%</string>
     <string name="src_quick_no_internet">No internet</string>
@@ -831,7 +825,9 @@
     <string name="src_ago_now">just now</string>
     <string name="src_ago_minutes">%1$d min ago</string>
     <string name="src_scene_local">the whole episode is on this device</string>
+    <string name="src_scene_cached">the whole episode is in the cache</string>
     <string name="src_scene_fetching">the server is fetching the episode · %1$d%%</string>
+    <string name="src_scene_fetching_wait">the server is fetching the episode from the host</string>
     <string name="src_scene_can_fetch">the server can fetch the episode</string>
     <string name="src_speed_flow">%1$s %2$s Mbps</string>
     <plurals name="src_speed_times">

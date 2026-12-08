@@ -5,8 +5,8 @@ import android.content.Context
 import java.io.File
 
 /**
- * Streaming is buffered in RAM only (user decision 27.10.2026, DEC-039): the old Media3 disk cache
- * wrote every streamed byte to internal storage. Downloads are the only media written to disk.
+ * The player's RAM buffer (DEC-039). Streamed bytes also go to the bounded episode cache on disk
+ * ([EpisodeStreamCache], Q-29); the unbounded cache of versions before APK-3.9 is removed here.
  *
  * The player's allocator counts both the part ahead of the position and the retained back buffer,
  * so the byte target is the user's "ahead" size plus a fixed back-buffer budget, capped by a third
@@ -43,7 +43,7 @@ internal object PlaybackMediaCache {
             File(appContext.cacheDir, PlaybackStorage.AHEAD_CACHE_DIRECTORY)
                 .takeIf(File::exists)
                 ?.deleteRecursively()
-            PlaybackPreferences(appContext).aheadCacheClearRequested = false
+
             // APK-3.12 kept device-only listening stats; they are gone (user, 29.10.2026).
             File(appContext.filesDir, "listening-stats.json").takeIf(File::exists)?.delete()
             legacyDiskCacheRemoved = true

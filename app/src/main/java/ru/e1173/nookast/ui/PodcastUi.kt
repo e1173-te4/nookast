@@ -3,7 +3,6 @@ package ru.e1173.nookast.ui
 import androidx.compose.ui.graphics.graphicsLayer
 import ru.e1173.nookast.designsystem.nookPressable
 import ru.e1173.nookast.designsystem.NookType.scaled
-import androidx.compose.ui.graphics.compositeOver
 import ru.e1173.nookast.designsystem.nookCard
 import androidx.core.graphics.get
 import ru.e1173.nookast.designsystem.drawCssShadow
@@ -1260,6 +1259,29 @@ private fun PodcastDetailsPanel(
         // Phone: Back and the name stay on top and turn to glass, reaching up under the status bar,
         // once the page scrolls (user, 29.10.2026).
         val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        // The wide pane and the narrow page keep separate list states; both follow one anchor by
+        // episode, so a fold changing width keeps the same episode in view (audit DP-4.3).
+        val scrollAnchors = LocalPodcastScrollAnchors.current
+        val episodeIds = remember(visibleEpisodes) { visibleEpisodes.map { it.episodeId } }
+        var anchorRestored by remember(podcastId) { mutableStateOf(false) }
+        LaunchedEffect(podcastId, episodeIds.isNotEmpty()) {
+            if (!anchorRestored) {
+                val anchor = scrollAnchors[podcastId]
+                if (anchor != null) {
+                    // An episode anchor waits for the rows; recording before that would lose it.
+                    if (anchor.episodeId != null && episodeIds.isEmpty()) return@LaunchedEffect
+                    listState.scrollToItem(anchor.index, anchor.offset)
+                    if (anchor.episodeId != null) {
+                        PodcastScrollAnchors.indexOf(listState, episodeIds, anchor.episodeId)
+                            ?.takeIf { it != listState.firstVisibleItemIndex }
+                            ?.let { listState.scrollToItem(it, anchor.offset) }
+                    }
+                }
+                anchorRestored = true
+            }
+            androidx.compose.runtime.snapshotFlow { PodcastScrollAnchors.firstOnScreen(listState) }
+                .collect { scrollAnchors.record(podcastId, it) }
+        }
         val listScrolled by remember {
             derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
         }
@@ -1858,9 +1880,9 @@ private fun PodcastDescriptionCard(
     val moreLabel = stringResource(R.string.podcast_more)
     val fallback = stringResource(R.string.description_unavailable)
     val body = normalizeDescriptionText(description).ifBlank { fallback }
-    val needsMore = body.length > 150
-    // «… more» covers the text end in the card's own colour.
-    val descriptionBackground = ru.e1173.nookast.designsystem.LocalNookastColors.current.let { it.surface.compositeOver(it.background) }
+    // Set once the three lines really cut the text, at this width and font (it was a count of 150
+    // characters, wrong on wide screens and with a large font).
+    var needsMore by remember(podcastId, body) { mutableStateOf(initiallyFullyExpanded) }
     Box(Modifier.fillMaxWidth().nookCard()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp)) {
             Row(
@@ -1909,20 +1931,20 @@ private fun PodcastDescriptionCard(
                                 style = ru.e1173.nookast.designsystem.NookType.meta,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 3,
-                                overflow = if (needsMore) TextOverflow.Clip else TextOverflow.Ellipsis,
+                                overflow = TextOverflow.Ellipsis,
+                                onTextLayout = { layout -> needsMore = layout.hasVisualOverflow },
                             )
                         }
-                        if (!fullyExpanded && needsMore) {
-                            Text(
-                                "… $moreLabel",
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .background(descriptionBackground)
-                                    .padding(start = 4.dp),
-                                style = ru.e1173.nookast.designsystem.NookType.navLabel,
-                                color = ru.e1173.nookast.designsystem.LocalNookastColors.current.accentText,
-                            )
-                        }
+                    }
+                    // A line of its own under the text, not «… More» painted over its end (design audit
+                    // DP-3, X-4); the pair also folds the full text back.
+                    if (needsMore) {
+                        ru.e1173.nookast.designsystem.NookExpandToggle(
+                            expanded = fullyExpanded,
+                            moreLabel = moreLabel,
+                            lessLabel = stringResource(R.string.description_less),
+                            onToggle = { fullyExpanded = !fullyExpanded },
+                        )
                     }
                 }
             }

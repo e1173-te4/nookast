@@ -87,6 +87,9 @@ class SourceCardLayoutTest {
         "server down" to base.copy(probes = base.probes.copy(server = fail())),
         "offline" to base.copy(bufferedAheadMs = 12_000, runway = RunwayStatus(true, 12, true), probes = base.probes.copy(internet = fail())),
         "local" to base.copy(isLocalSource = true, streamReachability = StreamReachability.LOCAL),
+        "cached" to base.copy(streamFullyCached = true),
+        "cached host down" to base.copy(streamFullyCached = true, cachedHostDown = true, probes = base.probes.copy(internet = fail())),
+        "rescue waiting" to base.copy(isUsingPinePodsFallback = true, isPlaying = true, bufferedAheadMs = 0),
         "long host" to base.copy(originHost = "episodes.long-podcast-hosting-network.example.com", streamHost = "episodes.long-podcast-hosting-network.example.com"),
     )
 

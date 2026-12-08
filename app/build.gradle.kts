@@ -1,5 +1,19 @@
 import java.util.Properties
 
+// The Licensee plugin pulls vulnerable build libraries (plexus-utils) into this project's own
+// build classpath; see the same block in the root build.gradle.kts and gradle/dependency-floors.txt.
+buildscript {
+    val floors = file("../gradle/dependency-floors.txt").readLines().map { it.trim() }
+        .filter { it.isNotBlank() && !it.startsWith("#") }
+    dependencies {
+        constraints {
+            floors.forEach { floor ->
+                add("classpath", if (floor.contains(":guava:")) "$floor-jre" else floor) { because("security advisory floor") }
+            }
+        }
+    }
+}
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
@@ -35,10 +49,10 @@ android {
         applicationId = "ru.e1173.nookast"
         minSdk = 26
         targetSdk = 37
-        versionCode = 71
-        versionName = "1.2.6"
+        versionCode = 72
+        versionName = "1.2.7"
         // The APK name the user sees in chat (APK-3.12); shown in Settings → About.
-        buildConfigField("String", "DELIVERY", "\"1.2.6\"")
+        buildConfigField("String", "DELIVERY", "\"1.2.7\"")
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
         buildConfigField("boolean", "GIT_DIRTY", gitDirty.toString())
         // Over-the-air updates from the public releases (user, 2.11.2026): release builds only. A local
@@ -118,6 +132,10 @@ android {
         baseline = rootProject.file("config/lint-baseline.xml")
         warningsAsErrors = false
         abortOnError = true
+        // Version checks (audit R-02, 7.12.2026): their messages carry the newest version, so a
+        // baseline entry goes stale with every upstream release. Dependabot (gradle, weekly) proposes
+        // updates instead, and each is taken only with a reason and a compatibility check.
+        disable += setOf("AndroidGradlePluginVersion", "GradleDependency", "NewerVersionAvailable")
     }
 
     testOptions {
@@ -188,6 +206,9 @@ dependencies {
     testImplementation(libs.turbine)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    // R-03 pilot (tools/run-resume-pilot.ps1): playback resumption after the process is gone.
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.junit)
 }
 
 ksp {

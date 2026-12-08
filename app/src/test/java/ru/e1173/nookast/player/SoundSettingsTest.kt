@@ -1,26 +1,19 @@
 package ru.e1173.nookast.player
 
 import android.media.AudioDeviceInfo
-import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Audio rework З14 g, h, i: per-podcast storage, the speaker route, shorter pauses and P0. */
+/** Audio rework З14 g, h: per-podcast storage of the volume boost and the speaker route (DEC-075). */
 class SoundSettingsTest {
     private class Memory : SoundKeyValues {
         val map = HashMap<String, Any>()
         override fun int(key: String, default: Int) = map[key] as? Int ?: default
-        override fun float(key: String) = map[key] as? Float
-        override fun bool(key: String, default: Boolean) = map[key] as? Boolean ?: default
         override fun edit(block: SoundKeyValueEditor.() -> Unit) {
             object : SoundKeyValueEditor {
                 override fun put(key: String, value: Int) { map[key] = value }
-                override fun put(key: String, value: Float) { map[key] = value }
-                override fun put(key: String, value: Boolean) { map[key] = value }
-                override fun remove(key: String) { map.remove(key) }
             }.block()
         }
     }
@@ -34,15 +27,9 @@ class SoundSettingsTest {
     @Test
     fun `values follow the podcast across a queue transition`() {
         val store = SoundSettingsStore(Memory())
-        store.setPodcast(a, PodcastSound(volumeDb = 18, mono = true))
-        store.setGlobal(GlobalSound(clarity = 2))
-        val first = soundParameters(store.global(), store.podcast(a), speakerRoute = false, compare = false, episodeKey = "1#1")
-        val second = soundParameters(store.global(), store.podcast(b), speakerRoute = false, compare = false, episodeKey = "2#2")
-        assertEquals(18, first.volumeDb)
-        assertTrue(first.mono)
-        assertEquals(0, second.volumeDb)
-        assertFalse(second.mono)
-        assertEquals(2, second.clarity)
+        store.setPodcast(a, PodcastSound(volumeDb = 18))
+        assertEquals(18, soundParameters(store.podcast(a), speakerRoute = false).volumeDb)
+        assertEquals(0, soundParameters(store.podcast(b), speakerRoute = false).volumeDb)
     }
 
     @Test
@@ -63,26 +50,28 @@ class SoundSettingsTest {
     }
 
     @Test
-    fun `remembered gain is taken first, then blended 0_7 old and 0_3 new`() {
+    fun `values are clamped to their range`() {
         val store = SoundSettingsStore(Memory())
-        assertNull(store.podcast(a).rememberedGainDb)
-        store.rememberGain(a, before = null, episodeAverageDb = 10f)
-        assertEquals(10f, store.podcast(a).rememberedGainDb!!, 0.001f)
-        store.rememberGain(a, before = 10f, episodeAverageDb = 0f)
-        assertEquals(7f, store.podcast(a).rememberedGainDb!!, 0.001f)
-        // The next episode starts from it.
-        assertEquals(7f, soundParameters(store.global(), store.podcast(a), false, false, "x").startGainDb, 0.001f)
+        store.setPodcast(a, PodcastSound(volumeDb = 99))
+        assertEquals(30, store.podcast(a).volumeDb)
     }
 
     @Test
-    fun `values are clamped to their ranges`() {
-        val store = SoundSettingsStore(Memory())
-        store.setPodcast(a, PodcastSound(volumeDb = 99))
-        store.setGlobal(GlobalSound(clarity = 9, depth = -2, speakerTrimDb = 40))
-        assertEquals(30, store.podcast(a).volumeDb)
-        assertEquals(3, store.global().clarity)
-        assertEquals(0, store.global().depth)
-        assertEquals(12, store.global().speakerTrimDb)
+    fun `the boost saved by 1_2_6 survives and the removed effects are ignored`() {
+        // The file as 1.2.6 left it (DEC-060 keys): only the volume boost is read back.
+        val memory = Memory()
+        memory.map["podcast.account.1.volume_db"] = 14
+        memory.map["podcast.account.1.mono"] = true
+        memory.map["podcast.account.1.even_gain_db"] = 9f
+        memory.map["even_loudness"] = true
+        memory.map["speech_clarity"] = 3
+        memory.map["voice_depth"] = 3
+        memory.map["shorten_pauses"] = true
+        memory.map["speaker_trim_db"] = 12
+        val store = SoundSettingsStore(memory)
+        assertEquals(SoundParameters(volumeDb = 14, speakerRoute = true), soundParameters(store.podcast(a), speakerRoute = true))
+        // A podcast without a boost stays off even with every old effect switched on.
+        assertFalse(soundParameters(store.podcast(b), speakerRoute = true).active)
     }
 
     @Test
@@ -90,8 +79,8 @@ class SoundSettingsTest {
         // A user who never opens the popover hears exactly the original (test a covers the bits).
         val store = SoundSettingsStore(Memory())
         for (route in listOf(false, true)) {
-            assertFalse(soundParameters(store.global(), store.podcast(a), route, false, "e").active)
-            assertFalse(soundParameters(store.global(), store.podcast(none), route, false, null).active)
+            assertFalse(soundParameters(store.podcast(a), route).active)
+            assertFalse(soundParameters(store.podcast(none), route).active)
         }
     }
 
@@ -111,33 +100,8 @@ class SoundSettingsTest {
     }
 
     @Test
-    fun `the speaker trim and high-pass only apply on that route`() {
-        val global = GlobalSound(speakerTrimDb = 6)
-        assertTrue(soundParameters(global, PodcastSound(), true, false, null).active)
-        assertFalse(soundParameters(global, PodcastSound(), false, false, null).active)
-    }
-
-    // i)
-
-    @Test
-    fun `shorter pauses keep the saved and synced position on the media timeline`() {
-        val service = source("PlaybackService.kt")
-        val controller = source("SoundController.kt")
-        // Media3 skips silence inside the sink and reports positions in media time; progress is
-        // read from the player's position only, never computed from elapsed wall-clock time.
-        assertTrue(controller.contains("skipSilenceEnabled = global.shortenPauses"))
-        assertTrue(service.contains("val positionMs = (explicitPositionMs ?: player.currentPosition)"))
-        assertFalse(Regex("positionMs\\s*[+=]+.*elapsedRealtime").containsMatchIn(service))
-        assertFalse(Regex("positionMs\\s*[+=]+.*currentTimeMillis").containsMatchIn(service))
-    }
-
-    private fun source(name: String): String {
-        val relative = "src/main/java/ru/e1173/nookast/player/$name"
-        val workingDirectory = requireNotNull(System.getProperty("user.dir"))
-        return generateSequence(File(workingDirectory)) { it.parentFile }
-            .flatMap { root -> sequenceOf(File(root, relative), File(root, "app/$relative")) }
-            .firstOrNull(File::isFile)
-            ?.readText()
-            ?: error("$name was not found")
+    fun `the speaker route alone does not switch the processor on`() {
+        assertFalse(soundParameters(PodcastSound(), speakerRoute = true).active)
+        assertTrue(soundParameters(PodcastSound(volumeDb = 1), speakerRoute = true).active)
     }
 }

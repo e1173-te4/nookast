@@ -33,6 +33,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -90,25 +91,64 @@ fun NookExpandable(
                 layout(placeable.width, height) { placeable.place(0, 0) }
             }
         }
-        if (overflows) {
-            // No highlight box (user, 29.10.2026): the label only dims while pressed, as on iOS.
-            val press = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-            val pressed by press.collectIsPressedAsState()
-            Row(
-                Modifier
-                    .clickable(interactionSource = press, indication = null, role = Role.Button) { expanded = !expanded }
-                    .graphicsLayer { alpha = if (pressed) 0.45f else 1f }
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    if (expanded) lessLabel else moreLabel,
-                    style = TextStyle(fontFamily = Manrope, fontSize = 14.sp, fontWeight = FontWeight(650)),
-                    color = colors.accentText,
-                )
-                Icon(NookIcons.ChevronDown, null, tint = colors.accentText, modifier = Modifier.size(16.dp).rotate(chevron))
-            }
-        }
+        if (overflows) NookExpandToggle(expanded, moreLabel, lessLabel, onToggle = { expanded = !expanded }, chevronRotation = chevron)
     }
+}
+
+/**
+ * «More» / «Show less» on a line of its own under the text, with a chevron, so it reads as an action
+ * and not as the end of the text (design audit DP-3, X-4). The label only dims while pressed, no
+ * highlight box (user, 29.10.2026). It takes its drawn height in the layout, about 36 dp, but answers
+ * touches over [MinTouchTarget]: the extra reaches equally above and below it.
+ */
+@Composable
+fun NookExpandToggle(
+    expanded: Boolean,
+    moreLabel: String,
+    lessLabel: String,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** The chevron's turn; by default it follows [expanded] at once. */
+    chevronRotation: Float = if (expanded) 180f else 0f,
+) {
+    val colors = LocalNookastColors.current
+    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    Row(
+        modifier
+            .touchTargetBeyondBounds(MinTouchTarget)
+            .clickable(interactionSource = press, indication = null, role = Role.Button, onClick = onToggle)
+            .graphicsLayer { alpha = if (pressed) 0.45f else 1f }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            if (expanded) lessLabel else moreLabel,
+            style = TextStyle(fontFamily = Manrope, fontSize = 14.sp, fontWeight = FontWeight(650)),
+            color = colors.accentText,
+        )
+        Icon(NookIcons.ChevronDown, null, tint = colors.accentText, modifier = Modifier.size(16.dp).rotate(chevronRotation))
+    }
+}
+
+/** The smallest touch target, Material and Android accessibility guidance. */
+internal val MinTouchTarget: Dp = 48.dp
+
+/**
+ * Measures what follows at least [min] high and wide, but reports only its own drawn height to the
+ * parent and centres the larger box on it: the touch area grows, the layout does not. Compose hit
+ * testing reaches a child outside its parent's bounds unless a layer clips it, so keep this away
+ * from a clipping edge.
+ */
+internal fun Modifier.touchTargetBeyondBounds(min: Dp): Modifier = layout { measurable, constraints ->
+    val target = min.roundToPx()
+    val drawn = measurable.minIntrinsicHeight(constraints.maxWidth).coerceIn(constraints.minHeight, constraints.maxHeight)
+    val placeable = measurable.measure(
+        constraints.copy(
+            minWidth = maxOf(constraints.minWidth, minOf(target, constraints.maxWidth)),
+            minHeight = maxOf(drawn, minOf(target, constraints.maxHeight)),
+        ),
+    )
+    layout(placeable.width, drawn) { placeable.place(0, (drawn - placeable.height) / 2) }
 }

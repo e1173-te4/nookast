@@ -117,7 +117,7 @@ class ArtworkBitmapRepository private constructor(context: Context) {
                 .build()
         }.getOrNull() ?: return null
         val client = if (apiKey == null) externalClient else pinePodsClient
-        return runCatching {
+        val bytes = try {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use null
                 val declaredLength = response.body.contentLength()
@@ -125,7 +125,15 @@ class ArtworkBitmapRepository private constructor(context: Context) {
                 response.body.byteStream().readLimited(MAX_ARTWORK_BYTES)
                     ?.takeIf { declaredLength <= 0 || it.size.toLong() >= declaredLength }
             }
-        }.getOrNull()?.takeIf(::isCompleteImage)
+        } catch (interrupted: java.io.InterruptedIOException) {
+            // A screen that left (fast scrolling) interrupts its load: that says nothing about the
+            // URL, so it must not be remembered as a failure (R-06). Timeouts (call, connect, read)
+            // are InterruptedIOException too but leave the thread uninterrupted: those stay failures.
+            if (Thread.currentThread().isInterrupted) throw interrupted else null
+        } catch (_: Exception) {
+            null
+        }
+        return bytes?.takeIf(::isCompleteImage)
     }
 
     private fun writeCacheAtomically(destination: File, bytes: ByteArray) {

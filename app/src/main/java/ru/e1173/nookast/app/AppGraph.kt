@@ -52,6 +52,10 @@ class AppGraph(context: Context) {
                     downloadCleanupState.remapEpisodeId(old, new)
                 }
             },
+            deviceDownloadIds = {
+                ru.e1173.nookast.offline.EpisodeDownloadManager(appContext).completedEpisodes().map { it.episodeId }
+            },
+            marks = PreferenceSyncMarks(appContext),
         )
     }
 

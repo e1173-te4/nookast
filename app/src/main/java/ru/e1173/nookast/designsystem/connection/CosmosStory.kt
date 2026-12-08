@@ -39,20 +39,30 @@ object CosmosStory : ConnectionStory {
     private const val CY = 84f
     private const val TR = 24f
 
+    /** The nearest a source's centre comes to the vessel's: its 15 dp body, a gap and the vessel. */
+    private const val CLEAR = TR + 15f + 10f
+
     private class Star(val x: Float, val y: Float, val r: Float, val f: Float, val p: Float)
 
     private val stars = List(38) { i -> Star(rnd(i) * SCENE_W, rnd(i + 99) * SCENE_H, .45f + (i % 3) * .35f, .6f + (i % 5) * .35f, i * 1.7f) }
 
     override fun layout(env: SceneEnv): StoryLayout {
         val m = env.model
+        fun near(ms: Long): Float = (60f + 24f * log10(ms.coerceAtLeast(1L) / 8f)).coerceIn(70f, 102f)
         fun radius(state: LinkState, ms: Long?): Float = when (state) {
             LinkState.FAIL, LinkState.NA -> 104f
-            LinkState.RUNNING -> 90f
-            LinkState.OK -> (60f + 24f * log10(((ms ?: 60L).coerceAtLeast(1L)) / 8f)).coerceIn(70f, 102f)
+            // a check keeps the last answer's orbit, so a playing source does not jump while it is asked
+            LinkState.RUNNING -> if (ms != null) near(ms) else 90f
+            LinkState.OK -> near(ms ?: 60L)
         }
         fun orbit(base: Float, r: Float): Offset {
             val a = (base + env.t * 3f) * PI.toFloat() / 180f
-            return Offset(CX + r * cosF(a), CY - r * .42f * sinF(a))
+            val p = Offset(CX + r * cosF(a), CY - r * .42f * sinF(a))
+            // The flat orbit passes close above and below the vessel: keep a clear ring there, so a
+            // near source never touches it and its couriers have a way to fly.
+            val d = p - Offset(CX, CY)
+            val dist = d.getDistance()
+            return if (dist >= CLEAR) p else Offset(CX, CY) + d * (CLEAR / dist.coerceAtLeast(.01f))
         }
         val host = orbit(200f, radius(m.host, m.hostMs))
         val server = orbit(340f, radius(m.server, m.serverMs))
@@ -64,8 +74,23 @@ object CosmosStory : ConnectionStory {
                 val p = if (k == SourceKind.HOST) host else server
                 edgeRoute(p, 15f, Offset(CX, CY), TR + 1, if (p.x < CX) -22f else 22f)
             },
-            link = { edgeRoute(host, 15f, server, 15f, if (host.x < server.x) 46f else -46f) },
+            link = { edgeRoute(host, 15f, server, 15f, linkBow(host, server)) },
         )
+    }
+
+    /**
+     * The star → moon route bows away from the vessel, and far enough to clear it: the sources orbit on
+     * both sides of it, so a fixed bow sent the server's comets through the hold (curator round 2).
+     */
+    private fun linkBow(host: Offset, server: Offset): Float {
+        val d = server - host
+        val l = d.getDistance().takeIf { it > 0f } ?: return 46f
+        // edgeRoute bends toward (-dy, dx); the curve's apex lies half the bow off the chord.
+        val n = Offset(-d.y / l, d.x / l)
+        val toVessel = Offset(CX, CY) - (host + server) / 2f
+        val side = toVessel.x * n.x + toVessel.y * n.y
+        val away = if (side > 0f) -1f else 1f
+        return away * maxOf(46f, 2f * (TR + 18f - kotlin.math.abs(side)))
     }
 
     override fun veil(env: SceneEnv): Pair<Color, Color> {

@@ -1,5 +1,6 @@
 package ru.e1173.nookast.core.sync
 
+import ru.e1173.nookast.data.local.boundedDescription
 import java.io.IOException
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -148,7 +149,7 @@ class PinePodsSyncApi(
                     artworkUrl = item.optText("episodeartwork"),
                     mediaUrl = item.optText("episodeurl"),
                     durationSeconds = item.optInt("episodeduration", 0).coerceAtLeast(0),
-                    description = item.optText("episodedescription"),
+                    description = item.optText("episodedescription").boundedDescription(),
                     publishedAt = item.optText("episodepubdate"),
                     downloaded = item.optBoolean("downloaded"),
                 ),

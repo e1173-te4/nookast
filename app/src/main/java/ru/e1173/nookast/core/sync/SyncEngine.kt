@@ -36,6 +36,10 @@ class SyncEngine(
     private val random: Random = Random.Default,
     /** Old id to merged id, after Room was remapped: downloads and server-copy marks follow (DEC-062). */
     private val onEpisodeIdsMerged: suspend (Map<Int, Int>) -> Unit = {},
+    /** Ids of the finished downloads on this device, for the one-off merged-id check (BL-005). */
+    private val deviceDownloadIds: suspend () -> Collection<Int> = { emptyList() },
+    /** Remembers per account that the one-off checks ran; in memory unless the app persists it. */
+    private val marks: SyncMarks = SyncMarks.InMemory(),
 ) {
     private val locks = ConcurrentHashMap<String, Mutex>()
 
@@ -97,6 +101,7 @@ class SyncEngine(
             deliverSaved(current, failures)
             deliverPodcastRemovals(current, failures)
             if (QUEUE !in failures) pullQueue(current)
+            recheckDownloadIds(current, identity)
             SyncReport(delivered, queueDelivered, null, failures)
         } catch (auth: AuthStop) {
             SyncReport(delivered, false, SyncFailure.AUTH, failures)
@@ -251,6 +256,64 @@ class SyncEngine(
         }
         return aliases to deleted
     }
+
+    /**
+     * Once per account on 0.9.1+: a download whose id the engine never touches again (not queued,
+     * no pending progress) would keep the pre-merge id, so its podcast page shows it as not
+     * downloaded (FINDINGS V-02, BL-005). Aliases come only from the upgrade migration (0.9.2
+     * migration_082_shared_episodes, which may rerun), never at run time, so the check runs once
+     * per server version. It stays off the delivery path's cost: at most [DOWNLOAD_IDS_PER_PASS]
+     * reads per pass, each id remembered once answered, a transient failure retried in later
+     * passes up to [DOWNLOAD_ID_ATTEMPTS] times per process, and one pass at a time.
+     */
+    private suspend fun recheckDownloadIds(session: AuthSession, identity: AccountIdentity) {
+        val version = repository.serverVersion() ?: return
+        if (!mergesIds(version)) return
+        val key = "$DOWNLOAD_IDS_CHECK${identity.fingerprint}:$version"
+        if (marks.isDone(key)) return
+        if (!downloadIdsLock.tryLock()) return
+        try {
+            val waiting = runCatching { deviceDownloadIds() }.getOrNull()?.distinct()?.filter { it > 0 }
+                ?.filterNot { marks.isDone("$key:$it") }
+                ?: return
+            val aliases = mutableMapOf<Int, Int>()
+            for (id in waiting.take(DOWNLOAD_IDS_PER_PASS)) {
+                val answered = try {
+                    api.episode(session, id)?.currentId?.takeIf { it != id }?.let { aliases[id] = it }
+                    true
+                } catch (error: SyncCallException) {
+                    when (error.failure) {
+                        SyncFailure.AUTH -> throw AuthStop()
+                        SyncFailure.PERMANENT, SyncFailure.PROTOCOL -> true
+                        // Probably the server or the network: try the rest in a later pass.
+                        else -> (downloadIdFailures.merge(id, 1, Int::plus) ?: 0) >= DOWNLOAD_ID_ATTEMPTS
+                    }
+                }
+                if (answered) marks.markDone("$key:$id")
+                if (!answered) break
+            }
+            if (aliases.isNotEmpty()) mergedUnderLocks(aliases)
+            if (waiting.none { !marks.isDone("$key:$it") }) marks.markDone(key)
+        } finally {
+            downloadIdsLock.unlock()
+        }
+    }
+
+    /** [merged] outside a delivery: the queue and the old ids' progress must not be mid-delivery. */
+    private suspend fun mergedUnderLocks(aliases: Map<Int, Int>) {
+        val progressLocks = aliases.keys.sorted().map { lock("progress:$it") }
+        lock(QUEUE).withLock {
+            progressLocks.forEach { it.lock() }
+            try {
+                merged(aliases)
+            } finally {
+                progressLocks.asReversed().forEach { it.unlock() }
+            }
+        }
+    }
+
+    private val downloadIdsLock = Mutex()
+    private val downloadIdFailures = ConcurrentHashMap<Int, Int>()
 
     private fun inAutoCompleteWindow(state: ProgressState, acs: Int): Boolean {
         val duration = state.durationMs ?: return false
@@ -478,6 +541,9 @@ class SyncEngine(
         private var serverSettingsRead = false
 
         const val QUEUE = "queue"
+        private const val DOWNLOAD_IDS_CHECK = "download-ids-merged:"
+        private const val DOWNLOAD_IDS_PER_PASS = 8
+        private const val DOWNLOAD_ID_ATTEMPTS = 3
         const val CONFLICT_AHEAD = "CONFLICT_AHEAD"
         const val EPISODE_DELETED = "EPISODE_DELETED"
         const val COMPLETE_NOT_APPLIED = "COMPLETE_NOT_APPLIED"

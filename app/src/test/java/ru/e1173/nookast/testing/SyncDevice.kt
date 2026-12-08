@@ -9,6 +9,7 @@ import ru.e1173.nookast.core.sync.QueueAnchor
 import ru.e1173.nookast.core.sync.QueueIntent
 import ru.e1173.nookast.core.sync.SyncClock
 import ru.e1173.nookast.core.sync.SyncEngine
+import ru.e1173.nookast.core.sync.SyncMarks
 import ru.e1173.nookast.core.sync.SyncReport
 import ru.e1173.nookast.core.sync.SyncRepository
 import ru.e1173.nookast.data.local.SyncDatabase
@@ -48,14 +49,33 @@ class SyncDevice(
 
     /** Every merge the engine reported to the app (downloads follow it). */
     val merges = mutableListOf<Map<Int, Int>>()
-    private val engine = SyncEngine(
+
+    /** Finished downloads on this device; they follow a merge like the real download store. */
+    val downloads = mutableSetOf<Int>()
+
+    /** One-off checks done on this device; survives [restartEngine] like the app's preferences. */
+    val marks = SyncMarks.InMemory()
+
+    private var engine = newEngine()
+
+    private fun newEngine() = SyncEngine(
         repository = repository,
         api = PinePodsSyncApi(),
         session = { session },
         activeSession = { activeSession },
         random = Random(1),
-        onEpisodeIdsMerged = { merges += it },
+        onEpisodeIdsMerged = { aliases ->
+            merges += aliases
+            aliases.forEach { (old, new) -> if (downloads.remove(old)) downloads += new }
+        },
+        deviceDownloadIds = { downloads.toList() },
+        marks = marks,
     )
+
+    /** A new process: in-memory engine state is lost, Room and [marks] stay. */
+    fun restartEngine() {
+        engine = newEngine()
+    }
 
     // --- Playback progress ---
 

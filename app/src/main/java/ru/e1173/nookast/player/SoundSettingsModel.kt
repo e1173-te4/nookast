@@ -12,7 +12,6 @@ import kotlinx.coroutines.flow.stateIn
 
 /** What the sound popover shows (З13). */
 data class SoundUi(
-    val global: GlobalSound = GlobalSound(),
     val podcast: PodcastSound = PodcastSound(),
     val session: SoundSessionState = SoundSessionState(),
 )
@@ -29,20 +28,12 @@ class SoundSettingsModel(application: Application) : AndroidViewModel(applicatio
     }
 
     val ui: StateFlow<SoundUi> = combine(version, SoundSession.state) { _, session ->
-        SoundUi(store.global(), session.slot?.let(store::podcast) ?: PodcastSound(), session)
+        SoundUi(session.slot?.let(store::podcast) ?: PodcastSound(), session)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, SoundUi())
 
-    fun setVolume(db: Int) = changePodcast { it.copy(volumeDb = db) }
-
-    fun setMono(on: Boolean) = changePodcast { it.copy(mono = on) }
-
-    fun changeGlobal(change: (GlobalSound) -> GlobalSound) = store.setGlobal(change(store.global()))
-
-    fun compare(held: Boolean) = SoundSession.compare(held)
-
-    private fun changePodcast(change: (PodcastSound) -> PodcastSound) {
+    fun setVolume(db: Int) {
         val slot = SoundSession.state.value.slot ?: return
-        store.setPodcast(slot, change(store.podcast(slot)))
+        store.setPodcast(slot, store.podcast(slot).copy(volumeDb = db))
     }
 
     override fun onCleared() {
