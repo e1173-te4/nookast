@@ -9,7 +9,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
+import ru.e1173.nookast.app.actionErrorHandler
 import ru.e1173.nookast.app.appGraph
 import ru.e1173.nookast.core.session.SessionLossReason
 import ru.e1173.nookast.R
@@ -32,6 +34,8 @@ data class LoginUiState(
 )
 
 class LoginViewModel(application: Application) : AndroidViewModel(application) {
+    /** What a screen starts: a storage error is told to the user and does not close the app (BL-055). */
+    private val actionScope = viewModelScope + application.actionErrorHandler("sign-in")
     private val loginClient = LoginClient()
     private val sessionStore = application.appGraph.session
     private var pendingMfa: LoginOutcome.MfaRequired? = null
@@ -53,7 +57,7 @@ class LoginViewModel(application: Application) : AndroidViewModel(application) {
     init {
         // A session that becomes undecryptable (key invalidated, tampered store) must surface as a
         // sign-in prompt instead of a silently "connected" UI whose sync paths all return early.
-        viewModelScope.launch {
+        actionScope.launch {
             sessionStore.state.collect { session ->
                 if (session.session == null &&
                     session.lossReason == SessionLossReason.CORRUPT &&
@@ -71,7 +75,7 @@ class LoginViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.stage == LoginStage.LOADING) return
         _state.value = LoginUiState(stage = LoginStage.LOADING)
 
-        viewModelScope.launch {
+        actionScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
                     loginClient.login(serverUrl, username, password)
@@ -108,7 +112,7 @@ class LoginViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.stage == LoginStage.LOADING) return
         _state.value = _state.value.copy(stage = LoginStage.LOADING, message = null)
 
-        viewModelScope.launch {
+        actionScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
                     loginClient.verifyMfa(
@@ -162,11 +166,25 @@ class LoginViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    /** Any network counts, with internet or without: the server may be at home (BL-030). */
+    private fun hasNetwork(): Boolean {
+        val connectivity = getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java) ?: return true
+        return connectivity.activeNetwork != null
+    }
+
     private fun Throwable.toUserMessage(): LoginMessage = when (this) {
         is LoginFailure -> LoginMessage(reason.text(), httpCode?.toString())
-        is IOException -> LoginMessage(LoginError.UNREACHABLE.text())
+        is IOException -> LoginMessage(loginNetworkError(this, hasNetwork()).text())
         else -> LoginMessage(LoginError.FAILED.text())
     }
+}
+
+/** What a failed connection says to check (BL-030): the network, the address, the certificate or the server. */
+internal fun loginNetworkError(error: IOException, hasNetwork: Boolean): LoginError = when {
+    !hasNetwork -> LoginError.NO_NETWORK
+    error is java.net.UnknownHostException -> LoginError.UNKNOWN_HOST
+    error is javax.net.ssl.SSLException -> LoginError.TLS
+    else -> LoginError.UNREACHABLE
 }
 
 internal fun LoginError.text(): Int = when (this) {
@@ -183,5 +201,10 @@ internal fun LoginError.text(): Int = when (this) {
     LoginError.WRONG_CODE -> R.string.login_error_wrong_code
     LoginError.MFA_EXPIRED -> R.string.login_error_mfa_expired
     LoginError.UNREACHABLE -> R.string.login_error_unreachable
+    LoginError.NO_NETWORK -> R.string.login_error_no_network
+    LoginError.UNKNOWN_HOST -> R.string.login_error_unknown_host
+    LoginError.TLS -> R.string.login_error_tls
+    LoginError.SERVER_SICK -> R.string.login_error_server_sick
+    LoginError.NOT_PINEPODS -> R.string.login_error_not_pinepods
     LoginError.FAILED -> R.string.login_error_failed
 }

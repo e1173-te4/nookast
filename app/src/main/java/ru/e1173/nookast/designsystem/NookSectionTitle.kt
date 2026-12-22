@@ -26,6 +26,8 @@ fun NookSectionTitle(
     modifier: Modifier = Modifier,
     scale: Float = 1f,
     maxLines: Int = 1,
+    /** A short fixed title: it keeps its width, and everything left over goes to a crowded [trailing]. */
+    titleFirst: Boolean = false,
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     Row(
@@ -40,7 +42,7 @@ fun NookSectionTitle(
             maxLines = maxLines,
             softWrap = maxLines > 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false).semantics { heading() },
+            modifier = (if (titleFirst) Modifier else Modifier.weight(1f, fill = false)).semantics { heading() },
         )
         if (trailing != null) {
             Spacer(Modifier.width(8.dp))

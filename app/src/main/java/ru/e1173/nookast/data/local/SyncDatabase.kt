@@ -33,8 +33,17 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SyncLogEntity::class,
         ServerQueueEntity::class,
         QueueIntentEntity::class,
+        LocalChoiceEntity::class,
+        HiddenEpisodeEntity::class,
+        HiddenLabelEntity::class,
+        InboxEpisodeEntity::class,
+        InboxStateEntity::class,
+        InboxDismissalEntity::class,
+        InboxSaveEntity::class,
+        InboxUnqueuedEntity::class,
+        PodcastInboxEntity::class,
     ],
-    version = 10,
+    version = 13,
     exportSchema = true,
 )
 @TypeConverters(SyncTypeConverters::class)
@@ -54,6 +63,10 @@ abstract class SyncDatabase : RoomDatabase() {
     abstract fun offlineCacheDao(): OfflineCacheDao
 
     abstract fun syncV8Dao(): SyncV8Dao
+
+    abstract fun hiddenEpisodeDao(): HiddenEpisodeDao
+
+    abstract fun inboxDao(): InboxDao
 
     companion object {
         const val DATABASE_NAME = "nookast-sync.db"
@@ -83,6 +96,9 @@ abstract class SyncDatabase : RoomDatabase() {
                     MigrationV7ToV8(legacySequence(context)),
                     MIGRATION_8_9,
                     MIGRATION_9_10,
+                    MIGRATION_10_11,
+                    MIGRATION_11_12,
+                    MIGRATION_12_13,
                 )
                 .addCallback(
                     boundStoredTextsCallback(
@@ -311,6 +327,63 @@ abstract class SyncDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "UPDATE podcast_refresh_state SET etag = NULL, last_modified = NULL, last_success_at_epoch_ms = NULL",
+                )
+            }
+        }
+
+        /** Choices delivered before v11 left no trace, so the table starts empty (BL-060). */
+        internal val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS local_choices (episode_id INTEGER NOT NULL, " +
+                        "kind TEXT NOT NULL, counter INTEGER NOT NULL, PRIMARY KEY(episode_id, kind))",
+                )
+            }
+        }
+
+        internal val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS hidden_episodes (episode_id INTEGER NOT NULL, hidden INTEGER NOT NULL, " +
+                        "dirty INTEGER NOT NULL, intent_counter INTEGER NOT NULL, confirmed_counter INTEGER NOT NULL, " +
+                        "PRIMARY KEY(episode_id))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS hidden_label (singleton_id INTEGER NOT NULL, label_id INTEGER, " +
+                        "observed_ticket INTEGER NOT NULL, name TEXT, rename_from INTEGER, PRIMARY KEY(singleton_id))",
+                )
+            }
+        }
+
+        /** The inbox of PinePods 0.9.3 (BL-070): nothing was kept before, so the tables start empty. */
+        internal val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS inbox_episodes (episode_id INTEGER NOT NULL, podcast_id INTEGER NOT NULL, " +
+                        "title TEXT, podcast_name TEXT, artwork_url TEXT, media_url TEXT, duration_seconds INTEGER, " +
+                        "description TEXT, published_at TEXT, listed INTEGER NOT NULL, PRIMARY KEY(episode_id))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS inbox_state (singleton_id INTEGER NOT NULL, observed_ticket INTEGER NOT NULL, " +
+                        "PRIMARY KEY(singleton_id))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS inbox_dismissals (episode_id INTEGER NOT NULL, dismissed INTEGER NOT NULL, " +
+                        "dirty INTEGER NOT NULL, intent_counter INTEGER NOT NULL, confirmed_counter INTEGER NOT NULL, " +
+                        "PRIMARY KEY(episode_id))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS inbox_saves (episode_id INTEGER NOT NULL, confirmed_counter INTEGER NOT NULL, " +
+                        "PRIMARY KEY(episode_id))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS inbox_unqueued (episode_id INTEGER NOT NULL, confirmed_counter INTEGER NOT NULL, " +
+                        "PRIMARY KEY(episode_id))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS podcast_inbox (podcast_id INTEGER NOT NULL, shown INTEGER NOT NULL, " +
+                        "dirty INTEGER NOT NULL, intent_counter INTEGER NOT NULL, confirmed_counter INTEGER NOT NULL, " +
+                        "PRIMARY KEY(podcast_id))",
                 )
             }
         }

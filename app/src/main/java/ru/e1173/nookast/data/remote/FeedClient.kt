@@ -58,27 +58,31 @@ fun parseFeedEpisodes(json: String, newestFirst: Boolean = true): List<QueueList
     val result = ArrayList<QueueListEntry>(episodes.length())
     for (index in 0 until episodes.length()) {
         val item = episodes.optJSONObject(index) ?: continue
-        val episodeId = item.optInt("episodeid", -1)
-        if (episodeId <= 0) continue
-        result += QueueListEntry(
-            episodeId = episodeId,
-            queuePosition = 0,
-            episodeTitle = item.optString("episodetitle").takeIf(String::isNotBlank),
-            podcastName = item.optString("podcastname").takeIf(String::isNotBlank),
-            artworkUrl = item.optString("episodeartwork").takeIf(String::isNotBlank),
-            mediaUrl = item.optString("episodeurl").takeIf(String::isNotBlank),
-            durationSeconds = item.optInt("episodeduration", 0).takeIf { it > 0 },
-            listenDurationSeconds = item.optDouble("listenduration", 0.0).takeIf { it > 0.0 },
-            completed = item.optBoolean("completed", false),
-            description = item.optString("episodedescription").takeIf(String::isNotBlank)?.boundedDescription(),
-            publishedAt = item.optString("episodepubdate").takeIf(String::isNotBlank),
-            downloaded = item.optBoolean("downloaded", false),
-            refreshedAtEpochMs = null,
-        )
+        result += item.toListEntry() ?: continue
     }
     // ISO-8601 dates sort as text; episodes without a date go last.
     return (if (newestFirst) result.sortedByDescending { it.publishedAt.orEmpty() } else result)
         .mapIndexed { position, entry -> entry.copy(queuePosition = position) }
+}
+
+/** One episode of a PinePods list answer, or null without a usable id. */
+internal fun JSONObject.toListEntry(): QueueListEntry? {
+    val episodeId = optInt("episodeid", -1).takeIf { it > 0 } ?: return null
+    return QueueListEntry(
+        episodeId = episodeId,
+        queuePosition = 0,
+        episodeTitle = optString("episodetitle").takeIf(String::isNotBlank),
+        podcastName = optString("podcastname").takeIf(String::isNotBlank),
+        artworkUrl = optString("episodeartwork").takeIf(String::isNotBlank),
+        mediaUrl = optString("episodeurl").takeIf(String::isNotBlank),
+        durationSeconds = optInt("episodeduration", 0).takeIf { it > 0 },
+        listenDurationSeconds = optDouble("listenduration", 0.0).takeIf { it > 0.0 },
+        completed = optBoolean("completed", false),
+        description = optString("episodedescription").takeIf(String::isNotBlank)?.boundedDescription(),
+        publishedAt = optString("episodepubdate").takeIf(String::isNotBlank),
+        downloaded = optBoolean("downloaded", false),
+        refreshedAtEpochMs = null,
+    )
 }
 
 /** The number of feed episodes Settings allows (user: default 23). */

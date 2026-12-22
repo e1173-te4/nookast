@@ -1,5 +1,7 @@
 package ru.e1173.nookast.ui
 
+import ru.e1173.nookast.app.appGraph
+import ru.e1173.nookast.app.survivingStorageErrors
 import ru.e1173.nookast.designsystem.playerDismissLayer
 import ru.e1173.nookast.designsystem.NookTextField
 import ru.e1173.nookast.designsystem.NookButton
@@ -49,6 +51,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
@@ -88,6 +91,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import ru.e1173.nookast.R
+import ru.e1173.nookast.core.network.offlineStatus
 import ru.e1173.nookast.auth.LoginStage
 import ru.e1173.nookast.auth.LoginUiState
 import ru.e1173.nookast.auth.LoginViewModel
@@ -132,12 +136,14 @@ fun NookastRoot(
             runChecks = playbackViewModel::runExtendedDiagnostics,
             quickCheck = playbackViewModel::quickCheck,
             downloadToServer = playbackViewModel::downloadCurrentToServer,
-            setAlwaysViaServer = playbackViewModel::setAlwaysViaServer,
         )
     }
     val syncAccount: SyncAccountViewModel = viewModel()
     val listsViewModel: EpisodeListsViewModel = viewModel()
     val listsState by listsViewModel.state.collectAsStateWithLifecycle()
+    // Watched from the start: the Feed then opens on the right list at once.
+    val inboxViewModel: InboxViewModel = viewModel()
+    inboxViewModel.state.collectAsStateWithLifecycle()
     val signOutStep by syncAccount.signOut.collectAsStateWithLifecycle()
     val quarantine by syncAccount.quarantine.collectAsStateWithLifecycle()
     val signOutAndClear = {
@@ -343,6 +349,7 @@ fun NookastRoot(
     val numbersContext = androidx.compose.ui.platform.LocalContext.current
     val episodeNumberRows by remember(numbersContext) {
         ru.e1173.nookast.data.local.SyncDatabase.open(numbersContext).offlineCacheDao().observeEpisodeNumbers()
+            .survivingStorageErrors(numbersContext, "episode numbers")
     }.collectAsStateWithLifecycle(initialValue = emptyList())
     val episodeNumbers = remember(episodeNumberRows) { EpisodeNumbers.from(episodeNumberRows) }
     // Screens run under the status bar and pad themselves by it (user, 29.10.2026).
@@ -361,7 +368,10 @@ fun NookastRoot(
     } else {
         MaterialTheme.colorScheme.background
     }
+    // No internet: the lists say they show what is saved (BL-029).
+    val offline by remember(numbersContext) { numbersContext.offlineStatus() }.collectAsStateWithLifecycle(initialValue = false)
     CompositionLocalProvider(
+        LocalOffline provides offline,
         LocalTopInset provides topInset,
         LocalPodcastScrollAnchors provides podcastScrollAnchors,
         LocalGlassVeil provides rootBackground,
@@ -376,6 +386,7 @@ fun NookastRoot(
         ),
         LocalPodcastArtworkByName provides podcastArtworkByName,
         LocalEpisodeNumbers provides episodeNumbers,
+        LocalHiddenEpisodes provides rememberHiddenEpisodesUi(queueState, playbackState.currentEpisodeId, queueViewModel),
         ru.e1173.nookast.designsystem.LocalSkyState provides effectiveSky,
     ) {
         Surface(
@@ -504,9 +515,7 @@ fun NookastRoot(
                 } == true
                 val currentEpisodeSaved = currentEpisodeId?.let { episodeId ->
                     queueState.savedEpisodeOverrides[episodeId]
-                        ?: queueState.dashboard?.savedEpisodes?.any {
-                            it.episodeId == episodeId
-                        }
+                        ?: queueState.dashboard?.savedEpisodeIds?.contains(episodeId)
                 } ?: false
                 // The preview's own facts on the Now Playing screen; what plays keeps playing.
                 val shownState = previewEntry?.let { preview ->
@@ -541,7 +550,7 @@ fun NookastRoot(
                 val shownDetailsLoading = shownEpisodeId?.let { it in queueState.podcastDetailsLoading } == true
                 val shownSaved = previewEntry?.let { preview ->
                     queueState.savedEpisodeOverrides[preview.episodeId]
-                        ?: queueState.dashboard?.savedEpisodes?.any { it.episodeId == preview.episodeId }
+                        ?: queueState.dashboard?.savedEpisodeIds?.contains(preview.episodeId)
                         ?: false
                 } ?: currentEpisodeSaved
 
@@ -709,6 +718,7 @@ fun NookastRoot(
                                 onPodcastDescriptionCollapsedChanged,
                             onPodcastHidePlayedChanged = onPodcastHidePlayedChanged,
                             onRefreshPodcasts = queueViewModel::refreshPodcastCatalog,
+                            onRetryPodcasts = queueViewModel::retryPodcastCatalog,
                             onLoadPodcast = queueViewModel::loadPodcastDetailsById,
                             onOpenPodcast = { podcastId ->
                                 navigator.showTab(AppDestination.PODCASTS)
@@ -844,7 +854,7 @@ fun NookastRoot(
                 // outrank these: on a podcast page Back popped the page under the open player (found in
                 // the playing-state check, 12.11.2026). Re-registering them with the stack keeps them last.
                 androidx.compose.runtime.key(navigator.tab, navigator.top) {
-                androidx.activity.compose.PredictiveBackHandler(enabled = playerExpanded && !upNextExpanded) { events ->
+                androidx.activity.compose.PredictiveBackHandler(enabled = playerExpanded && !upNextExpanded && previewEntry == null) { events ->
                     try {
                         events.collect { playerDismiss.followBack(it.progress) }
                         playerExpanded = false
@@ -853,6 +863,9 @@ fun NookastRoot(
                         throw cancelled
                     }
                 }
+                // DP-4.2: Back in a preview first returns to what plays, as the chip does; the next Back closes the
+                // player. One handler here, beside the player's own, so the order of registration decides nothing.
+                BackHandler(enabled = playerExpanded && !upNextExpanded && previewEntry != null) { previewEntry = null }
                 BackHandler(enabled = upNextExpanded) { upNextExpanded = false }
                 }
 
@@ -1091,6 +1104,11 @@ fun NookastRoot(
                         )
                     }
                 }
+                UndoSnackbar(
+                    notices = androidx.compose.ui.platform.LocalContext.current.appGraph.undoNotices,
+                    enabled = state.stage == LoginStage.CONNECTED,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomChrome.value + 8.dp),
+                )
                 if (state.stage == LoginStage.CONNECTED) {
                     ControlReadMessage(
                         currentEpisodeId = currentEpisodeId,

@@ -30,7 +30,6 @@ import ru.e1173.nookast.app.appGraph
 import ru.e1173.nookast.core.network.HttpClients
 import ru.e1173.nookast.data.local.QueueListEntry
 import ru.e1173.nookast.data.remote.MediaSourceResolver
-import ru.e1173.nookast.offline.EpisodeDownloadManager
 
 /**
  * How the episode's host answered a one-byte request. [blocked]: the connection itself failed or the
@@ -240,11 +239,11 @@ internal class EpisodePrefetcher private constructor(context: Context) {
             val session = graph.session.load()
             // Play waits up to 3 s for this when it was never asked in this run (DEC-023).
             if (session != null) graph.serverDownloads.refreshForPlayback()
-            val downloads = EpisodeDownloadManager(app)
+            val downloads = app.appGraph.downloads
             if (downloads.localUriIfReady(entry.episodeId) != null) return@launch
-            val factory = PlaybackItemFactory(graph.database, downloads, graph.serverDownloads::isOnServer, unreachableHosts::isUnreachable)
+            val factory = PlaybackItemFactory(graph.database, downloads, graph.serverDownloads::isOnServer, unreachableHosts::isUnreachable, graph::podcastSkipOf)
             if (!factory.isPlayable(entry, session)) return@launch
-            val item = runCatching { factory.mediaItem(entry, factory.resumePositionMs(entry), session) }.getOrNull() ?: return@launch
+            val item = runCatching { factory.mediaItem(entry, factory.startPositionMs(entry, factory.resumePositionMs(entry)), session) }.getOrNull() ?: return@launch
             warm(item, session?.serverUrl)
         }
     }

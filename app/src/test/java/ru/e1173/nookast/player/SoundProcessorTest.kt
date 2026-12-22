@@ -160,6 +160,25 @@ class SoundProcessorTest {
     }
 
     @Test
+    fun `BL-008 a start or a seek at full boost gives the limiter its dense release at once`() {
+        val rate = 48_000
+        val tone = sine(rate, 2, 1_000.0, -6.0, seconds = 0.2)
+        val processor = configured(rate, 2)
+        processor.parameters = SoundParameters(volumeDb = SoundParameters.MAX_VOLUME_DB)
+        run(processor, tone, 2, intArrayOf(1_024), end = false)
+        assertEquals("start", SoundProcessor.DENSE_LIMITER_RELEASE_MS, processor.limiterReleaseMs, 1e-9)
+        // A seek rebuilds nothing but restarts from rest: the release must not fall back to 120 ms.
+        processor.flush()
+        run(processor, tone, 2, intArrayOf(1_024), end = false)
+        assertEquals("seek", SoundProcessor.DENSE_LIMITER_RELEASE_MS, processor.limiterReleaseMs, 1e-9)
+
+        val plain = configured(rate, 2)
+        plain.parameters = SoundParameters(volumeDb = 12)
+        run(plain, tone, 2, intArrayOf(1_024), end = false)
+        assertEquals("+12 dB", SoundProcessor.RELEASE_MS, plain.limiterReleaseMs, 1e-9)
+    }
+
+    @Test
     fun `6 dB of limiting on a 1 kHz sine stays under 2 percent THD`() {
         val rate = 48_000
         val processor = configured(rate, 1)

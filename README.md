@@ -42,13 +42,13 @@ from the cover, and on a wide screen the description sits right beside it.<br>
 <table>
   <tr>
     <td width="33%" valign="top">
-      <img src="screenshots/phone-now-playing-new-year.png" alt="The source card on Now Playing: the whole episode is on the phone">
-      <sub>Tap the source pill to see where the sound comes from. This episode is on the phone, so
-      it needs no network, and progress syncs once the server is back. When a podcast's host is out
-      of reach, the same card shows your server taking over. Snow for the holidays ❄️<br>
-      <i>Нажмите на пилюлю, и карточка покажет, откуда идёт звук. Этот выпуск лежит на телефоне,
-      сеть ему не нужна, а прогресс уйдёт на сервер, когда тот появится. Если хост подкаста
-      недоступен, в той же карточке видно, как выручает ваш сервер. А за окном снег.</i></sub>
+      <img src="screenshots/phone-now-playing-new-year.png" alt="The source card on Now Playing: the episode streams straight from the podcast's host">
+      <sub>Tap the source pill to see where the sound comes from. Here the episode streams straight
+      from the podcast's own host, and your progress goes to the server. When the host is out of
+      reach, the same card shows your server taking over. Snow for the holidays ❄️<br>
+      <i>Нажмите на пилюлю, и карточка покажет, откуда идёт звук. Здесь выпуск играет прямо с хоста
+      подкаста, а прогресс сохраняется на сервере. Если хост недоступен, в той же карточке видно,
+      как выручает ваш сервер. А за окном снег.</i></sub>
     </td>
     <td width="33%" valign="top">
       <img src="screenshots/phone-search-card.png" alt="A podcast found by search opened as a full card in its cover colours">
@@ -79,15 +79,17 @@ by side.<br>
   <tr>
     <td width="50%" valign="top">
       <img src="screenshots/phone-dashboard-week.png" alt="Home scrolled to Your week in the dark On Air theme">
-      <sub>Your week in On Air, one of the three new themes 📊 Listening time, days in a row and
+      <sub>Your week in the On Air theme 📊 Listening time, days in a row and
       the podcast of the week come from your server's history.<br>
-      <i>Ваша неделя в новой теме «Эфир»: сколько вы слушали, сколько дней подряд и какой подкаст
+      <i>Ваша неделя в теме «Эфир»: сколько вы слушали, сколько дней подряд и какой подкаст
       звучал чаще всего.</i></sub>
     </td>
     <td width="50%" valign="top">
       <img src="screenshots/phone-feed.png" alt="The Feed with the newest episodes in the light Beacon theme">
-      <sub>The newest episodes of all your shows in one list, here in the light Beacon theme.<br>
-      <i>Новые выпуски всех подписок одним списком, в светлом «Маяке» 🎧</i></sub>
+      <sub>With PinePods 0.9.3 the Feed opens on an Inbox of episodes you haven't started, saved or
+      queued. Every episode of every show is under All. Here in the light Beacon theme.<br>
+      <i>С PinePods 0.9.3 «Лента» открывается на «Входящих», а все выпуски подписок лежат рядом, под
+      «Все». Тема — светлый «Маяк» 🎧</i></sub>
     </td>
   </tr>
 </table>
@@ -103,11 +105,14 @@ by side.<br>
 - 🧭 Every tap stays on the phone until the server confirms it. A lost signal, a killed app or a
   reboot loses nothing, and an older answer from the server never overwrites what you just did.
   Pick up on another device at the same second.
+- 📥 Go through new episodes in the Inbox: swipe right to add one to Up next, left to dismiss it. Not
+  going to listen hides an episode on all your devices with Nookast. Both need PinePods 0.9.3.
 - Chapters come from the feed, from the file with their own pictures, or from plain timestamps in
   the description.
 - Covers say «Quiet for 6 months», «Quiet for a year», «Abandoned» or «Feed unavailable», with the
   server's reason. If a feed moves, change its RSS address in place and keep your progress.
-- 🔊 A volume boost of up to +30 dB for quiet recordings. Each podcast keeps its own setting.
+- 🔊 A volume boost of up to +30 dB for quiet recordings, and skips for the intro and the outro. Each
+  podcast keeps its own settings.
 - 🎨 Eight themes, each light and dark, each with its own animated seek bar, from a maple leaf to a
   radio dial. Colours follow the cover, the night sky follows the real sun where you are, and the
   New Year brings snow.
@@ -158,7 +163,7 @@ is built from by [`.github/workflows/release.yml`](.github/workflows/release.yml
 build log. Development happens privately, so pull requests can't be merged here. Issues and
 reviews are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and [SUPPORT.md](SUPPORT.md), and
 report security problems privately ([SECURITY.md](SECURITY.md)). AI coding agents start with
-[AGENTS.md](AGENTS.md). Build it yourself with JDK 17 and the Android SDK 37:
+[AGENTS.md](AGENTS.md). Build it yourself with JDK 17 and the Android SDK 37.1:
 `./gradlew assembleDebug`. Code comments that cite `docs/…` refer to design documents kept in the
 private repository.
 
@@ -200,12 +205,16 @@ Nookast (по-русски Нукаст) — плеер подкастов дл�
 - 🧭 Ничего не теряется. Всё, что вы делаете в приложении, сначала сохраняется на телефоне и уходит
   на сервер, когда тот доступен. Пропала сеть, телефон перезагрузился, приложение закрылось —
   прогресс на месте. И старые данные с сервера не перепишут то, что вы только что сделали.
+- 📥 Новые выпуски удобно разбирать во «Входящих»: смахнули вправо — выпуск в очереди, влево —
+  убран. «Не буду слушать» скрывает выпуск на всех ваших устройствах с Нукастом. Для обоих нужен
+  PinePods 0.9.3.
 - Главы Нукаст берёт из ленты или из самого файла, вместе с картинками. Если глав нет, но в
   описании выпуска есть таймкоды, он сделает главы из них.
 - Заброшенные подкасты видно сразу: на обложке появляется пометка «Полгода тишины», «Год тишины»,
   «Заброшен» или «Лента недоступна», а сервер объясняет причину. Если подкаст переехал на новый
   адрес, его можно поменять прямо в приложении, прогресс сохранится.
-- 🔊 Тихие записи можно сделать громче, прибавка до +30 дБ. Каждый подкаст помнит свою.
+- 🔊 Тихие записи можно сделать громче, прибавка до +30 дБ, а заставку в начале и в конце
+  пропускать. Каждый подкаст помнит свои настройки.
 - 🎨 Восемь цветовых тем, у каждой светлый и тёмный вариант и свой живой бегунок, от кленового листа
   до шкалы радиоприёмника. Плеер подстраивается под цвета обложки, ночью небо в приложении
   меняется вслед за настоящим солнцем там, где вы находитесь, а на Новый год идёт снег.

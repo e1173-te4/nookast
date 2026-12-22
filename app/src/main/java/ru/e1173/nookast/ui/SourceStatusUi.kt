@@ -8,6 +8,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import ru.e1173.nookast.R
+import ru.e1173.nookast.core.network.ServerHealth
 import ru.e1173.nookast.designsystem.LocalNookastColors
 import ru.e1173.nookast.designsystem.connection.CardHistory
 import ru.e1173.nookast.designsystem.connection.CardSlot
@@ -33,15 +34,14 @@ import ru.e1173.nookast.player.QuickCheck
 import ru.e1173.nookast.player.StreamReachability
 import kotlin.math.roundToInt
 
-/** The states of the source card and pill (DEC-069; CACHED: user, 6.12.2026, Q-30). */
-enum class SourceState { OK, CHECKING, BLOCKED, DOWNLOADING, SERVER_COPY, RESCUE, SERVER_DOWN, OFFLINE, LOCAL, CACHED }
+/** The states of the source card and pill (DEC-069; CACHED: user, 6.12.2026, Q-30; SERVER_SICK: PP-04). */
+enum class SourceState { OK, CHECKING, BLOCKED, DOWNLOADING, SERVER_COPY, RESCUE, SERVER_DOWN, SERVER_SICK, OFFLINE, LOCAL, CACHED }
 
 /** The player's actions the pill and the card need, from the root where the player lives. */
 class SourceActions(
     val runChecks: () -> Unit,
     val quickCheck: () -> Unit,
     val downloadToServer: () -> Unit,
-    val setAlwaysViaServer: (Boolean) -> Unit,
 )
 
 val LocalSourceActions = compositionLocalOf<SourceActions?> { null }
@@ -66,6 +66,11 @@ internal fun sourceState(s: PlaybackUiState, reach: StreamReachability): SourceS
         !fromServer && (s.originStalled || probeCounts && (p.origin.status == ProbeStatus.FAIL || reach == StreamReachability.UNAVAILABLE)) -> SourceState.BLOCKED
         reach == StreamReachability.CHECKING || reach == StreamReachability.IDLE -> SourceState.CHECKING
         p.server.status == ProbeStatus.FAIL -> SourceState.SERVER_DOWN
+        // Asked again, it stays out until it answers: the card that explains the mark starts a check itself.
+        // A failure from the time without internet says nothing of the server.
+        p.server.lastFailed && !p.internet.lastFailed -> SourceState.SERVER_DOWN
+        // It answers, but sync waits: the last thing to say, since sound does not depend on it (PP-04).
+        p.server.health.stopsSync -> SourceState.SERVER_SICK
         else -> SourceState.OK
     }
 }
@@ -98,7 +103,9 @@ internal fun sceneModel(s: PlaybackUiState, state: SourceState, focus: SceneFocu
     val cached = state == SourceState.CACHED
     val fromServer = state == SourceState.SERVER_COPY || state == SourceState.RESCUE
     val net = if (local) LinkState.NA else link(p.internet, if (state == SourceState.OFFLINE) LinkState.FAIL else if (state == SourceState.CHECKING) LinkState.RUNNING else LinkState.OK)
-    val server = if (local) LinkState.NA else link(p.server, if (state == SourceState.SERVER_DOWN) LinkState.FAIL else if (state == SourceState.CHECKING) LinkState.RUNNING else LinkState.OK)
+    // Red only where the words say so: with the host out of reach the offer to download to the server stays.
+    val sick = state == SourceState.SERVER_SICK && p.server.status == ProbeStatus.OK
+    val server = if (local) LinkState.NA else if (sick) LinkState.FAIL else link(p.server, if (state == SourceState.SERVER_DOWN) LinkState.FAIL else if (state == SourceState.CHECKING) LinkState.RUNNING else LinkState.OK)
     val host = when {
         local -> LinkState.NA
         state == SourceState.BLOCKED || state == SourceState.DOWNLOADING || state == SourceState.RESCUE -> if (p.origin.status == ProbeStatus.RUNNING) LinkState.RUNNING else LinkState.FAIL
@@ -243,6 +250,7 @@ private val TITLES = mapOf(
     SourceState.SERVER_COPY to R.string.src_title_server_copy,
     SourceState.RESCUE to R.string.src_title_rescue,
     SourceState.SERVER_DOWN to R.string.src_title_server_down,
+    SourceState.SERVER_SICK to R.string.src_title_server_sick,
     SourceState.OFFLINE to R.string.src_title_offline,
     SourceState.LOCAL to R.string.src_title_local,
     SourceState.CACHED to R.string.src_title_cached,
@@ -253,18 +261,18 @@ private val WHYS = mapOf(
     SourceState.CHECKING to R.string.src_why_checking,
     SourceState.BLOCKED to R.string.src_why_blocked,
     SourceState.DOWNLOADING to R.string.src_why_downloading,
-    SourceState.SERVER_COPY to R.string.src_why_server_copy,
+    SourceState.SERVER_COPY to R.string.src_why_server_ahead,
     SourceState.RESCUE to R.string.src_why_rescue,
     SourceState.SERVER_DOWN to R.string.src_why_server_down,
+    SourceState.SERVER_SICK to R.string.src_why_server_database,
     SourceState.OFFLINE to R.string.src_why_offline,
     SourceState.LOCAL to R.string.src_why_local,
     SourceState.CACHED to R.string.src_why_cached,
 )
 
 /** Every explanation of the current language, for the line count that suits them all. */
-internal fun Resources.allWhys(): List<Pair<String, Boolean>> =
-    WHYS.map { (state, id) -> getString(id) to (state == SourceState.SERVER_COPY) } +
-        (getString(R.string.src_why_always) to true) + (getString(R.string.src_why_cached_host_down) to false)
+internal fun Resources.allWhys(): List<String> =
+    WHYS.values.map { getString(it) } + listOf(R.string.src_why_cached_host_down, R.string.src_why_server_stuck, R.string.src_why_server_no_cache).map { getString(it) }
 
 internal fun Resources.cardModel(
     s: PlaybackUiState,
@@ -276,12 +284,16 @@ internal fun Resources.cardModel(
 ): SourceCardModel {
     val scene = sceneModel(s, state, focus)
     val labels = sceneLabels(this, s, state, scene, story, nowMs)
-    // The second failure of this podcast's host offers «always via the server».
-    val repeat = state == SourceState.SERVER_COPY && (s.hostFailedBefore || s.alwaysViaServer) && s.currentPodcastId != null
     val why = when {
-        repeat && s.alwaysViaServer -> getString(R.string.src_why_always)
-        state == SourceState.SERVER_COPY && !repeat -> getString(R.string.src_why_rescue)
+        // BL-010: a copy that was on the server before this episode started, with no sign of a host failure, just
+        // plays from there. A copy made during this session (serverDownload set) was made because the host failed.
+        state == SourceState.SERVER_COPY -> getString(
+            if (s.serverDownload == null && !s.originStalled && s.probes.origin.status != ProbeStatus.FAIL) R.string.src_why_server_ahead else R.string.src_why_rescue,
+        )
         state == SourceState.CACHED && (s.cachedHostDown || s.probes.origin.status == ProbeStatus.FAIL) -> getString(R.string.src_why_cached_host_down)
+        state == SourceState.SERVER_SICK && s.probes.server.health == ServerHealth.STUCK -> getString(R.string.src_why_server_stuck)
+        // Without Redis PinePods works on: said quietly, no state of its own (PP-04).
+        state == SourceState.OK && s.probes.server.health == ServerHealth.CACHE_DOWN -> getString(R.string.src_why_server_no_cache)
         else -> getString(WHYS.getValue(state))
     }
     val subtitle = when {
@@ -294,7 +306,7 @@ internal fun Resources.cardModel(
     val asked = scene.net != LinkState.FAIL
     val ms = { link: LinkState, value: Long?, none: Int ->
         when {
-            none == R.string.src_desc_no_answer && !asked -> "—"
+            none != R.string.src_desc_none && !asked -> "—"
             link == LinkState.OK -> value?.let { getString(R.string.src_ms, it.toInt()) } ?: "—"
             link == LinkState.FAIL -> getString(none)
             else -> "—"
@@ -303,7 +315,7 @@ internal fun Resources.cardModel(
     val description = getString(
         R.string.src_scene_description,
         ms(scene.net, scene.netMs, R.string.src_desc_none),
-        ms(scene.server, scene.serverMs, R.string.src_desc_no_answer),
+        ms(scene.server, scene.serverMs, if (s.probes.server.health.stopsSync) R.string.src_desc_sick else R.string.src_desc_no_answer),
         ms(scene.host, scene.hostMs, R.string.src_desc_no_answer),
         if (scene.local || scene.cached) getString(R.string.src_desc_whole) else runwayText((s.bufferedAheadMs / 1000).coerceAtLeast(0)),
     )
@@ -331,24 +343,26 @@ internal fun Resources.cardModel(
         scene.fetchPercent != null -> CardSlot.Progress(scene.fetchPercent, getString(R.string.src_button_progress, scene.fetchPercent))
         scene.offer -> CardSlot.Download(getString(R.string.src_button_download), getString(R.string.src_button_download_short))
         else -> {
-            val kbpsText = kbps?.let { getString(R.string.src_kbps, it) } ?: "—"
+            // BL-010: a stream that has not told its bitrate or size yet says so in words, not with a bare dash.
+            val unknown = getString(R.string.src_tile_unknown)
+            val kbpsText = kbps?.let { getString(R.string.src_kbps, it) } ?: unknown
             val mb = sizeMb(s)?.first
             CardSlot.Tiles(
                 qualityLabel = getString(R.string.src_tile_quality),
                 tier = qualityTier(kbps),
                 kbps = kbpsText,
-                sizeLabel = getString(R.string.src_tile_size, size ?: "—"),
-                sizeNote = mb?.let { story.sizeNote(this, it) } ?: "—",
-                merged = listOfNotNull(kbpsText.takeIf { kbps != null }, size).joinToString(" · ").ifBlank { "—" },
+                sizeLabel = size?.let { getString(R.string.src_tile_size, it) } ?: getString(R.string.src_tile_size_plain),
+                sizeNote = mb?.let { story.sizeNote(this, it) } ?: unknown,
+                merged = listOfNotNull(kbpsText.takeIf { kbps != null }, size ?: getString(R.string.src_tile_size_plain)).joinToString(" · "),
             )
         }
     }
     return SourceCardModel(
+        overline = getString(R.string.src_card_overline),
         title = getString(TITLES.getValue(state)),
         subtitle = subtitle,
         why = why,
         whyAll = allWhys(),
-        always = if (repeat) s.alwaysViaServer else null,
         showCheck = state != SourceState.LOCAL,
         checking = scene.running,
         checkLabel = getString(R.string.src_check),
@@ -379,7 +393,7 @@ internal fun Resources.pillModel(s: PlaybackUiState, state: SourceState, quick: 
         } else {
             label = getString(R.string.src_pill_via_server); short = label; tone = PillTone.NORMAL
         }
-        SourceState.SERVER_DOWN -> { label = getString(R.string.src_pill_direct); short = label; tone = PillTone.NORMAL }
+        SourceState.SERVER_DOWN, SourceState.SERVER_SICK -> { label = getString(R.string.src_pill_direct); short = label; tone = PillTone.NORMAL }
         SourceState.OFFLINE -> { label = getString(R.string.src_pill_offline); short = label; tone = PillTone.BAD }
         SourceState.LOCAL -> { label = getString(R.string.src_pill_local); short = label; tone = PillTone.NORMAL }
         SourceState.CACHED -> { label = getString(R.string.src_pill_cached); short = label; tone = PillTone.NORMAL }
@@ -401,6 +415,11 @@ internal fun Resources.pillModel(s: PlaybackUiState, state: SourceState, quick: 
                 quick.server.status == ProbeStatus.FAIL -> {
                     label = getString(R.string.src_quick_server_silent, (quick.origin.latencyMs ?: 0L).toInt())
                     short = getString(R.string.src_quick_server_silent_short)
+                    tone = PillTone.WARN
+                }
+                s.probes.server.health.stopsSync -> {
+                    label = getString(R.string.src_quick_server_sick, (quick.origin.latencyMs ?: 0L).toInt())
+                    short = getString(R.string.src_quick_server_sick_short)
                     tone = PillTone.WARN
                 }
                 else -> {
@@ -426,6 +445,14 @@ internal fun Resources.pillModel(s: PlaybackUiState, state: SourceState, quick: 
         quick == null && fetch != null -> getQuantityString(R.plurals.src_pill_said_percent, fetch, fetch)
         else -> ""
     }
+    // The mark beside the glyph is a picture only: a screen reader hears what it means.
+    val serverOut = quick == null && (state == SourceState.SERVER_DOWN || state == SourceState.SERVER_SICK)
+    val outSaid = when {
+        // At the buffer line the mark is away, and the count is read every second: no words either.
+        !serverOut || runway.shown -> ""
+        state == SourceState.SERVER_SICK -> getString(R.string.src_pill_said_server_sick) + " "
+        else -> getString(R.string.src_pill_said_server_down) + " "
+    }
     val glyph = when {
         state == SourceState.LOCAL -> GlyphKind.LOCAL
         fetch != null -> GlyphKind.FETCH
@@ -446,9 +473,9 @@ internal fun Resources.pillModel(s: PlaybackUiState, state: SourceState, quick: 
         checking = checking,
         runway = if (quick == null && runway.shown) (runway.seconds / 60f) else null,
         runwayCritical = runway.critical,
-        serverDot = quick == null && state == SourceState.SERVER_DOWN,
+        serverOut = serverOut,
         cached = quick == null && state == SourceState.CACHED,
-        description = "$label$said. ${getString(R.string.src_pill_hint)}",
+        description = "$label$said. $outSaid${getString(R.string.src_pill_hint)}",
     )
 }
 
@@ -476,5 +503,9 @@ internal fun downloadLabelWithSize(context: android.content.Context, r: Resource
     }
     return r.getString(R.string.dock_download_size, size)
 }
+
+/** «144 МБ» for a dock without room for the whole label; the arrow beside it says the rest. */
+internal fun downloadShortLabel(r: Resources, s: PlaybackUiState): String? =
+    sizeMb(s)?.let { r.getString(R.string.src_mb, it.first.roundToInt().coerceAtLeast(1).toString()) }
 
 private const val SPACE_MARGIN_BYTES = 100L * 1000 * 1000

@@ -30,6 +30,7 @@ class ConnectionContrastTest {
                         "pill bad" to (p.badText to on(p.badSoft)),
                         "pill warn" to (p.warnText to on(p.warnSoft)),
                         "pill accent" to (p.accentText to on(p.accentSoft)),
+                        "server out" to (p.copper to on(p.tile)),
                         "badge quiet" to (p.badgeQuiet to on(p.tile)),
                         "badge HD" to (p.accentText to on(p.accentSoft)),
                         "badge HQ" to (p.onAccent to p.accentFill),
@@ -43,7 +44,7 @@ class ConnectionContrastTest {
                     )
                     pairs.forEach { (name, pair) ->
                         val c = contrastOf(pair.first.compositeOver(pair.second), pair.second)
-                        if (c < 4.5f) failures += "$theme ${if (dark) "night" else "day"} cover=$cover $name ${"%.2f".format(c)}"
+                        if (c < if (name == "server out") 3f else 4.5f) failures += "$theme ${if (dark) "night" else "day"} cover=$cover $name ${"%.2f".format(c)}"
                     }
                 }
             }

@@ -3,6 +3,7 @@ package ru.e1173.nookast.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,13 +14,15 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import ru.e1173.nookast.app.actionErrorHandler
 import ru.e1173.nookast.app.appGraph
+import ru.e1173.nookast.app.survivingStorageErrors
 import ru.e1173.nookast.core.sync.AccountIdentity
 import ru.e1173.nookast.core.sync.SyncRepository.PendingSummary
 import ru.e1173.nookast.core.sync.SyncStatus
-import ru.e1173.nookast.offline.EpisodeDownloadManager
 import ru.e1173.nookast.player.PlaybackItemFactory
 
 /** One intent the engine could not deliver (SYNC.md §8.1), as the status screen shows it. */
@@ -62,10 +65,12 @@ data class QuarantineUi(
  * barrier and the quarantine decision. The engine itself lives in the process graph.
  */
 class SyncAccountViewModel(application: Application) : AndroidViewModel(application) {
+    /** What a screen starts: a storage error is told to the user and does not close the app (BL-055). */
+    private val actionScope = viewModelScope + application.actionErrorHandler("account")
     private val graph = application.appGraph
     private val repository = graph.syncRepository
     private val scheduler = graph.syncScheduler
-    private val itemFactory = PlaybackItemFactory(graph.database, EpisodeDownloadManager(application))
+    private val itemFactory = PlaybackItemFactory(graph.database, graph.downloads)
 
     val status: StateFlow<SyncStatus> = scheduler.status
 
@@ -73,7 +78,9 @@ class SyncAccountViewModel(application: Application) : AndroidViewModel(applicat
         .map { letters ->
             withContext(Dispatchers.IO) {
                 letters.map { letter ->
-                    val episodeId = letter.aggregateKey.toIntOrNull()?.takeIf { letter.aggregate == "progress" || letter.aggregate == "saved" }
+                    // A queue add is keyed by its operation; the episode it names is in its payload.
+                    val episodeId = letter.aggregateKey.toIntOrNull()?.takeIf { letter.aggregate in EPISODE_AGGREGATES }
+                        ?: QUEUE_EPISODE.find(letter.payloadJson)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { letter.aggregate == "queue" }
                     DeadLetterUi(
                         id = letter.id,
                         aggregate = letter.aggregate,
@@ -84,6 +91,7 @@ class SyncAccountViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
         }
+        .survivingStorageErrors(application, "undelivered")
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _signOut = MutableStateFlow<SignOutStep>(SignOutStep.Idle)
@@ -95,21 +103,22 @@ class SyncAccountViewModel(application: Application) : AndroidViewModel(applicat
     private var flushJob: Job? = null
 
     init {
-        viewModelScope.launch {
-            scheduler.status.map { it.quarantined }.distinctUntilChanged().collect { quarantined ->
-                _quarantine.value = if (quarantined) loadQuarantine() else null
-            }
+        actionScope.launch {
+            scheduler.status.map { it.quarantined }.distinctUntilChanged()
+                .map { quarantined -> if (quarantined) loadQuarantine() else null }
+                .survivingStorageErrors(application, "account")
+                .collect { _quarantine.value = it }
         }
     }
 
     fun retry(id: Long) {
-        viewModelScope.launch {
+        actionScope.launch {
             if (repository.retryDeadLetter(id)) scheduler.requestSync()
         }
     }
 
     fun discard(id: Long) {
-        viewModelScope.launch { repository.discardDeadLetter(id) }
+        actionScope.launch { repository.discardDeadLetter(id) }
     }
 
     // --- Sign-out barrier (§10.2) ---
@@ -118,9 +127,8 @@ class SyncAccountViewModel(application: Application) : AndroidViewModel(applicat
         if (_signOut.value != SignOutStep.Idle) return
         scheduler.setSuspended(true)
         _signOut.value = SignOutStep.Flushing
-        flushJob = viewModelScope.launch {
-            withTimeoutOrNull(SIGN_OUT_FLUSH_MS) { scheduler.flushNow() }
-            settleSignOut()
+        flushJob = actionScope.launch {
+            settleSignOut { withTimeoutOrNull(SIGN_OUT_FLUSH_MS) { scheduler.flushNow() } }
         }
     }
 
@@ -128,11 +136,19 @@ class SyncAccountViewModel(application: Application) : AndroidViewModel(applicat
     fun skipFlush() {
         if (_signOut.value != SignOutStep.Flushing) return
         flushJob?.cancel()
-        viewModelScope.launch { settleSignOut() }
+        actionScope.launch { settleSignOut() }
     }
 
-    private suspend fun settleSignOut() {
-        val summary = withContext(Dispatchers.IO) { repository.pendingSummary() }
+    private suspend fun settleSignOut(flush: suspend () -> Unit = {}) {
+        val summary = try {
+            flush()
+            withContext(Dispatchers.IO) { repository.pendingSummary() }
+        } catch (error: Throwable) {
+            // Without the count there is no question to ask: stay signed in and let the sync go on,
+            // or the dialog and the paused engine would last until the app restarts.
+            if (error !is CancellationException) signOutFinished()
+            throw error
+        }
         _signOut.value = if (summary.total == 0) SignOutStep.Clean else SignOutStep.Pending(summary)
     }
 
@@ -142,7 +158,7 @@ class SyncAccountViewModel(application: Application) : AndroidViewModel(applicat
         scheduler.setSuspended(false)
     }
 
-    /** The sign-out finished (data kept or cleared); the engine resumes for the next session. */
+    /** The sign-out finished (data kept or cleared) or failed; the engine resumes for the next session. */
     fun signOutFinished() {
         _signOut.value = SignOutStep.Idle
         scheduler.setSuspended(false)
@@ -165,7 +181,7 @@ class SyncAccountViewModel(application: Application) : AndroidViewModel(applicat
 
     /** "The same server, its address changed": the data now belongs to the current session. */
     fun adoptCurrentAccount() {
-        viewModelScope.launch {
+        actionScope.launch {
             val session = withContext(Dispatchers.IO) { graph.session.load() } ?: return@launch
             val identity = AccountIdentity.of(session)
             repository.adoptAccount(identity.fingerprint, identity.origin, identity.userId)
@@ -183,5 +199,7 @@ class SyncAccountViewModel(application: Application) : AndroidViewModel(applicat
 
     companion object {
         const val SIGN_OUT_FLUSH_MS = 15_000L
+        private val QUEUE_EPISODE = Regex("episodeId=(\\d+)")
+        private val EPISODE_AGGREGATES = setOf("progress", "saved", "hidden")
     }
 }

@@ -13,7 +13,6 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import ru.e1173.nookast.app.appGraph
 import ru.e1173.nookast.core.session.SessionRepository
-import ru.e1173.nookast.data.local.SyncDatabase
 import ru.e1173.nookast.data.remote.QueueLoadError
 import ru.e1173.nookast.data.remote.QueueLoadException
 import ru.e1173.nookast.data.remote.SyncErrorCategory
@@ -51,17 +50,18 @@ class ReadCacheRefreshWorker(
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         val session = applicationContext.appGraph.session.load() ?: return Result.success()
-        val database = SyncDatabase.open(applicationContext)
         return try {
             val refresher = applicationContext.appGraph.libraryRefresher
-            val outbox = drainOutboxBeforeRead(database, session)
+            val outbox = drainOutboxBeforeRead(session)
             when (readCacheWorkerDecision(outbox.stoppedBy, outbox.pendingCount, null)) {
                 ReadCacheWorkerDecision.SUCCESS -> {
                     refresher.refresh(session, forceRss = false)
+                    // The offline copy of the inbox; a server without one or a failed read changes nothing.
+                    applicationContext.appGraph.syncEngine.refreshInbox()
                     // A read refresh can resolve RSS-only identities and promote durable deferred
                     // intents into the ordinary outbox. Drain those new records in the same run;
                     // otherwise a background-only client could wait until the next 12-hour pass.
-                    val promotedOutbox = drainOutboxBeforeRead(database, session)
+                    val promotedOutbox = drainOutboxBeforeRead(session)
                     when (readCacheWorkerDecision(
                         promotedOutbox.stoppedBy,
                         promotedOutbox.pendingCount,
@@ -91,25 +91,29 @@ class ReadCacheRefreshWorker(
                 ReadCacheWorkerDecision.RETRY -> Result.retry()
                 ReadCacheWorkerDecision.STOP_FOR_AUTH -> Result.success()
             }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            applicationContext.appGraph.syncErrors.record("background refresh", error)
             Result.retry()
         }
     }
 
     /** Delivers pending intents with the sync engine before reading (docs/SYNC.md §9). */
-    @Suppress("UNUSED_PARAMETER")
     private suspend fun drainOutboxBeforeRead(
-        database: SyncDatabase,
         session: ru.e1173.nookast.auth.AuthSession,
     ): OutboxDrainSnapshot {
         val graph = applicationContext.appGraph
         val report = graph.syncEngine.syncNow()
+        if (report.stoppedBy == null && !report.quarantined) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { graph.podcastSkipSync.deliver(session) }
+        }
         val repository = graph.syncRepository
         val pending = repository.dirtyProgress(Int.MAX_VALUE).size + repository.queueIntents().size +
-            repository.pendingSaved(Int.MAX_VALUE).size + repository.pendingPodcastRemovals(Int.MAX_VALUE).size
+            repository.pendingSaved(Int.MAX_VALUE).size + repository.pendingPodcastRemovals(Int.MAX_VALUE).size +
+            repository.deliverableHiddenCount() + repository.inbox.deliverableCount()
         val stoppedBy = when {
             report.stoppedBy == ru.e1173.nookast.core.sync.SyncFailure.AUTH -> SyncErrorCategory.AUTHENTICATION
-            report.failures.isNotEmpty() -> SyncErrorCategory.SERVER
+            // An unread queue or label list holds nothing back; the read that follows reports the server itself.
+            report.failures.keys.any { it != ru.e1173.nookast.core.sync.QUEUE_READ && it != ru.e1173.nookast.core.sync.HIDDEN_READ } -> SyncErrorCategory.SERVER
             else -> null
         }
         return OutboxDrainSnapshot(stoppedBy, pending)

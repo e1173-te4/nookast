@@ -4,10 +4,12 @@ import android.app.Application
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.e1173.nookast.auth.AuthSession
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
@@ -178,6 +180,36 @@ class DashboardClientTest {
 
         assertNotNull(restored)
         assertEquals(snapshot, restored)
+    }
+
+    @Test
+    fun everySavedEpisodeIsKnownThoughOnlyTheLatestAreShown() {
+        var brokenPage = false
+        val asked = mutableListOf<Pair<Int, Int>>()
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url
+            val answer = okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1).message("")
+            fun reply(code: Int, body: String) = answer.code(code).body(body.toResponseBody()).build()
+            if ("/saved_episode_list/" !in url.encodedPath) return@addInterceptor reply(500, "{}")
+            val limit = url.queryParameter("limit")!!.toInt()
+            val offset = url.queryParameter("offset")!!.toInt()
+            asked += limit to offset
+            if (brokenPage && offset > 0) return@addInterceptor reply(500, "{}")
+            val rows = (offset + 1..minOf(offset + limit, 230)).joinToString(",") {
+                """{"episodeid":$it,"podcastid":9,"episodetitle":"E$it","podcastname":"P","episodeurl":"https://a/$it","is_youtube":${it == 7}}"""
+            }
+            reply(200, """{"saved_episodes":[$rows],"total":230}""")
+        }.build()
+        val session = AuthSession("https://example.test", 1, "key")
+
+        val full = DashboardClient(http).fetch(session, null, 1)
+        assertEquals((1..230).toSet() - 7, full.savedEpisodeIds)
+        assertEquals(20, full.savedEpisodes.size)
+        assertEquals(listOf(20 to 0, 200 to 20, 200 to 220), asked)
+        assertEquals(full.savedEpisodeIds, dashboardSnapshotFromCacheJson(full.toCacheJson())?.savedEpisodeIds)
+
+        brokenPage = true
+        assertEquals("an unread page unsaves nothing", (1..230).toSet() - 7, DashboardClient(http).fetch(session, full, 2).savedEpisodeIds)
     }
 
     @Test

@@ -16,6 +16,44 @@ object PlaybackSessions {
     @Volatile
     private var episodeId: Int? = null
 
+    /**
+     * The number of the unbroken stretch of sound going on now, or null in silence. A pause leaves
+     * the session open for the next Play, but while it lasts another device may go on, so the
+     * engine checks the server before the first report of each stretch (§5.5, BL-068).
+     */
+    @Volatile
+    var soundRun: Int? = null
+        private set
+
+    private var runs = 0
+
+    /** Sound started; called after [engage], so an old session is never taken for a live one. */
+    @Synchronized
+    fun sound() {
+        if (soundRun == null) soundRun = ++runs
+    }
+
+    /** Sound stopped: a pause, buffering or the end of the service. */
+    @Synchronized
+    fun silence() {
+        soundRun = null
+    }
+
+    /** [mediaId] is heard now. An RSS-only item has no session: the previous episode's one is over. */
+    fun playing(mediaId: String?) {
+        val episode = mediaId?.toIntOrNull()?.takeIf { it > 0 }
+        if (episode == null) close() else engage(episode)
+        sound()
+    }
+
+    /**
+     * The session to write on a forward seek. On a pause it is marked: the user chose this place
+     * just now, so it is not a stale report even if the server went back meanwhile (§5.5).
+     */
+    fun forSeek(): String? = current?.let { if (soundRun == null) seekOf(it) else it }
+
+    fun seekOf(session: String): String = "seek:$session"
+
     /** Starts a new session for [episode] unless one is already open for it. */
     fun engage(episode: Int): String {
         val open = current
@@ -32,5 +70,6 @@ object PlaybackSessions {
     fun close() {
         current = null
         episodeId = null
+        silence()
     }
 }

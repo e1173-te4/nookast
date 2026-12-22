@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Install Nookast on Android and connect it to PinePods</title>
+<meta name="description" content="How to install the Nookast APK on Android 8.0 or newer, sign in to your PinePods server, keep the app updated and check the APK signature.">
+<link rel="canonical" href="https://e1173-te4.github.io/nookast/install/">
+<link rel="icon" type="image/png" href="../branding/nookast-icon.png">
+<meta name="theme-color" content="#1f0838">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Nookast">
+<meta property="og:title" content="Install Nookast and connect it to PinePods">
+<meta property="og:description" content="Download the APK, sign in to your server, and Nookast keeps itself up to date.">
+<meta property="og:url" content="https://e1173-te4.github.io/nookast/install/">
+<meta property="og:image" content="https://e1173-te4.github.io/nookast/branding/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="../site.css">
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <a class="brand" href="../"><img src="../branding/nookast-icon.png" alt="">Nookast</a>
+    <div class="links">
+      <a href="../">Home</a>
+      <a href="./" aria-current="page">Install</a>
+      <a href="../sound-source/">Sound source</a>
+      <a href="#ru">По-русски</a>
+      <a href="https://github.com/e1173-te4/nookast">GitHub</a>
+    </div>
+  </nav>
+
+  <main class="page">
+    <h1>Install Nookast</h1>
+    <p class="lead">You need a phone or tablet with Android 8.0 or newer and a PinePods server
+    the device can reach, with your login and password for it.</p>
+    <p class="meta">Nookast 1.2.8 · checked on 17 December 2026</p>
+
+    <h2>Set it up</h2>
+    <ol class="steps">
+      <li>On the device, open the <a href="https://github.com/e1173-te4/nookast/releases/latest">latest
+      release</a> and download <code>nookast-&lt;version&gt;.apk</code>.</li>
+      <li>Open the file. Android asks once whether your browser or file manager may install apps:
+      allow it, then tap Install.</li>
+      <li>Start Nookast and enter your PinePods server address, login and password.</li>
+    </ol>
+    <p>Your library, progress and Up next queue come from the server, so a new device starts where
+    the others left off. If signing in fails, the app tells you what to check first: the network,
+    the address, the certificate or the server itself.</p>
+
+    <h2>Updates</h2>
+    <p>Once a day Nookast looks for a new release. Over Wi-Fi, while the device is idle and
+    nothing plays, it installs it. In Settings, About, Updates you can have it only tell you
+    instead, or stop looking.</p>
+    <p>Android asks once to allow Nookast to install apps and may ask you to confirm the first
+    update. On Android 11 and older it would ask every time, so there the app shows «Nookast X is
+    ready» with Install and Later when you open it.</p>
+    <p>If you prefer <a href="https://github.com/ImranR98/Obtainium">Obtainium</a>,
+    <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/e1173-te4/nookast">add
+    Nookast to it</a>. The file names never change, so it follows the repository as is.</p>
+
+    <h2>Check the APK</h2>
+    <p>Every release lists the SHA-256 of its APK, and every APK is signed with the same
+    certificate. <code>apksigner verify --print-certs nookast-&lt;version&gt;.apk</code> prints its
+    digest:</p>
+    <p><code>837fd9d7c432b1b0e58e954cf6835689f4fcac15849c76289fea723a66c6c5ad</code></p>
+    <p>A release becomes the latest one only after its APK has started on an emulator in the
+    <a href="https://github.com/e1173-te4/nookast/blob/main/.github/workflows/release.yml">public
+    release workflow</a>. Builds before 1.1.5 used another certificate: uninstall them first, and
+    everything comes back from the server.</p>
+
+    <section id="ru" class="ru" lang="ru">
+      <h2>По-русски</h2>
+      <p>Нужен телефон или планшет с Android 8.0 и новее и сервер PinePods, до которого он
+      достаёт, а ещё ваши логин и пароль. Скачайте <code>nookast-&lt;версия&gt;.apk</code> из
+      <a href="https://github.com/e1173-te4/nookast/releases/latest">последнего выпуска</a> прямо на
+      устройство и откройте файл. Android один раз спросит, можно ли браузеру или файловому
+      менеджеру ставить приложения: разрешите. Потом в Nookast остаётся ввести адрес сервера,
+      логин и пароль, и библиотека, прогресс и очередь подтянутся сами.</p>
+      <p>Обновляется приложение тоже само: раз в день, по Wi-Fi, когда устройство простаивает и
+      ничего не играет. В «Настройки → О приложении → Обновления» можно оставить только
+      уведомление или выключить проверку. Каждый APK подписан одним сертификатом, его отпечаток
+      SHA-256 указан выше.</p>
+    </section>
+  </main>
+
+  <footer>
+    <div class="row">
+      <div>Nookast · <a href="https://github.com/e1173-te4/nookast/blob/main/LICENSE.md">PolyForm Noncommercial 1.0.0</a> · not affiliated with <a href="https://github.com/madeofpendletonwool/PinePods">PinePods</a></div>
+      <div><a href="https://github.com/e1173-te4/nookast/blob/main/SECURITY.md">Security</a> · <a href="https://github.com/e1173-te4/nookast/issues">Issues</a> · <a href="../llms.txt">llms.txt</a></div>
+    </div>
+  </footer>
+</div>
+</body>
+</html>

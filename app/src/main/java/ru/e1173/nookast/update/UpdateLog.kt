@@ -2,6 +2,7 @@ package ru.e1173.nookast.update
 
 import android.content.Context
 import java.io.File
+import ru.e1173.nookast.core.errors.bestEffort
 
 /**
  * A short log of update installs, so a failed install can be understood without adb (user,
@@ -14,7 +15,7 @@ object UpdateLog {
 
     @Synchronized
     fun record(context: Context, line: String) {
-        runCatching {
+        bestEffort {
             val file = File(context.applicationContext.filesDir, FILE)
             val stamp = java.time.LocalDateTime.now().withNano(0).toString()
             val kept = if (file.exists()) file.readLines().takeLast(MAX_LINES - 1) else emptyList()

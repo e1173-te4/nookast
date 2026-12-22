@@ -13,6 +13,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -74,3 +76,14 @@ private val NightEdge = androidx.compose.ui.graphics.Brush.verticalGradient(
     0.35f to androidx.compose.ui.graphics.Color.Transparent,
     1f to androidx.compose.ui.graphics.Color.Transparent,
 )
+
+/**
+ * A card set aside but still readable and usable, such as a hidden episode shown on request. The alpha
+ * goes to each drawing by itself: a layer of the card's size would cut its shadow off.
+ */
+fun Modifier.nookDimmed(): Modifier = graphicsLayer {
+    alpha = DIMMED_ALPHA
+    compositingStrategy = CompositingStrategy.ModulateAlpha
+}
+
+private const val DIMMED_ALPHA = 0.78f

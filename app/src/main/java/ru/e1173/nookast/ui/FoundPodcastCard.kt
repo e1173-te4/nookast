@@ -364,7 +364,7 @@ private fun LatestEpisodes(preview: FeedPreview, podcast: FoundPodcast, scale: F
                 val meta = listOfNotNull(
                     episode.publishedAt?.let { listDate(it, locale) },
                     episode.durationSeconds?.let { minutesLabel((it / 60).coerceAtLeast(1)) },
-                ).joinToString(" • ")
+                ).joinToString(META_SEPARATOR)
                 if (meta.isNotEmpty()) {
                     Text(meta.uppercase(), style = ru.e1173.nookast.designsystem.NookType.meta.scaled(scale), color = colors.textSecondary, maxLines = 1)
                 }

@@ -7,6 +7,8 @@ import ru.e1173.nookast.designsystem.leavingTitle
 import ru.e1173.nookast.designsystem.trackLargeTitle
 import ru.e1173.nookast.designsystem.trackHeaderBar
 import ru.e1173.nookast.designsystem.NookType.scaled
+import ru.e1173.nookast.designsystem.NookSwipeAction
+import ru.e1173.nookast.designsystem.NookSwipeRow
 import ru.e1173.nookast.designsystem.nookCard
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.background
@@ -72,6 +74,25 @@ import ru.e1173.nookast.designsystem.LocalNookastColors
 import ru.e1173.nookast.designsystem.NookExpandable
 import ru.e1173.nookast.designsystem.NookIcons
 
+/** What one list adds to [EpisodeListScreen]; the defaults are the playlists and the plain Feed. */
+internal class EpisodeListOptions(
+    /** Another list in the same screen: it opens at its top and is «loaded once» on its own. */
+    val listKey: Any = Unit,
+    /** Whether the list was ever read, where the caller knows; null = seen here, by its loading ending. */
+    val loaded: Boolean? = null,
+    /** Under the title, on an empty list too. */
+    val header: (@Composable () -> Unit)? = null,
+    /** In place of the usual line about an empty list. */
+    val empty: (@Composable () -> Unit)? = null,
+    /** «Hide played» in the «⋯» of the list instead of its own button. */
+    val hidePlayedInMenu: Boolean = false,
+    val listMenu: List<EpisodeMenuItem> = emptyList(),
+    /** After the standard items of an episode. */
+    val episodeMenu: (QueueListEntry) -> List<EpisodeMenuItem> = { emptyList() },
+    /** What a row does on a swipe to the right and to the left. */
+    val swipe: (QueueListEntry) -> Pair<NookSwipeAction?, NookSwipeAction?> = { null to null },
+)
+
 /** What the rows of an [EpisodeListScreen] can do; the same handlers as a podcast page. */
 internal class EpisodeListActions(
     val onOpen: (List<QueueListEntry>, Int) -> Unit,
@@ -113,26 +134,40 @@ internal fun EpisodeListScreen(
     /** A smart playlist or the Feed ([FEED_HIDE_PLAYED_KEY]) can hide its played episodes like a
      *  podcast page (user, 29.10.2026). */
     playlistId: Int? = null,
+    /** What the «Inbox» half of the Feed adds and changes (BL-070). */
+    options: EpisodeListOptions = EpisodeListOptions(),
 ) {
     val colors = LocalNookastColors.current
     val preferences: ru.e1173.nookast.preferences.AppPreferencesViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     val display by preferences.state.collectAsStateWithLifecycle()
     val tiles = display.episodeListViewMode == PodcastViewMode.GRID
     val hidePlayed = playlistId != null && playlistId in display.hidePlayedPlaylistIds
-    val shown = remember(entries, hidePlayed) { if (hidePlayed) entries.filter { it.completed != true } else entries }
+    val hiding = LocalHiddenEpisodes.current
+    var showHidden by rememberShowHidden(playlistId)
+    val hasHidden = remember(entries, hiding) { entries.any { it.episodeId in hiding.ids } }
+    val shown = remember(entries, hidePlayed, hiding, showHidden) {
+        entries.filter { !(hidePlayed && it.completed == true) && (showHidden || it.episodeId !in hiding.ids) }
+    }
+    // Dimmed episodes are for looking and returning: Play passes them by.
+    val playable = remember(shown, hiding) { shown.playable(hiding.ids) { it.episodeId } }
+    val play: (QueueListEntry) -> Unit = { entry ->
+        val list = shown.playable(hiding.ids, picked = entry.episodeId) { it.episodeId }
+        actions.onPlay(list, list.indexOf(entry))
+    }
     val scale = if (largeControls) 4f / 3f else 1f
-    val gridState = rememberLazyGridState()
+    val gridState = androidx.compose.runtime.key(options.listKey) { rememberLazyGridState() }
     ScrollToTopEffect { gridState.animateScrollToItem(0) }
-    val scrolled by remember {
+    val scrolled by remember(gridState) {
         derivedStateOf { gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0 }
     }
     // Skeletons only before the list has loaded once: a visit refreshes it quietly (review of audit 5).
-    var listLoadedOnce by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    var listWasLoading by remember { mutableStateOf(false) }
-    LaunchedEffect(loading, entries.isNotEmpty()) {
+    var listLoadedOnce by androidx.compose.runtime.saveable.rememberSaveable(options.listKey) { mutableStateOf(false) }
+    var listWasLoading by remember(options.listKey) { mutableStateOf(false) }
+    LaunchedEffect(options.listKey, loading, entries.isNotEmpty()) {
         if (entries.isNotEmpty() || (listWasLoading && !loading)) listLoadedOnce = true
         listWasLoading = loading
     }
+    val loadedOnce = options.loaded ?: listLoadedOnce
     // The bar's title follows the large one going under it (design audit 4.6).
     val titleTracker = ru.e1173.nookast.designsystem.rememberHeaderTitleTracker()
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -156,14 +191,16 @@ internal fun EpisodeListScreen(
                     subtitle = subtitle,
                     glyph = glyph,
                     loading = loading,
-                    canPlay = entries.isNotEmpty(),
+                    // Play takes what the list shows: a hidden episode must not start (BL-069, BL-071).
+                    canPlay = playable.isNotEmpty(),
                     largeControls = largeControls,
-                    onPlayAll = { actions.onPlay(entries, 0) },
+                    onPlayAll = { actions.onPlay(playable, 0) },
                     titleTracker = titleTracker,
                     // The Feed on a phone (design audit DP-3): the tall hero took a fifth of the screen
                     // before the first episode.
                     compact = onBack == null && !wide && !largeControls,
                 )
+                options.header?.invoke()
                 if (!description.isNullOrBlank()) {
                     val shape = ru.e1173.nookast.designsystem.NookShapes.l
                     Box(
@@ -192,26 +229,59 @@ internal fun EpisodeListScreen(
                         actionLabel = stringResource(R.string.empty_retry),
                         onAction = onRetry,
                     )
-                } else if (entries.isEmpty() && (!loading || listLoadedOnce)) {
+                } else if (entries.isEmpty() && options.empty != null) {
+                    options.empty.invoke()
+                } else if (entries.isEmpty() && (loadedOnce || (options.loaded == null && !loading))) {
                     ru.e1173.nookast.designsystem.NookEmptyState(
                         title = stringResource(R.string.empty_feed_title),
                         message = stringResource(R.string.empty_feed_message),
                     )
-                } else if (entries.isEmpty() && !listLoadedOnce) {
+                } else if (entries.isEmpty() && !loadedOnce) {
                     // First load: placeholders of the rows (design audit 5.4).
                     ru.e1173.nookast.designsystem.NookSkeletonRows(6)
                 }
                 if (entries.isNotEmpty()) {
-                    ru.e1173.nookast.designsystem.NookSectionTitle(stringResource(R.string.episodes_section), Modifier.padding(top = 4.dp)) {
-                        if (playlistId != null) {
+                    ru.e1173.nookast.designsystem.NookSectionTitle(
+                        stringResource(R.string.episodes_section),
+                        Modifier.padding(top = 4.dp),
+                        titleFirst = true,
+                    ) {
+                        if (playlistId != null && !options.hidePlayedInMenu) {
                             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                                 HidePlayedToggle(hidePlayed) { preferences.setPlaylistHidePlayed(playlistId, !hidePlayed) }
                             }
                         } else {
                             Spacer(Modifier.weight(1f))
                         }
-                        Spacer(Modifier.width(8.dp))
+                        // The «⋯» needs the room, or «Hide played» breaks into two lines on a phone.
+                        if (!hasHidden) Spacer(Modifier.width(8.dp))
                         PodcastViewToggle(display.episodeListViewMode, preferences::setEpisodeListViewMode)
+                        ListMoreMenu(
+                            hasHidden,
+                            showHidden,
+                            scale = 1f,
+                            width = 36.dp,
+                            more = buildList {
+                                if (playlistId != null && options.hidePlayedInMenu) {
+                                    add(
+                                        EpisodeMenuItem(
+                                            stringResource(if (hidePlayed) R.string.episodes_show_played else R.string.podcast_hide_played),
+                                            onClick = { preferences.setPlaylistHidePlayed(playlistId, !hidePlayed) },
+                                        ),
+                                    )
+                                }
+                                addAll(options.listMenu)
+                            },
+                            onShowHidden = { showHidden = it },
+                        )
+                    }
+                    if (shown.isEmpty()) {
+                        Text(
+                            stringResource(R.string.podcast_no_visible_episodes),
+                            style = ru.e1173.nookast.designsystem.NookType.body,
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
                     }
                 }
             }
@@ -220,7 +290,8 @@ internal fun EpisodeListScreen(
             val state = downloadStates[entry.episodeId]
             val downloaded = state == EpisodeDownloadState.DOWNLOADED
             val current = entry.episodeId == currentEpisodeId
-            val subtitle = episodeMetaLine(entry.episodeId, entry.episodeTitle.orEmpty(), entry.publishedAt, if (showArtwork) null else entry.podcastName)
+            val meta = episodeMetaLine(entry.episodeId, entry.episodeTitle.orEmpty(), entry.publishedAt)
+            val podcast = entry.podcastName?.takeIf { !showArtwork && it.isNotBlank() }
             val menu = standardEpisodeMenu(
                 downloaded = downloaded,
                 completed = entry.completed == true,
@@ -229,11 +300,13 @@ internal fun EpisodeListScreen(
                 onMarkUnplayed = null,
                 onDownload = { actions.onDownload(entry) },
                 onDeleteDownload = { actions.onDeleteDownload(entry.episodeId) },
-            )
+                onHide = hiding.onHide(entry.episodeId),
+                onRestore = hiding.onRestore(entry.episodeId),
+            ).partition { it.destructive }.let { (deleting, usual) -> usual + options.episodeMenu(entry) + deleting }
             if (tiles) {
                 EpisodeTile(
                     title = entry.episodeTitle.orEmpty(),
-                    subtitle = subtitle,
+                    subtitle = listOfNotNull(podcast, meta.takeIf(String::isNotBlank)).joinToString(META_SEPARATOR),
                     artworkUrl = entry.artworkUrl.orEmpty(),
                     podcastName = entry.podcastName,
                     durationSeconds = entry.durationSeconds,
@@ -244,14 +317,18 @@ internal fun EpisodeListScreen(
                     downloadProgress = downloadProgress[entry.episodeId],
                     playing = current && isPlaying,
                     current = current,
+                    hidden = entry.episodeId in hiding.ids,
                     largeControls = largeControls,
                     onOpen = { actions.onOpen(shown, index) },
-                    onPlay = { if (current) actions.onTogglePlayback() else actions.onPlay(shown, index) },
+                    onPlay = { if (current) actions.onTogglePlayback() else play(entry) },
                     menu = menu,
                 )
-            } else EpisodeRow(
+            } else {
+                val row: @Composable () -> Unit = {
+                    EpisodeRow(
                 title = entry.episodeTitle.orEmpty(),
-                meta = subtitle,
+                meta = meta,
+                metaLead = podcast,
                 showArtwork = showArtwork,
                 artworkUrl = entry.artworkUrl.orEmpty(),
                 podcastName = entry.podcastName,
@@ -263,11 +340,26 @@ internal fun EpisodeListScreen(
                 downloadProgress = downloadProgress[entry.episodeId],
                 playing = current && isPlaying,
                 current = current,
+                hidden = entry.episodeId in hiding.ids,
                 largeControls = largeControls,
                 onOpen = { actions.onOpen(shown, index) },
-                onPlay = { if (current) actions.onTogglePlayback() else actions.onPlay(shown, index) },
+                onPlay = { if (current) actions.onTogglePlayback() else play(entry) },
                 menu = menu,
-            )
+                    )
+                }
+                val (swipeStart, swipeEnd) = options.swipe(entry)
+                if (swipeStart == null && swipeEnd == null) {
+                    row()
+                } else {
+                    NookSwipeRow(
+                        entry.episodeId,
+                        swipeStart,
+                        swipeEnd,
+                        RoundedCornerShape(ru.e1173.nookast.designsystem.NookShapes.lRadius * scale),
+                        Modifier.animateItem(),
+                    ) { row() }
+                }
+            }
         }
     }
     }
@@ -294,7 +386,7 @@ internal fun EpisodeListScreen(
 }
 
 @Composable
-private fun ListHero(
+internal fun ListHero(
     title: String,
     subtitle: String,
     glyph: @Composable () -> Unit,
@@ -349,15 +441,16 @@ private fun ListHero(
     // anything longer still ends in an ellipsis (design audit X-1). The spinner stays in view.
     val subtitleRow: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textSecondary,
-                // The compact row is narrower beside Play: a Russian line at font 1.3 takes three lines there.
-                maxLines = if (compact) 3 else 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
+            OfflineSlot(MaterialTheme.typography.bodyMedium, Modifier.weight(1f, fill = false)) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary,
+                    // The compact row is narrower beside Play: a Russian line at font 1.3 takes three lines there.
+                    maxLines = if (compact) 3 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = colors.accentText)
         }
     }
@@ -454,7 +547,7 @@ internal fun playlistRulesText(rules: PlaylistRules): String {
         "duration_asc" -> parts += stringResource(R.string.rule_sort_shortest)
         "duration_desc" -> parts += stringResource(R.string.rule_sort_longest)
     }
-    return parts.joinToString(" · ")
+    return parts.joinToString(META_SEPARATOR)
 }
 
 /**
@@ -486,6 +579,7 @@ internal fun HidePlayedToggle(hidePlayed: Boolean, modifier: Modifier = Modifier
             style = ru.e1173.nookast.designsystem.NookType.meta,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 2,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
     }
 }

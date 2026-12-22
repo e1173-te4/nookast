@@ -43,14 +43,14 @@ import ru.e1173.nookast.ui.pillModel
 import ru.e1173.nookast.ui.sourceState
 
 /**
- * The source pill, the connection card and the scheme of DEC-069 for manual review: the nine states,
+ * The source pill, the connection card and the scheme of DEC-069 for manual review: the ten states,
  * the four stories, the history of a node and the pill between the times of a short and an hour-long
  * episode. The same components as on «Сейчас играет».
  */
 internal val ConnectionScene = CatalogScene(
     id = "connection-r1",
     title = "Source pill · Connection card · Scheme",
-    state = "nine states × four stories",
+    state = "ten states × four stories",
     revision = "connection/r1",
     behaviorContract = "docs/design/catalog/components/connection/r1/BEHAVIOR.md",
     content = { context, modifier -> ConnectionSample(context, modifier) },
@@ -75,7 +75,6 @@ private val sample = PlaybackUiState(
     mediaSizeBytes = 34_300_000,
     bandwidthBitsPerSecond = 1_800_000,
     probes = ConnectionProbes(ok(41), ok(63), ok(118), checkedAtElapsedMs = 1),
-    currentPodcastId = 7,
 )
 
 private val states = listOf(
@@ -83,9 +82,10 @@ private val states = listOf(
     "checking" to sample.copy(streamReachability = StreamReachability.CHECKING, bufferedAheadMs = 4_000, probes = ConnectionProbes(running = true)),
     "blocked" to sample.copy(streamReachability = StreamReachability.UNAVAILABLE, bufferedAheadMs = 38_000, runway = RunwayStatus(true, 38, false), probes = sample.probes.copy(origin = fail())),
     "downloading" to sample.copy(serverDownload = ServerDownloadProgress.Running(46), bufferedAheadMs = 24_000, probes = sample.probes.copy(origin = fail())),
-    "server copy" to sample.copy(isServerCopySource = true, hostFailedBefore = true, bufferedAheadMs = 540_000),
+    "server copy" to sample.copy(isServerCopySource = true, bufferedAheadMs = 540_000),
     "rescue" to sample.copy(isUsingPinePodsFallback = true, bufferedAheadMs = 300_000),
     "server down" to sample.copy(probes = sample.probes.copy(server = fail())),
+    "server sick" to sample.copy(probes = sample.probes.copy(server = ok(63).copy(health = ru.e1173.nookast.core.network.ServerHealth.DATABASE_DOWN))),
     "offline" to sample.copy(bufferedAheadMs = 12_000, runway = RunwayStatus(true, 12, true), probes = sample.probes.copy(internet = fail())),
     "local" to sample.copy(isLocalSource = true, streamReachability = StreamReachability.LOCAL, bitrateKbps = 192),
 )
@@ -96,7 +96,6 @@ private fun ConnectionSample(context: CatalogSceneContext, modifier: Modifier) {
     var stateIndex by remember { mutableStateOf(0) }
     var storyIndex by remember { mutableStateOf(0) }
     var focus by remember { mutableStateOf<SceneFocus?>(null) }
-    var always by remember { mutableStateOf(false) }
     var long by remember { mutableStateOf(false) }
     val colors = nookastColors(ThemePalette.SIGNATURE, dark)
     // The catalog's own language, not the device's: the words of the card follow the toggle.
@@ -108,7 +107,7 @@ private fun ConnectionSample(context: CatalogSceneContext, modifier: Modifier) {
         base.createConfigurationContext(config).resources
     }
     val story = ConnectionStories.all[storyIndex]
-    val s = states[stateIndex].second.copy(alwaysViaServer = always)
+    val s = states[stateIndex].second
     val source = sourceState(s, s.streamReachability)
     CompositionLocalProvider(LocalNookastColors provides colors) {
         val palette = connectionPalette(colors, null)
@@ -134,7 +133,6 @@ private fun ConnectionSample(context: CatalogSceneContext, modifier: Modifier) {
                         palette = palette,
                         onCheck = {},
                         onSceneTap = { tapped -> focus = if (focus == tapped) null else tapped },
-                        onAlways = { always = it },
                         onDownload = { stateIndex = 3 },
                         onCloseIntro = {},
                     )

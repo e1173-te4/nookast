@@ -59,7 +59,7 @@ class SoundProcessor : BaseAudioProcessor() {
     var supported: Boolean = true
         private set
 
-    /** The limiter's gain reduction in dB, smoothed over 300 ms, for the popover. */
+    /** The limiter's gain reduction in dB, smoothed over 300 ms, for the boost controls. */
     @Volatile
     var limitingDb: Float = 0f
         private set
@@ -74,6 +74,10 @@ class SoundProcessor : BaseAudioProcessor() {
 
     /** Samples the final clamp had to catch; the limiter is built so that it never does. */
     internal var clampedSamples = 0L
+        private set
+
+    /** Tests only: the release time last given to the limiter. */
+    internal var limiterReleaseMs = RELEASE_MS
         private set
 
     private var rate = 0
@@ -294,15 +298,23 @@ class SoundProcessor : BaseAudioProcessor() {
             // Coming out of rest: the chain starts clean under the crossfade (audit of З, R6).
             resetFilters()
             for (ramp in chainRamps) ramp.snap(ramp.target)
+            // The snap skips density.advance() below, so the limiter release catches up here (BL-008).
+            setLimiterRelease()
             gainNow = totalGain()
         }
         speakerHpMix.advance()
         volume.advance()
-        if (density.advance()) limiter.setRelease(RELEASE_MS - (RELEASE_MS - DENSE_LIMITER_RELEASE_MS) * density.value)
+        if (density.advance()) setLimiterRelease()
         val next = totalGain()
         gainStep = (next - gainNow) / BLOCK
-        // Limiting shown in the popover, smoothed over 300 ms.
+        // Limiting shown under the boost, smoothed over 300 ms.
         limitingDb += ((-gainToDb(limiter.gain)).toFloat() - limitingDb) * limitingSmoothing.toFloat()
+    }
+
+    /** The limiter's release follows density: 120 ms up to +12 dB, 60 ms at the top (DEC-071). */
+    private fun setLimiterRelease() {
+        limiterReleaseMs = RELEASE_MS - (RELEASE_MS - DENSE_LIMITER_RELEASE_MS) * density.value
+        limiter.setRelease(limiterReleaseMs)
     }
 
     private fun totalGain(): Double = dbToGain(minOf(volume.value, MAX_TOTAL_GAIN_DB))

@@ -140,6 +140,7 @@ internal fun ConnectedHome(
     onPodcastDescriptionCollapsedChanged: (Int, Boolean) -> Unit,
     onPodcastHidePlayedChanged: (Int, Boolean) -> Unit,
     onRefreshPodcasts: () -> Unit,
+    onRetryPodcasts: () -> Unit,
     onOpenPodcast: (Int) -> Unit,
     onBackFromPodcast: () -> Unit,
     onPlayPodcastEpisodes: (List<QueueListEntry>, Int) -> Unit,
@@ -180,13 +181,15 @@ internal fun ConnectedHome(
             androidx.compose.runtime.LaunchedEffect(openPlaylistId) { onLoadPlaylist(openPlaylistId) }
             val loaded = listsState.playlistEpisodes[openPlaylistId]
             val summary = queueState.dashboard?.playlists?.firstOrNull { it.playlistId == openPlaylistId }
+            val hiddenHere = loaded?.episodes.orEmpty().count { it.episodeId in LocalHiddenEpisodes.current.ids }
+            val playlistCount = ((loaded?.total ?: summary?.episodeCount ?: 0) - hiddenHere).coerceAtLeast(0)
             val rulesText = loaded?.rules?.let { playlistRulesText(it) }
             EpisodeListScreen(
                 title = loaded?.rules?.name?.takeIf(String::isNotBlank) ?: summary?.name.orEmpty(),
                 subtitle = androidx.compose.ui.res.pluralStringResource(
                     R.plurals.dashboard_episode_count,
-                    loaded?.total ?: summary?.episodeCount ?: 0,
-                    loaded?.total ?: summary?.episodeCount ?: 0,
+                    playlistCount,
+                    playlistCount,
                 ),
                 description = listOfNotNull(
                     (loaded?.rules?.description ?: summary?.description)?.takeIf(String::isNotBlank),
@@ -209,6 +212,7 @@ internal fun ConnectedHome(
             )
         } else {
             // A screen of its own on every width; a wide screen only adapts its layout (user, 26.10.2026).
+            RefreshWhenOnlineAgain(failed = queueState.dashboardError != null, onRefreshDashboard)
             // Pull to refresh with the screen's own refresh (design audit 4.8).
             ru.e1173.nookast.designsystem.NookPullToRefresh(refreshing = queueState.dashboardRefreshing, onRefresh = onPullDashboard, topInset = LocalTopInset.current) {
                 DashboardScreen(
@@ -233,7 +237,9 @@ internal fun ConnectedHome(
                 )
             }
         }
-        AppDestination.PODCASTS -> // Pull to refresh with the screen's own refresh (design audit 4.8).
+        AppDestination.PODCASTS -> {
+        RefreshWhenOnlineAgain(failed = queueState.podcastsError != null, onRetryPodcasts)
+        // Pull to refresh with the screen's own refresh (design audit 4.8).
         ru.e1173.nookast.designsystem.NookPullToRefresh(refreshing = queueState.podcastsRefreshing, onRefresh = onRefreshPodcasts, topInset = LocalTopInset.current) {
             PodcastScreen(
                 state = queueState,
@@ -271,32 +277,31 @@ internal fun ConnectedHome(
                 onLoadPodcast = onLoadPodcast,
             )
         }
+        }
 
         AppDestination.FEED -> {
-        androidx.compose.runtime.LaunchedEffect(Unit) { onRefreshFeed() }
-        // Pull to refresh with the screen's own refresh (design audit 4.8).
-        ru.e1173.nookast.designsystem.NookPullToRefresh(refreshing = listsState.feedRefreshing, onRefresh = onRefreshFeed, topInset = LocalTopInset.current) {
-            EpisodeListScreen(
-                title = stringResource(R.string.feed_title),
-            onRetry = onRefreshFeed,
-                subtitle = stringResource(R.string.feed_subtitle, listsState.feedEntries.take(feedEpisodeCount).size),
-                description = null,
-                glyph = { FeedGlyph(androidx.compose.ui.Modifier.size(44.dp), LocalNookastColors.current.onAccent) },
-                entries = androidx.compose.runtime.remember(listsState.feedEntries, feedEpisodeCount) {
-                    listsState.feedEntries.take(feedEpisodeCount)
-                },
-                loading = listsState.feedRefreshing,
-                error = listsState.feedError,
-                currentEpisodeId = playbackState.currentEpisodeId,
-                isPlaying = playbackState.isPlaying,
-                downloadStates = queueState.downloadStates,
-                downloadProgress = queueState.downloadProgress,
-                wide = wide,
-                largeControls = largeControls,
-                actions = listActions,
-                playlistId = FEED_HIDE_PLAYED_KEY,
+            val hiddenIds = LocalHiddenEpisodes.current.ids
+            val feed = androidx.compose.runtime.remember(listsState.feedEntries, feedEpisodeCount, hiddenIds) {
+                listsState.feedEntries.takeOrdinary(feedEpisodeCount, hiddenIds) { it.episodeId }
+            }
+            FeedRoute(
+                all = FeedList(
+                    entries = feed,
+                    shown = feed.count { it.episodeId !in hiddenIds },
+                    refreshing = listsState.feedRefreshing,
+                    error = listsState.feedError,
+                    onRefresh = onRefreshFeed,
+                ),
+                rows = FeedRows(
+                    currentEpisodeId = playbackState.currentEpisodeId,
+                    isPlaying = playbackState.isPlaying,
+                    downloadStates = queueState.downloadStates,
+                    downloadProgress = queueState.downloadProgress,
+                    wide = wide,
+                    largeControls = largeControls,
+                    actions = listActions,
+                ),
             )
-        }
         }
 
         // Up Next as a tab (user, 1.11.2026: Profile had nothing to show).
@@ -431,6 +436,7 @@ internal fun PlaybackError.stringResource(): Int = when (this) {
     PlaybackError.SOURCE_MISSING -> R.string.player_error_missing
     PlaybackError.SOURCE_REFUSED -> R.string.player_error_refused
     PlaybackError.UNSUPPORTED -> R.string.player_error_unsupported
+    PlaybackError.NO_CONNECTION -> R.string.player_error_no_connection
 }
 
 private val NAV_CAPSULE_WIDTH = 56.dp
@@ -438,3 +444,19 @@ private val NAV_CAPSULE_HEIGHT = 28.dp
 private val NAV_CAPSULE_TOP = 6.5.dp
 private const val NAV_GLOW_ALPHA = 0.25f
 private val NAV_GLOW_BLUR = 12.dp
+
+/** A refresh that failed without internet runs again when it returns, so its error does not outlive the label (BL-029). */
+@Composable
+internal fun RefreshWhenOnlineAgain(failed: Boolean, onRefresh: () -> Unit) {
+    val offline = LocalOffline.current
+    val wasOffline = androidx.compose.runtime.remember { booleanArrayOf(false) }
+    androidx.compose.runtime.LaunchedEffect(offline, failed) {
+        if (offline) {
+            wasOffline[0] = true
+        } else if (wasOffline[0] && failed) {
+            // Once: a request begun offline may fail only after the internet is back.
+            wasOffline[0] = false
+            onRefresh()
+        }
+    }
+}

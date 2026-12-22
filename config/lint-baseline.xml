@@ -102,28 +102,6 @@
 
     <issue
         id="PluralsCandidate"
-        message="Formatting %d followed by words (&quot;sec&quot;): This should probably be a plural rather than a string"
-        errorLine1="    &lt;string name=&quot;seek_back_setting&quot;>Rewind: %1$d sec&lt;/string>"
-        errorLine2="    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/strings.xml"
-            line="272"
-            column="5"/>
-    </issue>
-
-    <issue
-        id="PluralsCandidate"
-        message="Formatting %d followed by words (&quot;sec&quot;): This should probably be a plural rather than a string"
-        errorLine1="    &lt;string name=&quot;seek_forward_setting&quot;>Forward: %1$d sec&lt;/string>"
-        errorLine2="    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/strings.xml"
-            line="273"
-            column="5"/>
-    </issue>
-
-    <issue
-        id="PluralsCandidate"
         message="Formatting %d followed by words (&quot;dpi&quot;): This should probably be a plural rather than a string"
         errorLine1="    &lt;string name=&quot;about_screen_value&quot;>%1$d × %2$d dp · %3$d dpi&lt;/string>"
         errorLine2="    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
@@ -176,45 +154,12 @@
     <issue
         id="FrequentlyChangingValue"
         message="Reading a value annotated with @FrequentlyChangingValue inside composition"
-        errorLine1="                        showTitle = scroll.value > with(LocalDensity.current) { 300.dp.toPx() },"
-        errorLine2="                                           ~~~~~">
-        <location
-            file="src/main/java/ru/e1173/nookast/ui/EpisodeCard.kt"
-            line="126"
-            column="44"/>
-    </issue>
-
-    <issue
-        id="FrequentlyChangingValue"
-        message="Reading a value annotated with @FrequentlyChangingValue inside composition"
-        errorLine1="        val scrolled = scroll.value > 0"
-        errorLine2="                              ~~~~~">
-        <location
-            file="src/main/java/ru/e1173/nookast/ui/NowPlayingUi.kt"
-            line="1914"
-            column="31"/>
-    </issue>
-
-    <issue
-        id="FrequentlyChangingValue"
-        message="Reading a value annotated with @FrequentlyChangingValue inside composition"
         errorLine1="        scrolled = scroll.value > 0,"
         errorLine2="                          ~~~~~">
         <location
             file="src/main/java/ru/e1173/nookast/ui/SettingsScreen.kt"
             line="240"
             column="27"/>
-    </issue>
-
-    <issue
-        id="FrequentlyChangingValue"
-        message="Reading a value annotated with @FrequentlyChangingValue inside composition"
-        errorLine1="                    if (scroll.value > 0) {"
-        errorLine2="                               ~~~~~">
-        <location
-            file="src/main/java/ru/e1173/nookast/ui/SettingsScreen.kt"
-            line="249"
-            column="32"/>
     </issue>
 
     <issue

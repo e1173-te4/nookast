@@ -30,7 +30,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import ru.e1173.nookast.app.storageErrorHandler
 import ru.e1173.nookast.BuildConfig
+import ru.e1173.nookast.core.errors.bestEffort
 import ru.e1173.nookast.offline.EpisodeDownloadWorker
 import ru.e1173.nookast.player.PlaybackActivity
 
@@ -227,7 +229,7 @@ object Updater {
         if (downloadJob?.isActive == true) return
         val app = context.applicationContext
         cancelRequested = false
-        downloadJob = jobs.launch {
+        downloadJob = jobs.launch(app.storageErrorHandler("update")) {
             val ready = lock.withLock {
                 load(app)
                 _state.value = _state.value.copy(error = null)
@@ -406,7 +408,7 @@ object Updater {
         }
         val installer = context.packageManager.packageInstaller
         // A session left by an earlier attempt (killed process, failed commit) would hold its copy of the APK.
-        installer.mySessions.forEach { runCatching { installer.abandonSession(it.sessionId) } }
+        installer.mySessions.forEach { bestEffort { installer.abandonSession(it.sessionId) } }
         var sessionId = -1
         return runCatching {
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
@@ -434,7 +436,7 @@ object Updater {
             true
         }.getOrElse { failure ->
             UpdateLog.record(context, "install: session failed ${failure.javaClass.simpleName}")
-            if (sessionId >= 0) runCatching { installer.abandonSession(sessionId) }
+            if (sessionId >= 0) bestEffort { installer.abandonSession(sessionId) }
             _state.value = _state.value.copy(error = UpdateError.INSTALL)
             false
         }
@@ -668,7 +670,7 @@ object Updater {
             _state.value = _state.value.copy(saveFailed = uri != null)
             return
         }
-        jobs.launch {
+        jobs.launch(app.storageErrorHandler("update")) {
             val saved = runCatching {
                 app.contentResolver.openOutputStream(uri)!!.use { output -> apk.inputStream().use { it.copyTo(output) } }
                 store(app).edit { putString(KEY_SAVED_URI, uri.toString()) }
@@ -713,7 +715,7 @@ object Updater {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val collection = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
             val name = android.provider.MediaStore.MediaColumns.DISPLAY_NAME
-            runCatching {
+            bestEffort {
                 resolver.query(collection, arrayOf(android.provider.BaseColumns._ID, name), "$name LIKE ?", arrayOf(SavedUpdate.PREFIX + "%.apk"), null)?.use { cursor ->
                     while (cursor.moveToNext()) {
                         if (!SavedUpdate.isOurs(cursor.getString(1).orEmpty())) continue
@@ -723,7 +725,7 @@ object Updater {
             }
         } else {
             store(app).getString(KEY_SAVED_URI, null)?.let { saved ->
-                runCatching { if (android.provider.DocumentsContract.deleteDocument(resolver, android.net.Uri.parse(saved))) removed++ }
+                bestEffort { if (android.provider.DocumentsContract.deleteDocument(resolver, android.net.Uri.parse(saved))) removed++ }
             }
         }
         store(app).edit { remove(KEY_SAVED_URI) }
@@ -756,7 +758,7 @@ object Updater {
         }
         clearDownloads(context)
         // A copy saved to Downloads for this or an older version is spent once the app runs the newer one.
-        if (seen in 0 until current) runCatching { deleteSaved(context.applicationContext) }
+        if (seen in 0 until current) bestEffort { deleteSaved(context.applicationContext) }
         _state.value = _state.value.copy(available = null, availableBody = "", downloaded = false, needsConfirmation = false)
         return if (seen in 0 until current) "v${BuildConfig.VERSION_NAME}" else null
     }

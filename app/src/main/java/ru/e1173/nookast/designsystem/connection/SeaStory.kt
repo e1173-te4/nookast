@@ -364,6 +364,13 @@ object SeaStory : ConnectionStory {
         }
     }
 
+    override val serverOutAt = Offset(3.9f, 3.5f)
+
+    /** An empty bubble over the fish: nothing answers from below. */
+    override fun DrawScope.serverOut(color: Color) {
+        drawCircle(color, 1.8f, serverOutAt, style = Stroke(1.4f))
+    }
+
     override fun sizeNote(resources: Resources, mb: Float): String {
         val n = max(1, (mb * 5f).roundToInt())
         return resources.getQuantityString(R.plurals.story_sea_fish, n, n)

@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import java.time.ZonedDateTime
 import kotlin.math.PI
 import kotlin.math.acos
@@ -34,8 +35,10 @@ val LocalSkyState = compositionLocalOf { SkyState.None }
 
 /**
  * The accents follow the sky (immersion, kept as part of the sky since 29.10.2026): in the morning
- * the accent, buttons and timeline warm towards dawn amber, more so towards sunrise; in a white
- * night they cool towards pearl. Only the night theme; the palette itself is untouched.
+ * the accent, buttons and timeline warm towards dawn amber, more so towards sunrise, and stay as
+ * saturated as the palette has them (BL-031: in the winter, when the sun stays low, the moods last
+ * all day, and a plain mix left every accent pale). In a white night they cool towards pearl, paler
+ * on purpose. Only the night theme; the palette itself is untouched.
  */
 fun NookastColors.underSky(sky: SkyState): NookastColors {
     if (!isDark || sky.mood == SkyMood.NONE) return this
@@ -45,25 +48,31 @@ fun NookastColors.underSky(sky: SkyState): NookastColors {
         SkyMood.EVENING -> SunsetCoral to 0.28f * sky.intensity
         SkyMood.NONE -> return this
     }
-    fun Color.toward() = androidx.compose.ui.graphics.lerp(this, target.copy(alpha = alpha), share)
+    val clear = sky.mood != SkyMood.WHITE_NIGHT
+    fun Color.toward() = if (clear) leaningTo(target, share) else lerp(this, target.copy(alpha = alpha), share)
     return copy(
         accent = accent.toward(),
         accentStrong = accentStrong.toward(),
         trackFill = trackFill.toward(),
-        tintContainer = tintContainer.toward(),
+        // Most themes tint at about 20 % alpha. Autumn's container is opaque and takes the same share of
+        // the light, under white nights too, or it turns into a bright patch with an unreadable label.
+        tintContainer = if (tintContainer.alpha < 1f) tintContainer.toward() else lerp(tintContainer, target, share * OPAQUE_TINT_SHARE),
         accentText = accentText.toward(),
         accentFill = accentFill.toward(),
+        // A tile coloured by the accent warms with it; the second light of a theme stays.
+        tileBase = if (tileBase == accent) accent.toward() else tileBase,
     )
 }
 
 /** The cover wash under a sky: its colours lean a quarter of the way to the sky's own colour. */
 fun Color.blendedWithSky(sky: SkyState): Color = when (sky.mood) {
-    SkyMood.MORNING -> androidx.compose.ui.graphics.lerp(this, DawnPeach.copy(alpha = alpha), 0.25f * sky.intensity)
-    SkyMood.WHITE_NIGHT -> androidx.compose.ui.graphics.lerp(this, PearlLilac.copy(alpha = alpha), 0.25f * sky.intensity)
-    SkyMood.EVENING -> androidx.compose.ui.graphics.lerp(this, DuskRose.copy(alpha = alpha), 0.25f * sky.intensity)
+    SkyMood.MORNING -> lerp(this, DawnPeach.copy(alpha = alpha), 0.25f * sky.intensity)
+    SkyMood.WHITE_NIGHT -> lerp(this, PearlLilac.copy(alpha = alpha), 0.25f * sky.intensity)
+    SkyMood.EVENING -> lerp(this, DuskRose.copy(alpha = alpha), 0.25f * sky.intensity)
     SkyMood.NONE -> this
 }
 
+private const val OPAQUE_TINT_SHARE = 0.2f
 private val DawnAmber = Color(0xFFFFB27A)
 private val SunsetCoral = Color(0xFFFF9472)
 
@@ -214,7 +223,7 @@ private fun skyGlows(sky: SkyState, cover: Color?, w: Float, h: Float): List<and
     val big = maxOf(w, h)
 
     // The main glow leans towards the cover when Now Playing is open.
-    fun main(color: Color) = if (cover == null) color else androidx.compose.ui.graphics.lerp(color, cover, COVER_SHARE)
+    fun main(color: Color) = if (cover == null) color else lerp(color, cover, COVER_SHARE)
     val glows = when (sky.mood) {
         // Dawn: a peach glow from the top right, a rose one from the left.
         SkyMood.MORNING -> listOf(

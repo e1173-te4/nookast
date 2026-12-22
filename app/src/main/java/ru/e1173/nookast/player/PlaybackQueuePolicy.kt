@@ -1,5 +1,6 @@
 package ru.e1173.nookast.player
 
+import androidx.media3.common.C
 import androidx.media3.common.Player
 
 /**
@@ -37,6 +38,16 @@ internal fun nextEpisodeId(currentEpisodeId: Int, order: List<Int>): Int? {
 /** Two or more items wrap from the bottom to the top; a lone episode ends the playback. */
 internal fun queueRepeatMode(order: List<Int>): Int =
     if (order.distinct().size > 1) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+
+/**
+ * The episode the player's own playlist puts after the playing one, or null when none follows. For an
+ * episode outside the queue only the playlist knows it: it may hold the slot of a removed row.
+ */
+internal fun Player.followingEpisodeId(): Int? {
+    val index = nextMediaItemIndex
+    if (index == C.INDEX_UNSET || index == currentMediaItemIndex) return null
+    return getMediaItemAt(index).mediaId.toIntOrNull()
+}
 
 /** What "Played" on the playing episode opens next: the same episode the end would (Q-31). */
 internal fun episodeAfterMarkedPlayed(

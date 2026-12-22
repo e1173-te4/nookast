@@ -1,5 +1,6 @@
 package ru.e1173.nookast.core.sync
 
+import android.os.SystemClock
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
 import kotlin.random.Random
@@ -8,6 +9,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import ru.e1173.nookast.auth.AuthSession
+import ru.e1173.nookast.data.local.HiddenLabelEntity
+
+/** The key of a failed queue read in [SyncReport.failures]; no intent waits for it. */
+internal const val QUEUE_READ = "queue read"
 
 /** Outcome of one synchronization pass. */
 data class SyncReport(
@@ -18,7 +23,15 @@ data class SyncReport(
     val failures: Map<String, SyncFailure> = emptyMap(),
     /** The database holds another account's data: nothing was pulled or sent (§10.3). */
     val quarantined: Boolean = false,
-)
+    /** Something undelivered was left for later by its backoff or pause, so this is not a clean pass. */
+    val held: Boolean = false,
+) {
+    /** Why the server did not hand over the queue, which every pass asks for (BL-059). */
+    val queueFailure: SyncFailure? get() = failures[QUEUE_READ]
+
+    /** Without the label list: only the marks of other devices come later, so it is no trouble of the pass. */
+    val troubles: Map<String, SyncFailure> get() = failures - HIDDEN_READ
+}
 
 /**
  * Delivery core of the synchronization redesign (docs/SYNC.md §5, §6, §8, §9).
@@ -33,6 +46,11 @@ class SyncEngine(
     private val session: suspend () -> AuthSession?,
     /** The playback session the user is listening to now (§5.2, §5.5), or null. */
     private val activeSession: (episodeId: Int) -> String? = { null },
+    /**
+     * The unbroken stretch of sound going on now, null in silence: a pause keeps the session open,
+     * but it no longer vouches for the position (§5.5).
+     */
+    private val soundRun: () -> Int? = { 1 },
     private val random: Random = Random.Default,
     /** Old id to merged id, after Room was remapped: downloads and server-copy marks follow (DEC-062). */
     private val onEpisodeIdsMerged: suspend (Map<Int, Int>) -> Unit = {},
@@ -40,7 +58,17 @@ class SyncEngine(
     private val deviceDownloadIds: suspend () -> Collection<Int> = { emptyList() },
     /** Remembers per account that the one-off checks ran; in memory unless the app persists it. */
     private val marks: SyncMarks = SyncMarks.InMemory(),
+    /** Receives failures the pass goes on after and no report carries, with the place (BL-052). */
+    private val onError: (String, Throwable) -> Unit = { _, _ -> },
+    /** How rarely the label list is read while nothing here changed it: the server does not page it. */
+    private val hiddenReadEveryMs: Long = HIDDEN_READ_EVERY_MS,
 ) {
+    /** When the label list was last applied, for which account and label text. */
+    private data class HiddenRead(val atElapsedMs: Long, val account: String, val labelName: String?)
+
+    @Volatile
+    private var hiddenRead: HiddenRead? = null
+
     private val locks = ConcurrentHashMap<String, Mutex>()
 
     private fun lock(aggregate: String) = locks.getOrPut(aggregate) { Mutex() }
@@ -59,6 +87,7 @@ class SyncEngine(
 
     /** Pull, deliver everything that is ready, report. Safe to call concurrently. */
     suspend fun syncNow(): SyncReport = withContext(Dispatchers.IO) {
+        val generation = repository.databaseGeneration
         val current = session() ?: return@withContext SyncReport()
         val identity = AccountIdentity.of(current)
         if (repository.checkAccount(identity.fingerprint, identity.origin, identity.userId) ==
@@ -68,11 +97,15 @@ class SyncEngine(
         }
         val failures = mutableMapOf<String, SyncFailure>()
         var delivered = 0
+        var held = false
         try {
             refreshServerSettings(current)
             for (state in repository.dirtyProgress()) {
                 val aggregate = "progress:${state.episodeId}"
-                if (!repository.isReady(aggregate)) continue
+                if (!repository.isReady(aggregate)) {
+                    held = true
+                    continue
+                }
                 lock(aggregate).withLock {
                     val fresh = repository.progress(state.episodeId)?.takeIf { it.dirty } ?: return@withLock
                     try {
@@ -96,13 +129,28 @@ class SyncEngine(
                     }
                 }
             } else {
+                held = held || repository.queueIntents().isNotEmpty()
                 false
             }
-            deliverSaved(current, failures)
-            deliverPodcastRemovals(current, failures)
-            if (QUEUE !in failures) pullQueue(current)
+            held = deliverSaved(current, failures) || held
+            held = deliverPodcastRemovals(current, failures) || held
+            // One pass at a time: a rename may move marks that another pass is still setting.
+            val returning = repository.pendingHidden(Int.MAX_VALUE).filterNot { it.hidden }.mapTo(HashSet()) { it.episodeId }
+            val labelSettled = lock(DISMISSALS).withLock {
+                renameHiddenLabel(current, failures).also { settled ->
+                    // On a server without labels nothing is left for a later try: the choices wait for another server.
+                    held = (!settled && keepsHiddenEpisodes(repository.serverVersion())) || deliverHidden(current, generation, failures) || held
+                }
+            }
+            // After «Not listening»: bringing an episode back must not undo a later dismissal.
+            held = deliverInbox(current, generation, identity, failures) || held
+            val inboxMisses = (queueDelivered && repository.inbox.missesUnqueued()) ||
+                (returning.isNotEmpty() && repository.inbox.isLoaded() && !repository.pendingHidden(Int.MAX_VALUE).mapTo(HashSet()) { it.episodeId }.containsAll(returning))
+            if (inboxMisses && keepsInbox(repository.serverVersion())) pullInbox(current, identity)
+            if (QUEUE !in failures) pullQueue(current, failures)
+            if (labelSettled && QUEUE !in failures && QUEUE_READ !in failures) pullHidden(current, generation, identity.fingerprint, failures)
             recheckDownloadIds(current, identity)
-            SyncReport(delivered, queueDelivered, null, failures)
+            SyncReport(delivered, queueDelivered, null, failures, held = held)
         } catch (auth: AuthStop) {
             SyncReport(delivered, false, SyncFailure.AUTH, failures)
         }
@@ -112,39 +160,80 @@ class SyncEngine(
 
     private suspend fun deliverProgress(session: AuthSession, state: ProgressState): Boolean {
         val acs = repository.autoCompleteSeconds() ?: 0
+        // Whatever is sent, trust in the episode comes back only with a delivery that succeeds; a
+        // rewind never brings it, because it may end in a conflict (§5.6).
+        val lastContact = inContact.remove(state.episodeId)
         return when (state.kind) {
-            ProgressIntentKind.PASSIVE -> deliverPassive(session, state, acs)
+            ProgressIntentKind.PASSIVE -> deliverPassive(session, state, acs, lastContact)
             ProgressIntentKind.REWIND, ProgressIntentKind.UNCOMPLETE -> deliverRewind(session, state, acs)
             ProgressIntentKind.COMPLETE -> deliverComplete(session, state)
             ProgressIntentKind.NONE -> false
         }
     }
 
-    private suspend fun deliverPassive(session: AuthSession, state: ProgressState, acs: Int): Boolean {
-        val stale = state.intentSession == null || state.intentSession != activeSession(state.episodeId)
-        if (stale) {
-            // §5.5: a passive intent from a past session is checked first; if somebody rewound
-            // after our knowledge, the old position must not push the server forward again.
+    private suspend fun deliverPassive(session: AuthSession, state: ProgressState, acs: Int, lastContact: Contact?): Boolean {
+        val seconds = state.positionMs / 1_000
+        // A pause keeps the session open, but only sound means the user is listening here now (BL-068).
+        val open = activeSession(state.episodeId)
+        val run = soundRun()
+        val contact = if (run != null && open != null && state.intentSession == open) Contact(open, run) else null
+        val live = contact != null
+        val trusted = live && contact == lastContact
+        // A forward seek on a pause is a choice made here, not a report left over from the past.
+        val chosenHere = open != null && state.intentSession == PlaybackSessions.seekOf(open)
+        if (!trusted) {
+            // §5.5: another device may have gone on meanwhile. PinePods 0.9.3 takes a lower position
+            // over the last report of the same key, and all devices share one, so the app must check.
             val ticket = repository.reserveTicket()
             val server = api.episode(session, state.episodeId) ?: throw deleted()
             repository.observeProgress(ticket, server)
             val base = state.baseServerPositionSeconds
-            if (base != null && server.listenSeconds < base) {
-                return repository.dropProgressIntent(state, "stale passive after a rewind elsewhere")
+            // Somebody rewound after our knowledge: only playback going on now may push it forward again.
+            if (!live && !chosenHere && base != null && server.listenSeconds < base) {
+                val dropped = repository.dropProgressIntent(state, "stale passive after a rewind elsewhere")
+                observeAfterWrite(session, state.episodeId) // the row is clean now and takes the server's place
+                return dropped
             }
-            if (server.listenSeconds >= state.positionMs / 1_000 && !state.migrated) {
+            if (server.listenSeconds >= seconds) {
                 return repository.dropProgressIntent(state, "server already ahead")
             }
         }
         repository.noteSent(state.episodeId, state.positionMs)
-        api.recordListen(session, state.episodeId, state.positionMs / 1_000)
+        // The next tick repairs a report the server skipped; a paused or unsure one has no next tick.
+        val repaired = !trusted && recordAndVerify(session, state.episodeId, seconds)
+        if (trusted) api.recordListen(session, state.episodeId, seconds)
         val confirmed = repository.confirmProgress(
             state.episodeId,
             state.intentCounter,
-            SyncRepository.ServerKnowledge.AtLeast(state.positionMs / 1_000),
+            SyncRepository.ServerKnowledge.AtLeast(seconds),
         )
-        if (inAutoCompleteWindow(state, acs) || needsMergeCheck(state.episodeId)) observeAfterWrite(session, state.episodeId)
+        if (repaired || inAutoCompleteWindow(state, acs) || needsMergeCheck(state.episodeId)) observeAfterWrite(session, state.episodeId)
+        if (contact != null) inContact[state.episodeId] = contact
         return confirmed
+    }
+
+    private data class Contact(val session: String, val soundRun: Int)
+
+    /**
+     * The stretch of playback whose last delivery for the episode reached the server, in this
+     * process. It goes on sending without a read; a failure, a pause or any other kind of intent
+     * ends the trust (§5.5).
+     */
+    private val inContact = ConcurrentHashMap<Int, Contact>()
+
+    /**
+     * Sends a position and makes sure it is there. PinePods 0.9.3 answers 200 but skips a position
+     * equal to the key's previous report, which it remembers even when the database write failed
+     * (handlers/progress.rs `record_untimed_position`, BL-062). Then the position goes through
+     * `POST /progress`, which has no such memory. An older server never needs it: there the record
+     * only grows, so the read shows at least [seconds]. True when the repair ran: the caller reads the result.
+     */
+    private fun recordAndVerify(session: AuthSession, episodeId: Int, seconds: Long): Boolean {
+        api.recordListen(session, episodeId, seconds)
+        val read = api.episode(session, episodeId) ?: throw deleted()
+        if (read.completed || read.listenSeconds >= seconds) return false
+        api.setPosition(session, read.currentId, seconds)
+        return true
     }
 
     /** Episodes whose id was read back once in this process (merge check, FINDINGS V-02). */
@@ -166,7 +255,9 @@ class SyncEngine(
             return repository.dropProgressIntent(state, "rewind inside the auto-complete window stays local")
         }
         var current = state
-        if (current.rewindPhase == 0) {
+        // The reset is done, by this pass or by an earlier one whose second half did not get through.
+        val resumed = current.rewindPhase != 0
+        if (!resumed) {
             val ticket = repository.reserveTicket()
             val server = api.episode(session, current.episodeId) ?: throw deleted()
             repository.observeProgress(ticket, server)
@@ -182,29 +273,38 @@ class SyncEngine(
             ) {
                 // Nothing to roll back on the server: a plain record is enough (§5.1, S49).
                 repository.noteSent(current.episodeId, current.positionMs)
-                api.recordListen(session, current.episodeId, current.positionMs / 1_000)
-                return repository.confirmProgress(
+                val repaired = recordAndVerify(session, current.episodeId, current.positionMs / 1_000)
+                val confirmed = repository.confirmProgress(
                     current.episodeId,
                     current.intentCounter,
                     SyncRepository.ServerKnowledge.AtLeast(current.positionMs / 1_000),
                 )
+                if (repaired) observeAfterWrite(session, current.episodeId)
+                return confirmed
             }
             api.markUncompleted(session, current.episodeId)
             repository.advanceRewindPhase(current.episodeId, requireNotNull(current.rewindBaseCounter))
             current = repository.progress(current.episodeId) ?: return false
         }
+        val ahead = if (resumed && current.positionMs > 0) wentFurther(session, current) else null
         // Phase 1, in the same pass (§5.4): the window with 0 on the server stays minimal.
-        if (current.positionMs > 0) {
+        if (current.positionMs > 0 && ahead == null) {
             repository.noteSent(current.episodeId, current.positionMs)
-            api.recordListen(session, current.episodeId, current.positionMs / 1_000)
+            recordAndVerify(session, current.episodeId, current.positionMs / 1_000)
         }
         val confirmed = repository.confirmProgress(
             current.episodeId,
             current.intentCounter,
-            SyncRepository.ServerKnowledge.Exactly(current.positionMs / 1_000, completed = false),
+            SyncRepository.ServerKnowledge.Exactly(ahead?.listenSeconds ?: (current.positionMs / 1_000), ahead?.completed ?: false),
         )
         observeAfterWrite(session, current.episodeId)
         return confirmed
+    }
+
+    /** After our reset another device listened past the rewind's position: that is newer (BL-068). */
+    private fun wentFurther(session: AuthSession, state: ProgressState): ServerEpisode? {
+        val server = api.episode(session, state.episodeId) ?: throw deleted()
+        return server.takeIf { it.completed || it.listenSeconds >= state.positionMs / 1_000 }
     }
 
     private suspend fun deliverComplete(session: AuthSession, state: ProgressState): Boolean {
@@ -237,7 +337,7 @@ class SyncEngine(
     private suspend fun merged(aliases: Map<Int, Int>) {
         if (aliases.isEmpty()) return
         repository.remapEpisodeIds(aliases)
-        runCatching { onEpisodeIdsMerged(aliases) }
+        reporting("merged ids", onError) { onEpisodeIdsMerged(aliases) }
     }
 
     /**
@@ -273,7 +373,7 @@ class SyncEngine(
         if (marks.isDone(key)) return
         if (!downloadIdsLock.tryLock()) return
         try {
-            val waiting = runCatching { deviceDownloadIds() }.getOrNull()?.distinct()?.filter { it > 0 }
+            val waiting = reporting("download ids", onError) { deviceDownloadIds() }?.distinct()?.filter { it > 0 }
                 ?.filterNot { marks.isDone("$key:$it") }
                 ?: return
             val aliases = mutableMapOf<Int, Int>()
@@ -330,13 +430,17 @@ class SyncEngine(
 
         val superseded = repository.queueDependencies().superseded
         repository.dropQueueIntents(kept.filter { it.operationId in superseded })
+        // Adds whose episode the server did not show this pass: they wait for the next one (§1.6).
+        val rechecking = mutableSetOf<Int>()
 
         repeat(MAX_QUEUE_ATTEMPTS) {
             // Re-read every attempt: an attempt may dead-letter intents (orphans, S53).
             val waiting = repository.queueDependencies().waiting
             val rows = api.queue(session)
             val server = ServerQueueCanon.canonical(rows)
-            val ready = repository.queueIntents().filterNot { it.operationId in waiting }
+            val pending = repository.queueIntents().filterNot { it.operationId in waiting }
+            val held = heldBehind(pending, rechecking)
+            val ready = pending.filterNot { it.operationId in held }
             if (ready.isEmpty()) return false
             // A removal, move or anchor naming an id the server queue lacks may name an episode the
             // server merged (0.9.1+): without the new id a removal would be confirmed but lost.
@@ -352,7 +456,25 @@ class SyncEngine(
 
             val added = desired.filterNot { it in server }
             val removed = server.filterNot { it in desired }
-            added.forEach { api.queuePod(session, it) }
+            // 0.9.2 answers 404 for an episode outside the user's podcasts (require_episode_owner):
+            // that one is checked below, the others go on.
+            val refused = added.filterNot { queuePodOrRefused(session, it) }
+            if (refused.isNotEmpty()) {
+                val (aliases, deleted) = aliasesOf(session, refused)
+                if (aliases.isNotEmpty()) {
+                    merged(aliases)
+                    return@repeat
+                }
+                // An episode whose metadata still answers was refused for another reason: it waits and
+                // is tried again, it is never called deleted (review of 14.12.2026).
+                rechecking += refused
+                val existing = refused.toSet() - deleted
+                // Seen alive: a stamp from an earlier 404 no longer counts toward a deletion.
+                forgetStamps(ready, existing, MISSING_ON_SERVER)
+                refusedButExisting(ready, existing)
+                missingFromServer(ready, deleted)
+                return@repeat
+            }
             removed.forEach { api.removeQueued(session, it) }
             val afterMembership = server.filterNot { it in removed } + added
             // Where the server puts an added episode is its own choice (PinePods 0.9.1+ puts it at the top,
@@ -362,6 +484,10 @@ class SyncEngine(
             val verified = ServerQueueCanon.canonical(api.queue(session))
             if (verified == desired) {
                 repository.confirmQueue(ready.map { it.operationId }, verified)
+                // An add once missing and now queued keeps no stamp.
+                val queued = ready.filterIsInstance<QueueIntent.Add>().map { it.episodeId }.toSet()
+                forgetStamps(ready, queued, MISSING_ON_SERVER)
+                forgetStamps(ready, queued, REFUSED_BY_SERVER)
                 return true
             }
             // Queued under another id: the server merged the episode and queued the merged one.
@@ -374,16 +500,75 @@ class SyncEngine(
             val orphans = deleted.toList()
             if (orphans.isNotEmpty()) {
                 orphans.forEach { api.removeQueued(session, it) }
-                repository.deadLetterQueueIntents(
-                    ready.filter { intent -> intent is QueueIntent.Add && intent.episodeId in orphans },
-                    SyncFailure.PERMANENT,
-                    EPISODE_DELETED,
-                )
+                rechecking += orphans
+                missingFromServer(ready, orphans.toSet())
                 return@repeat
             }
             // Otherwise another client edited the queue in between: retry on a fresh read.
         }
         throw SyncCallException(SyncFailure.TRANSIENT, excerpt = "queue changed concurrently")
+    }
+
+    /** False when the server refuses the episode with 404 (0.9.2: not in the user's podcasts). */
+    private fun queuePodOrRefused(session: AuthSession, episodeId: Int): Boolean = try {
+        api.queuePod(session, episodeId)
+        true
+    } catch (error: SyncCallException) {
+        if (error.httpCode != 404) throw error
+        false
+    }
+
+    /**
+     * Adds of [ids] the server neither queued nor knows for this user. A 404 says «not in your
+     * podcasts now», not «deleted» (0.9.2 `require_episode_owner`); 11.12.2026 one pass called an
+     * existing episode deleted. So the first sighting is stamped and the add waits; only a sighting
+     * [MISSING_CONFIRM_AFTER_MS] later, across restarts, moves it to the dead letter as [EPISODE_DELETED].
+     */
+    private suspend fun missingFromServer(ready: List<QueueIntent>, ids: Set<Int>) {
+        val now = repository.wallTimeMs()
+        val confirmed = addsDueAfter(ready, ids, MISSING_ON_SERVER, now, MISSING_CONFIRM_AFTER_MS)
+        if (confirmed.isEmpty()) return
+        repository.deadLetterQueueIntents(confirmed, SyncFailure.PERMANENT, EPISODE_DELETED)
+        confirmed.forEach { marks.forget(MISSING_ON_SERVER + it.operationId) }
+    }
+
+    /**
+     * Adds the server refuses although the episode's metadata answers. They are tried on every pass,
+     * and after [REFUSED_GIVE_UP_AFTER_MS] go to the dead letter as [QUEUE_REFUSED], so a stuck add
+     * cannot hold the rest of the queue forever.
+     */
+    private suspend fun refusedButExisting(ready: List<QueueIntent>, ids: Set<Int>) {
+        val now = repository.wallTimeMs()
+        val given = addsDueAfter(ready, ids, REFUSED_BY_SERVER, now, REFUSED_GIVE_UP_AFTER_MS)
+        if (given.isEmpty()) return
+        repository.deadLetterQueueIntents(given, SyncFailure.PERMANENT, QUEUE_REFUSED)
+        given.forEach { marks.forget(REFUSED_BY_SERVER + it.operationId) }
+    }
+
+    /** Adds of [ids] first stamped at least [afterMs] ago; others get a stamp. A day-old stamp starts over. */
+    private fun addsDueAfter(ready: List<QueueIntent>, ids: Set<Int>, prefix: String, now: Long, afterMs: Long): List<QueueIntent.Add> =
+        ready.filterIsInstance<QueueIntent.Add>().filter { it.episodeId in ids }.filter { add ->
+            val key = prefix + add.operationId
+            val since = marks.stampedAt(key)?.takeIf { now - it < STAMP_STALE_AFTER_MS }
+            if (since == null) marks.stamp(key, now)
+            since != null && now - since >= afterMs
+        }
+
+    private fun forgetStamps(ready: List<QueueIntent>, ids: Set<Int>, prefix: String) {
+        ready.filterIsInstance<QueueIntent.Add>().filter { it.episodeId in ids }
+            .map { prefix + it.operationId }.filter { marks.stampedAt(it) != null }.forEach(marks::forget)
+    }
+
+    /**
+     * Operation ids of [intents] (in queue order) that wait with the adds of [rechecking]: the first
+     * such add and everything after it. Positions are relative (FIRST, LAST, AFTER), so a later intent
+     * sent alone would land in another place, or be confirmed against a queue without that episode
+     * and lost (reviews of 14.12.2026, P0: the user's order and newest intent win).
+     */
+    private fun heldBehind(intents: List<QueueIntent>, rechecking: Set<Int>): Set<String> {
+        val first = intents.indexOfFirst { it is QueueIntent.Add && it.episodeId in rechecking }
+        if (first < 0) return emptySet()
+        return intents.drop(first).mapTo(mutableSetOf()) { it.operationId }
     }
 
     /** Ids an intent refers to other than the one it adds: subjects of REMOVE/MOVE, AFTER anchors. */
@@ -396,10 +581,15 @@ class SyncEngine(
 
     // --- Saved episodes and subscriptions (§7) ---
 
-    private suspend fun deliverSaved(session: AuthSession, failures: MutableMap<String, SyncFailure>) {
+    /** Returns true when something was left to its backoff. */
+    private suspend fun deliverSaved(session: AuthSession, failures: MutableMap<String, SyncFailure>): Boolean {
+        var held = false
         for (item in repository.pendingSaved()) {
             val aggregate = "saved:${item.episodeId}"
-            if (!repository.isReady(aggregate)) continue
+            if (!repository.isReady(aggregate)) {
+                held = true
+                continue
+            }
             lock(aggregate).withLock {
                 try {
                     if (item.desiredSaved) {
@@ -412,18 +602,24 @@ class SyncEngine(
                 } catch (error: SyncCallException) {
                     failures[aggregate] = handle(session, aggregate, error) { category, reason ->
                         repository.deadLetterOutboxRow(aggregate, item.episodeId.toString(), item.sequence, category, reason) {
-                            repository.confirmSaved(item.episodeId, item.sequence)
+                            repository.dropSaved(item.episodeId, item.sequence)
                         }
                     }
                 }
             }
         }
+        return held
     }
 
-    private suspend fun deliverPodcastRemovals(session: AuthSession, failures: MutableMap<String, SyncFailure>) {
+    /** Returns true when something was left to its backoff. */
+    private suspend fun deliverPodcastRemovals(session: AuthSession, failures: MutableMap<String, SyncFailure>): Boolean {
+        var held = false
         for (item in repository.pendingPodcastRemovals()) {
             val aggregate = "podcast:${item.podcastId}"
-            if (!repository.isReady(aggregate)) continue
+            if (!repository.isReady(aggregate)) {
+                held = true
+                continue
+            }
             lock(aggregate).withLock {
                 try {
                     api.removePodcast(session, item.podcastId)
@@ -438,9 +634,320 @@ class SyncEngine(
                 }
             }
         }
+        return held
     }
 
-    private suspend fun pullQueue(session: AuthSession) {
+    // --- «Not listening» (§7.1) ---
+
+    /**
+     * The label text changed in the settings. Until the server has it, neither choices nor the list move:
+     * by the new name the episodes would look unmarked. Returns false while it waits.
+     */
+    private suspend fun renameHiddenLabel(session: AuthSession, failures: MutableMap<String, SyncFailure>): Boolean {
+        var sent = repository.hiddenLabel() ?: return true
+        val from = sent.renameFrom ?: return true
+        if (!keepsHiddenEpisodes(repository.serverVersion()) || !repository.isReady(HIDDEN_LABEL_RENAME)) return false
+        var old: ServerLabel? = null
+        return try {
+            val labels = api.labels(session)
+            old = if (from == HIDDEN_LABEL_UNSEEN) labels.named(defaultHiddenLabelNames) else labels.firstOrNull { it.id == from }
+            // Its id is kept before the request: by the new name it could not be found again.
+            if (from == HIDDEN_LABEL_UNSEEN && old != null) sent = repository.foundHiddenRename(old.id) ?: return false
+            val name = sent.name ?: return true
+            val taken = labels.firstOrNull { it.id != old?.id && it.name.equals(name, ignoreCase = true) }
+            when {
+                old == null -> repository.settleHiddenRename(sent, taken?.id, taken?.name)
+                taken != null -> moveLabelled(session, sent, old, taken)
+                else -> {
+                    if (old.name != name) api.renameLabel(session, old, name)
+                    repository.settleHiddenRename(sent, old.id, null)
+                }
+            }
+            repository.clearFailure(HIDDEN_LABEL_RENAME)
+            hiddenRead = null
+            true
+        } catch (error: SyncCallException) {
+            // Deleted since the list was read: the next pass sees it. A name that stays taken though the
+            // list does not show it (409) is given up after a few attempts, or nothing would be hidden again.
+            val seen = when {
+                error.isLabelGone() || noSuchRoute(error) -> error.asTransient()
+                error.httpCode == 409 -> SyncCallException(SyncFailure.PERMANENT, 409, error.excerpt, cause = error)
+                else -> error
+            }
+            failures[HIDDEN_LABEL_RENAME] = handle(session, HIDDEN_LABEL_RENAME, seen) { _, _ ->
+                repository.settleHiddenRename(sent, old?.id, old?.name)
+            }
+            false
+        }
+    }
+
+    /** The user already has a label with the new name: the episodes go there. The old label stays, empty. */
+    private suspend fun moveLabelled(session: AuthSession, sent: HiddenLabelEntity, from: ServerLabel, to: ServerLabel) {
+        val chunks = api.labelledEpisodes(session).filter { it.labelId == from.id }.map { it.episodeId }.chunked(LABEL_CHUNK)
+        chunks.forEach { ids ->
+            try {
+                api.setLabelled(session, to.id, ids, assigned = true)
+            } catch (error: SyncCallException) {
+                if (!error.isEpisodeGone()) throw error
+                // One of them is deleted and the server refused all: the rest still go.
+                ids.forEach { id ->
+                    try {
+                        api.setLabelled(session, to.id, listOf(id), assigned = true)
+                    } catch (single: SyncCallException) {
+                        if (!single.isEpisodeGone()) throw single
+                    }
+                }
+            }
+        }
+        // All of them are there, so an interruption below loses nothing: the old label is not ours any more.
+        repository.settleHiddenRename(sent, to.id, to.name, moved = true)
+        try {
+            chunks.forEach { ids -> api.setLabelled(session, from.id, ids, assigned = false) }
+        } catch (error: SyncCallException) {
+            onError(HIDDEN_LABEL_RENAME, error)
+        }
+    }
+
+    private fun List<ServerLabel>.named(names: Collection<String>) =
+        names.firstNotNullOfOrNull { name -> firstOrNull { it.name.equals(name, ignoreCase = true) } }
+
+    /** Returns true when something was left for later. */
+    private suspend fun deliverHidden(session: AuthSession, generation: Int, failures: MutableMap<String, SyncFailure>): Boolean {
+        val pending = repository.pendingHidden()
+        if (pending.isEmpty()) return false
+        hiddenRead = null
+        // The choice waits for a server that can keep it; the pass has nothing left to do for it.
+        if (!keepsHiddenEpisodes(repository.serverVersion())) return false
+        var held = false
+        // As stored once the server's list was read; null means read it again.
+        var label: HiddenLabelEntity? = null
+        for (listed in pending) {
+            val aggregate = "hidden:${listed.episodeId}"
+            if (!repository.isReady(aggregate)) {
+                held = true
+                continue
+            }
+            // Another pass may have delivered a newer choice since the list was read.
+            val item = repository.hiddenChoice(listed.episodeId)?.takeIf { it.dirty } ?: continue
+            try {
+                // Another text chosen meanwhile: the rest belongs to that label, and the next pass knows it.
+                var to = label ?: findHiddenLabel(session, generation)?.also { label = it } ?: return true
+                if (item.hidden) {
+                    if (to.labelId == null) to = createHiddenLabel(session, generation, to)?.also { label = it } ?: return true
+                    api.setLabelled(session, requireNotNull(to.labelId), listOf(item.episodeId), assigned = true)
+                    api.dismissFromInbox(session, listOf(item.episodeId))
+                } else {
+                    to.labelId?.let { api.unlabel(session, it, item.episodeId) }
+                    if (!repository.inbox.dismissedSince(item.episodeId, item.intentCounter)) api.restoreToInbox(session, listOf(item.episodeId))
+                }
+                if (!repository.confirmHidden(item.episodeId, item.intentCounter, to)) {
+                    held = true
+                    label = null
+                }
+                repository.clearFailure(aggregate)
+            } catch (error: SyncCallException) {
+                // Deleted by another client between the two calls, or the server lost its labels: it waits.
+                val labelGone = error.isLabelGone() || noSuchRoute(error)
+                failures[aggregate] = handle(session, aggregate, if (labelGone) error.asTransient() else error) { category, reason ->
+                    repository.deadLetterOutboxRow(aggregate, item.episodeId.toString(), item.intentCounter, category, reason) {
+                        repository.dropHidden(item.episodeId, item.intentCounter)
+                    }
+                }
+                // Without the label nothing else gets through either: no request per episode. A failure of
+                // this episode alone does not stop the others (S15).
+                if (labelGone || label == null || (item.hidden && label?.labelId == null)) return true
+            }
+        }
+        return held
+    }
+
+    private fun PinePodsSyncApi.unlabel(session: AuthSession, labelId: Int, episodeId: Int) = try {
+        setLabelled(session, labelId, listOf(episodeId), assigned = false)
+    } catch (error: SyncCallException) {
+        if (!error.isLabelGone()) throw error else Unit // the label took its marks with it
+    }
+
+    /** The server puts its error class first: «Not found: Label not found» (error.rs at aea1609). */
+    private fun SyncCallException.isLabelGone() = httpCode == 404 && excerpt.orEmpty().endsWith(LABEL_GONE)
+
+    private fun SyncCallException.isEpisodeGone() = httpCode == 404 && EPISODE_GONE.containsMatchIn(excerpt.orEmpty())
+
+    private fun SyncCallException.asTransient() = SyncCallException(SyncFailure.TRANSIENT, httpCode, excerpt, cause = this)
+
+    /** A server put back to an older version while the app runs: its version is read again, the choice waits. */
+    private fun noSuchRoute(error: SyncCallException): Boolean {
+        val missing = error.httpCode == 404 && !error.isLabelGone() && !error.isEpisodeGone()
+        if (missing) serverSettingsReadAt = null
+        return missing
+    }
+
+    /** Our label by its name, then by the id this device remembers, for a label renamed elsewhere (DEC-092). */
+    private suspend fun findHiddenLabel(session: AuthSession, generation: Int): HiddenLabelEntity? {
+        val own = repository.hiddenLabel()
+        val labels = api.labels(session)
+        val found = labels.named(own?.name?.let(::listOf) ?: defaultHiddenLabelNames) ?: labels.firstOrNull { it.id == own?.labelId }
+        return repository.rememberHiddenLabel(generation, own, found?.id, found?.name)
+    }
+
+    private suspend fun createHiddenLabel(session: AuthSession, generation: Int, own: HiddenLabelEntity): HiddenLabelEntity? = try {
+        val name = own.name ?: defaultHiddenLabelName()
+        repository.rememberHiddenLabel(generation, own, api.createLabel(session, name, HIDDEN_LABEL_COLOR), name)
+    } catch (error: SyncCallException) {
+        // Another device made it since the list was read.
+        if (error.httpCode != 409) throw error
+        findHiddenLabel(session, generation).also { if (it != null && it.labelId == null) throw error }
+    }
+
+    private suspend fun pullHidden(
+        session: AuthSession,
+        generation: Int,
+        account: String,
+        failures: MutableMap<String, SyncFailure>,
+    ) {
+        if (!keepsHiddenEpisodes(repository.serverVersion())) return
+        val chosen = repository.hiddenLabel()?.name
+        val now = SystemClock.elapsedRealtime()
+        if (hiddenRead?.let { it.account == account && it.labelName == chosen && now - it.atElapsedMs < hiddenReadEveryMs } == true) return
+        try {
+            val ticket = repository.reserveTicket()
+            val labelled = api.labelledEpisodes(session)
+            val label = if (labelled.isEmpty()) null else findHiddenLabel(session, generation) ?: return
+            val ours = labelled.filter { it.labelId == label?.labelId }.mapTo(mutableSetOf()) { it.episodeId }
+            if (repository.observeHidden(generation, ticket, ours)) hiddenRead = HiddenRead(now, account, repository.hiddenLabel()?.name)
+        } catch (error: SyncCallException) {
+            if (error.failure == SyncFailure.AUTH) throw AuthStop()
+            // A server put back to an older version has no labels; that is not a failed pass.
+            if (!noSuchRoute(error)) {
+                failures[HIDDEN_READ] = if (error.failure == SyncFailure.AUTH_SUSPECT) SyncFailure.TRANSIENT else error.failure
+            }
+            onError(HIDDEN_READ, error)
+        }
+    }
+
+    // --- Inbox (§7.2) ---
+
+    /**
+     * Returns true when something was left for later. Stops when the data of this account is gone: what
+     * waits then was chosen in the next one, and [session] is not its session.
+     */
+    private suspend fun deliverInbox(session: AuthSession, generation: Int, identity: AccountIdentity, failures: MutableMap<String, SyncFailure>): Boolean {
+        val inbox = repository.inbox
+        if (inbox.pendingDismissals().isEmpty() && inbox.pendingPodcasts().isEmpty()) return false
+        // The choice waits for a server that can keep it; the pass has nothing left to do for it.
+        if (!keepsInbox(repository.serverVersion())) return false
+        var held = false
+        // Something that may come back is not in the list we have.
+        var returned = false
+        if (repository.isReady(INBOX)) {
+            // «Not listening» writes to the same list on the server, so the two never overlap.
+            lock(DISMISSALS).withLock {
+                for ((dismissed, rows) in inbox.pendingDismissals().groupBy { it.dismissed }) {
+                    for (listed in rows.chunked(INBOX_CHUNK)) {
+                        // A choice made during the requests before this one counts instead.
+                        val chunk = inbox.pendingDismissals().toSet().let { now -> listed.filter { it in now } }
+                        if (chunk.isEmpty()) continue
+                        if (generation != repository.databaseGeneration) return true
+                        try {
+                            val ids = chunk.map { it.episodeId }
+                            if (dismissed) api.dismissFromInbox(session, ids) else api.restoreToInbox(session, ids)
+                            inbox.confirmDismissals(chunk, generation)
+                            repository.clearFailure(INBOX)
+                            returned = returned || !dismissed
+                        } catch (error: SyncCallException) {
+                            if (generation != repository.databaseGeneration) return true
+                            if (inboxGone(session, error)) return@withLock
+                            failures[INBOX] = handle(session, INBOX, error) { category, reason ->
+                                val key = chunk.singleOrNull()?.episodeId?.toString().orEmpty()
+                                repository.deadLetterOutboxRow(INBOX, key, chunk.maxOf { it.intentCounter }, category, reason) { inbox.dropDismissals(chunk) }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            held = true
+        }
+        for (listed in inbox.pendingPodcasts()) {
+            val aggregate = "podcast-inbox:${listed.podcastId}"
+            if (!repository.isReady(aggregate)) {
+                held = true
+                continue
+            }
+            lock(aggregate).withLock {
+                // Another pass may have delivered a newer choice since the list was read.
+                val item = inbox.pendingPodcast(listed.podcastId) ?: return@withLock
+                if (generation != repository.databaseGeneration) return true
+                try {
+                    api.setPodcastInbox(session, item.podcastId, item.shown)
+                    inbox.confirmPodcast(item, generation)
+                    repository.clearFailure(aggregate)
+                    returned = returned || item.shown
+                } catch (error: SyncCallException) {
+                    if (generation != repository.databaseGeneration) return true
+                    if (inboxGone(session, error)) return@withLock
+                    failures[aggregate] = handle(session, aggregate, error) { category, reason ->
+                        repository.deadLetterOutboxRow(aggregate, item.podcastId.toString(), item.intentCounter, category, reason) { inbox.dropPodcast(item) }
+                    }
+                }
+            }
+        }
+        if (returned && inbox.isLoaded()) pullInbox(session, identity)
+        return held
+    }
+
+    /** A server put back to an older version while the app runs has no such route: the choices wait for it (§7.2). */
+    private suspend fun inboxGone(session: AuthSession, error: SyncCallException): Boolean {
+        if (error.httpCode != 404) return false
+        serverSettingsReadAt = null
+        refreshServerSettings(session)
+        return !keepsInbox(repository.serverVersion())
+    }
+
+    /**
+     * Reads the inbox for a screen or the offline copy. Null when the list is here or the server has no
+     * inbox, otherwise why it was not read: the last list stays. Reads its own list only: a pass runs
+     * every few seconds of playback, and the inbox may take several pages.
+     */
+    suspend fun refreshInbox(): SyncFailure? = withInbox { current, identity -> pullInbox(current, identity) }
+
+    /** Reads whether the podcast's episodes come to the inbox; a choice waiting here stays. */
+    suspend fun refreshPodcastInbox(podcastId: Int): SyncFailure? = withInbox { current, identity ->
+        inboxRead {
+            val ticket = repository.reserveTicket()
+            repository.inbox.observePodcastInbox(ticket, identity.fingerprint, podcastId, api.podcastInbox(current, podcastId))
+        }
+    }
+
+    private suspend fun withInbox(read: suspend (AuthSession, AccountIdentity) -> SyncFailure?): SyncFailure? = withContext(Dispatchers.IO) {
+        val current = session() ?: return@withContext null
+        val identity = AccountIdentity.of(current)
+        if (repository.checkAccount(identity.fingerprint, identity.origin, identity.userId) == SyncRepository.AccountCheck.QUARANTINE) {
+            return@withContext null
+        }
+        try {
+            refreshServerSettings(current)
+        } catch (_: AuthStop) {
+            return@withContext SyncFailure.AUTH
+        }
+        if (keepsInbox(repository.serverVersion())) read(current, identity) else null
+    }
+
+    private suspend fun pullInbox(session: AuthSession, identity: AccountIdentity): SyncFailure? = inboxRead {
+        val ticket = repository.reserveTicket()
+        repository.inbox.observeInbox(ticket, identity.fingerprint, api.inbox(session))
+    }
+
+    private suspend fun inboxRead(read: suspend () -> Unit): SyncFailure? = try {
+        read()
+        null
+    } catch (error: SyncCallException) {
+        if (error.httpCode == 404) serverSettingsReadAt = null
+        onError(INBOX_READ, error)
+        // One suspicious answer to a read is no reason to ask for a new sign-in (as for the queue).
+        if (error.failure == SyncFailure.AUTH_SUSPECT) SyncFailure.TRANSIENT else error.failure
+    }
+
+    private suspend fun pullQueue(session: AuthSession, failures: MutableMap<String, SyncFailure>) {
         try {
             val ticket = repository.reserveTicket()
             val rows = api.queue(session)
@@ -453,18 +960,25 @@ class SyncEngine(
             }
         } catch (error: SyncCallException) {
             if (error.failure == SyncFailure.AUTH) throw AuthStop()
+            // With nothing to send this is the only sign that the server is away (BL-059).
+            // One suspicious answer to a read is no reason to ask for a new sign-in.
+            failures[QUEUE_READ] = if (error.failure == SyncFailure.AUTH_SUSPECT) SyncFailure.TRANSIENT else error.failure
+            onError(QUEUE_READ, error)
         }
     }
 
-    // Once per run of the app: the version was never read again once auto-complete was saved, and the
-    // request went without its key (401), so Settings showed a dash (user, 13.11.2026; DEC-069 audit).
+    // Once an hour, so a server updated under a running app is noticed (BL-071). Earlier the version was
+    // never read again once auto-complete was saved, and the request went without its key (401), so Settings showed a dash (user, 13.11.2026; DEC-069 audit).
     private suspend fun refreshServerSettings(session: AuthSession) {
-        if (serverSettingsRead && repository.autoCompleteSeconds() != null) return
+        val fresh = serverSettingsReadAt?.let { SystemClock.elapsedRealtime() - it < SETTINGS_FRESH_MS } == true
+        if (fresh && repository.autoCompleteSeconds() != null && repository.serverVersion() != null) return
         runCatching { api.autoCompleteSeconds(session) }.onSuccess { seconds ->
-            repository.saveServerSettings(seconds, api.version(session) ?: repository.serverVersion())
-            serverSettingsRead = true
+            val version = api.version(session)
+            repository.saveServerSettings(seconds, version ?: repository.serverVersion())
+            if (version != null) serverSettingsReadAt = SystemClock.elapsedRealtime()
         }.onFailure { error ->
             if (error is SyncCallException && error.failure == SyncFailure.AUTH) throw AuthStop()
+            onError("server settings", error)
         }
     }
 
@@ -526,22 +1040,36 @@ class SyncEngine(
     private class AuthStop : Exception()
 
     /** PinePods 0.9.1 introduced EpisodeIDAliases; an unknown version is treated as able to merge. */
-    internal fun mergesIds(version: String?): Boolean {
-        val parts = version?.trim()?.removePrefix("v")?.split('.')?.map { it.takeWhile(Char::isDigit).toIntOrNull() }
-            ?: return true
-        val major = parts.getOrNull(0) ?: return true
-        val minor = parts.getOrNull(1) ?: 0
-        val patch = parts.getOrNull(2) ?: 0
-        return major > 0 || minor > 9 || (minor == 9 && patch >= 1)
-    }
+    internal fun mergesIds(version: String?): Boolean = serverAtLeast(version, 9, 1) ?: true
 
     companion object {
-        /** The server's settings and version were read in this run of the app. */
+        /** When the server's settings and version were read in this run of the app. */
         @Volatile
-        private var serverSettingsRead = false
+        private var serverSettingsReadAt: Long? = null
+        private const val SETTINGS_FRESH_MS = 60L * 60 * 1_000
+        private const val HIDDEN_READ_EVERY_MS = 60_000L
 
         const val QUEUE = "queue"
+        const val INBOX = "inbox"
+
+        /** The server takes at most 5000 episodes at a time. */
+        private const val INBOX_CHUNK = 1_000
+
+        /** The lock of everything that hides or dismisses episodes: the label, its rename and the inbox. */
+        private const val DISMISSALS = "dismissals"
+        private const val HIDDEN_LABEL_RENAME = "hidden label"
+        private const val LABEL_CHUNK = 500
+        private const val LABEL_GONE = "Label not found"
+        private val EPISODE_GONE = Regex("Episode \\d+ not found")
         private const val DOWNLOAD_IDS_CHECK = "download-ids-merged:"
+        private const val MISSING_ON_SERVER = "queue-missing:"
+
+        /** How long an add must stay missing before it counts as deleted: past a server hiccup. */
+        internal const val MISSING_CONFIRM_AFTER_MS = 5L * 60 * 1_000
+        private const val REFUSED_BY_SERVER = "queue-refused:"
+        internal const val REFUSED_GIVE_UP_AFTER_MS = 30L * 60 * 1_000
+        private const val STAMP_STALE_AFTER_MS = 24L * 60 * 60 * 1_000
+        const val QUEUE_REFUSED = "QUEUE_REFUSED"
         private const val DOWNLOAD_IDS_PER_PASS = 8
         private const val DOWNLOAD_ID_ATTEMPTS = 3
         const val CONFLICT_AHEAD = "CONFLICT_AHEAD"

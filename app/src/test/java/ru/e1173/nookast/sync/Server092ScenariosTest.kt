@@ -288,6 +288,236 @@ class Server092ScenariosTest {
         assertEquals(setOf(4), phone.downloads)
     }
 
+    // --- An added episode the server does not show (CYCLE-1.2.8 §1.6) ---
+
+    @Test
+    fun deletedEpisodeAnswers404ToQueuePodAndDoesNotHoldUpTheRestOfTheQueue() = runBlocking {
+        val phone = device("phone")
+        phone.add(5)
+        phone.add(6)
+        server.deleteEpisode(5)
+
+        phone.sync()
+        // 0.9.2 refuses queue_pod for an episode outside the user's podcasts: the rest still goes.
+        assertEquals(listOf(6), server.queueIds())
+        assertEquals("one pass is not proof of a deletion", 0, phone.repository.deadLetterCount())
+
+        phone.wallMs += 6 * 60_000L
+        phone.sync()
+        assertEquals(1, phone.repository.deadLetterCount())
+        assertEquals(0, phone.pendingCount())
+        assertEquals(listOf(6), server.queueIds())
+    }
+
+    @Test
+    fun aMomentary404IsNotTakenForADeletedEpisode() = runBlocking {
+        val phone = device("phone")
+        phone.add(5)
+        // The user's case of 11.12: the episode exists, yet one pass saw it missing.
+        server.failNext("/api/data/queue_pod", Fault.Status(404, """{"detail":"Episode not found"}""", "application/json"))
+        server.failNext(METADATA, Fault.Status(404, """{"detail":"Episode not found"}""", "application/json"))
+
+        phone.sync()
+        phone.wallMs += 6 * 60_000L
+        phone.sync()
+
+        assertEquals(listOf(5), server.queueIds())
+        assertEquals(0, phone.repository.deadLetterCount())
+        assertEquals(0, phone.pendingCount())
+    }
+
+    /** CYCLE-1.2.8 §1.5: a start without network keeps the position the device already had. */
+    @Test
+    fun aStartWithoutNetworkKeepsTheSavedPosition() = runBlocking {
+        val phone = device("phone")
+        phone.listen(5, 0, 880)
+        phone.sync()
+        assertEquals(880, server.episode(5)!!.listenSeconds)
+
+        // A new process with no way to the server: nothing it fails to read may move the position.
+        phone.restartEngine()
+        server.offline = true
+        phone.sync()
+        assertEquals(880L, phone.resumeSeconds(5))
+
+        // Listening offline goes on from there and reaches the server once it answers again.
+        phone.listen(5, 880, 940)
+        server.offline = false
+        phone.elapsedMs += 6 * 60_000L
+        phone.sync()
+        assertEquals(940, server.episode(5)!!.listenSeconds)
+        assertEquals(940L, phone.resumeSeconds(5))
+    }
+
+    @Test
+    fun twoAddsAtTheEndKeepTheirOrderWhenTheFirstIsHeld() = runBlocking {
+        val phone = device("phone")
+        phone.add(7)
+        phone.sync()
+        phone.add(5)
+        phone.add(8)
+        momentary404()
+
+        phone.sync()
+        phone.secondPass()
+
+        assertEquals(listOf(7, 5, 8), server.queueIds())
+        assertEquals(listOf(7, 5, 8), phone.localQueue())
+    }
+
+    @Test
+    fun removingTheAnchorOfAHeldAddWaitsForIt() = runBlocking {
+        val phone = device("phone")
+        phone.add(3)
+        phone.add(7)
+        phone.sync()
+        phone.add(5, index = 1) // after 3
+        phone.remove(3)
+        momentary404()
+
+        phone.sync()
+        phone.secondPass()
+
+        assertEquals(listOf(5, 7), server.queueIds())
+        assertEquals(0, phone.pendingCount())
+    }
+
+    @Test
+    fun anAddTheServerKeepsRefusingGivesUpAfterHalfAnHour() = runBlocking {
+        val phone = device("phone")
+        phone.add(5)
+        repeat(3) { server.failNext("/api/data/queue_pod", Fault.Status(404, """{"detail":"Episode not found"}""", "application/json")) }
+
+        phone.sync()
+        phone.secondPass()
+        assertEquals(0, phone.repository.deadLetterCount())
+        phone.elapsedMs += 31 * 60_000L
+        phone.wallMs += 31 * 60_000L
+        phone.sync()
+
+        assertEquals(1, phone.repository.deadLetterCount())
+        assertEquals(0, phone.pendingCount())
+    }
+
+    // --- Review of 14.12.2026: an add held for a recheck must not let later intents overtake it ---
+
+    private fun momentary404() {
+        server.failNext("/api/data/queue_pod", Fault.Status(404, """{"detail":"Episode not found"}""", "application/json"))
+        server.failNext(METADATA, Fault.Status(404, """{"detail":"Episode not found"}""", "application/json"))
+    }
+
+    private suspend fun SyncDevice.secondPass() {
+        elapsedMs += 6 * 60_000L
+        wallMs += 6 * 60_000L
+        sync()
+    }
+
+    @Test
+    fun aClearAfterAHeldAddStillEmptiesTheQueue() = runBlocking {
+        val phone = device("phone")
+        phone.add(7)
+        phone.sync()
+        phone.add(5)
+        phone.clear()
+        momentary404()
+
+        phone.sync()
+        phone.secondPass()
+
+        // The user cleared the queue after adding 5: the newest intent wins (P0).
+        assertEquals(emptyList<Int>(), server.queueIds())
+        assertEquals(0, phone.pendingCount())
+        assertEquals(0, phone.repository.deadLetterCount())
+    }
+
+    @Test
+    fun aMoveAfterAHeldAddKeepsItsPlace() = runBlocking {
+        val phone = device("phone")
+        phone.add(7)
+        phone.sync()
+        phone.add(5)
+        phone.move(5, 0)
+        momentary404()
+
+        phone.sync()
+        phone.secondPass()
+
+        assertEquals(listOf(5, 7), server.queueIds())
+        assertEquals(0, phone.pendingCount())
+    }
+
+    @Test
+    fun anAddAnchoredOnAHeldAddKeepsItsPlace() = runBlocking {
+        val phone = device("phone")
+        phone.add(7)
+        phone.sync()
+        phone.add(5, index = 0)
+        phone.add(8, index = 1)
+        momentary404()
+
+        phone.sync()
+        phone.secondPass()
+
+        assertEquals(listOf(5, 8, 7), server.queueIds())
+        assertEquals(0, phone.pendingCount())
+    }
+
+    @Test
+    fun aRecheckSoonAfterTheFirstDoesNotDeadLetter() = runBlocking {
+        val phone = device("phone")
+        phone.add(5)
+        server.deleteEpisode(5)
+
+        phone.sync()
+        // The foreground poll comes back in 13 s: too soon to call the episode gone.
+        phone.wallMs += 13_000L
+        phone.sync()
+        assertEquals(0, phone.repository.deadLetterCount())
+
+        phone.secondPass()
+        assertEquals(1, phone.repository.deadLetterCount())
+    }
+
+    @Test
+    fun anExistingEpisodeTheServerRefusesIsRetriedNotDeadLettered() = runBlocking {
+        val phone = device("phone")
+        phone.add(5)
+        // queue_pod says 404 on two passes, yet the episode's metadata answers: not a deletion.
+        repeat(2) { server.failNext("/api/data/queue_pod", Fault.Status(404, """{"detail":"Episode not found"}""", "application/json")) }
+
+        phone.sync()
+        phone.secondPass()
+        assertEquals(0, phone.repository.deadLetterCount())
+
+        phone.secondPass()
+        assertEquals(listOf(5), server.queueIds())
+        assertEquals(0, phone.pendingCount())
+    }
+
+    // --- The price of an addition (PP-06) ---
+
+    @Test
+    fun anAdditionCostsFiveRequestsAndABatchSharesThem() = runBlocking {
+        val phone = device("phone")
+        webQueue(1, 2, 3)
+        phone.sync()
+        suspend fun cost(vararg ids: Int): List<String> {
+            val before = server.calls().size
+            ids.forEach { phone.add(it) }
+            phone.sync()
+            return server.calls().drop(before).map { it.path.substringAfterLast("/") }
+        }
+
+        val read = "get_queued_episodes"
+        // Read, add, the whole order (the server chose its own place), check, and the closing read.
+        assertEquals(listOf(read, "queue_pod", "reorder_queue", read, read), cost(9))
+        // Added within one pass, episodes cost one request more each: 8 for four, not 20.
+        assertEquals(listOf(read) + List(4) { "queue_pod" } + listOf("reorder_queue", read, read), cost(4, 5, 6, 7))
+        // A pass with nothing to send.
+        assertEquals(listOf(read), cost())
+        assertEquals(listOf(3, 2, 1, 9, 4, 5, 6, 7), server.queueIds())
+    }
+
     private companion object {
         const val METADATA = "/api/data/get_episode_metadata"
         const val REORDER = "/api/data/reorder_queue"

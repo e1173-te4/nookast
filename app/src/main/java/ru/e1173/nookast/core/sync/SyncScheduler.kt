@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,17 +18,27 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import ru.e1173.nookast.core.errors.bestEffort
 import ru.e1173.nookast.sync.SyncWorkScheduler
+import ru.e1173.nookast.sync.hasPendingIntents
 
 /** What the UI shows about synchronization (I12). */
 data class SyncStatus(
     val lastSuccessWallMs: Long? = null,
     val lastFailure: SyncFailure? = null,
+    /** Why the last pass could not read the queue: the server did not answer it (BL-059). */
+    val queueFailure: SyncFailure? = null,
     val needsSignIn: Boolean = false,
     val running: Boolean = false,
     /** Another account's data is in the database; the engine waits for the user (§10.3). */
     val quarantined: Boolean = false,
-)
+    /** The last pass met no error only because something undelivered waits for its next attempt. */
+    val held: Boolean = false,
+) {
+    /** The last pass ended well and left nothing behind. */
+    val succeeded: Boolean get() =
+        !running && !held && !quarantined && lastFailure == null && lastSuccessWallMs != null
+}
 
 /**
  * The one owner of synchronization in the process (docs/SYNC.md §9, I7).
@@ -42,6 +53,11 @@ class SyncScheduler(
     private val context: Context,
     private val engine: SyncEngine,
     private val repository: SyncRepository,
+    /** Work outside the repository that still waits for the server: the podcasts' skips. */
+    private val otherPending: () -> Boolean = { false },
+    /** Receives every error the scheduler survives, with the place (BL-052). */
+    private val onError: (String, Throwable) -> Unit = { _, _ -> },
+    private val armInsurance: () -> Unit = { SyncWorkScheduler.armInsurance(context) },
     /** Work that follows a pass and shares its cadence, such as server-download cleanup (DEC-023). */
     private val afterPass: suspend () -> Unit = {},
 ) {
@@ -101,7 +117,7 @@ class SyncScheduler(
         }
         registerNetworkCallback()
         scope.launch {
-            runCatching { engine.checkAccountNow() }
+            reporting("account check", onError) { engine.checkAccountNow() }
             loop()
         }
     }
@@ -119,8 +135,11 @@ class SyncScheduler(
                 withTimeoutOrNull(interval) { trigger.receive() }
             }
             if (suspended) continue
-            runPass()
-            if (!foreground && !playing) armInsuranceIfPending()
+            // The process has one loop: whatever one turn throws, the next one must come.
+            reporting("loop", onError) {
+                runPass()
+                if (!foreground && !playing) armInsuranceIfPending()
+            }
         }
     }
 
@@ -135,8 +154,10 @@ class SyncScheduler(
 
     /** A session was just stored: check whose data the database holds before anything is written. */
     fun onSessionChanged() {
+        // What the old key was refused says nothing about the new session.
+        _status.value = _status.value.copy(needsSignIn = false, lastFailure = null, queueFailure = null)
         scope.launch {
-            runCatching { engine.checkAccountNow() }
+            reporting("account check", onError) { engine.checkAccountNow() }
             requestSync()
         }
     }
@@ -146,31 +167,59 @@ class SyncScheduler(
 
     private suspend fun runPass(): SyncReport? {
         _status.value = _status.value.copy(running = true)
-        val report = runCatching { engine.syncNow() }.getOrNull()
+        val report = try {
+            reporting("pass", onError) { engine.syncNow() }
+        } catch (cancelled: CancellationException) {
+            _status.value = _status.value.copy(running = false)
+            throw cancelled
+        }
         _status.value = when {
             report?.quarantined == true -> _status.value.copy(running = false, quarantined = true)
-            report == null -> _status.value.copy(running = false, lastFailure = SyncFailure.TRANSIENT)
-            report.stoppedBy == SyncFailure.AUTH -> _status.value.copy(running = false, needsSignIn = true, lastFailure = SyncFailure.AUTH)
-            report.failures.isEmpty() -> SyncStatus(lastSuccessWallMs = System.currentTimeMillis())
-            else -> _status.value.copy(running = false, lastFailure = report.failures.values.first())
+            report == null -> _status.value.copy(running = false, lastFailure = SyncFailure.INTERNAL, queueFailure = null)
+            report.stoppedBy == SyncFailure.AUTH -> _status.value.copy(
+                running = false,
+                needsSignIn = true,
+                lastFailure = SyncFailure.AUTH,
+                queueFailure = null,
+            )
+            // The error of the waiting change stays; the server itself has answered.
+            report.held && report.troubles.isEmpty() -> _status.value.copy(
+                running = false,
+                held = true,
+                lastFailure = _status.value.lastFailure?.takeUnless { it == SyncFailure.INTERNAL || it == SyncFailure.AUTH },
+                queueFailure = null,
+                needsSignIn = false,
+                quarantined = false,
+            )
+            report.troubles.isEmpty() -> SyncStatus(lastSuccessWallMs = System.currentTimeMillis())
+            else -> _status.value.copy(
+                running = false,
+                lastFailure = report.troubles.values.first(),
+                queueFailure = report.queueFailure,
+                held = report.held,
+                // The account check at the start of the pass went through.
+                quarantined = false,
+            )
         }
         if (report != null && report.stoppedBy == null && !report.quarantined) {
-            runCatching { withContext(Dispatchers.IO) { afterPass() } }
+            reporting("after pass", onError) { withContext(Dispatchers.IO) { afterPass() } }
         }
         return report
     }
 
     private suspend fun armInsuranceIfPending() {
-        val pending = withContext(Dispatchers.IO) {
-            repository.dirtyProgress(1).isNotEmpty() || repository.queueIntents().isNotEmpty() ||
-                repository.pendingSaved(1).isNotEmpty() || repository.pendingPodcastRemovals(1).isNotEmpty()
+        val pending = reporting("pending check", onError) {
+            withContext(Dispatchers.IO) {
+                repository.hasPendingIntents() || otherPending()
+            }
         }
-        if (pending) SyncWorkScheduler.armInsurance(context)
+        // An unanswered check arms it too: a needless run costs less than an undelivered action.
+        if (pending != false) reporting("insurance", onError) { armInsurance() }
     }
 
     private fun registerNetworkCallback() {
         val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return
-        runCatching {
+        bestEffort {
             connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
                     val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
@@ -178,7 +227,7 @@ class SyncScheduler(
                     if (validated && network != lastValidatedNetwork) {
                         lastValidatedNetwork = network
                         scope.launch {
-                            repository.expireBackoff()
+                            reporting("backoff reset", onError) { repository.expireBackoff() }
                             requestSync()
                         }
                     }

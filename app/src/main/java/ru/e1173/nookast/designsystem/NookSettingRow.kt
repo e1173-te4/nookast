@@ -6,21 +6,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 
 /**
@@ -68,45 +61,3 @@ fun NookSettingRow(
 fun NookRowDivider(modifier: Modifier = Modifier) {
     HorizontalDivider(modifier = modifier.padding(vertical = NookSpacing.s), color = MaterialTheme.colorScheme.outlineVariant)
 }
-
-/**
- * A menu item whose glyph sits in a tinted disc (the podcast gear menu): disc 30 dp, 38 in large
- * controls; glyph 17 / 21; row at least 48 / 72 dp tall. [glyph] defaults to [icon] in the accent.
- */
-@Composable
-fun NookDiscMenuItem(
-    text: String,
-    onClick: () -> Unit,
-    largeControls: Boolean,
-    icon: ImageVector? = null,
-    glyph: (@Composable () -> Unit)? = null,
-) {
-    val disc = if (largeControls) DISC_LARGE else DISC
-    DropdownMenuItem(
-        text = { Text(text, style = NookType.rowTitle) },
-        leadingIcon = {
-            Surface(modifier = Modifier.size(disc), shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
-                Box(contentAlignment = Alignment.Center) {
-                    when {
-                        glyph != null -> glyph()
-                        icon != null -> Icon(
-                            icon,
-                            contentDescription = null,
-                            modifier = Modifier.size(if (largeControls) GLYPH_LARGE else GLYPH),
-                            tint = LocalNookastColors.current.accentText,
-                        )
-                    }
-                }
-            }
-        },
-        onClick = onClick,
-        modifier = Modifier.heightIn(min = if (largeControls) ROW_LARGE else ROW),
-    )
-}
-
-private val DISC = 30.dp
-private val DISC_LARGE = 38.dp
-private val GLYPH = 17.dp
-private val GLYPH_LARGE = 21.dp
-private val ROW = 48.dp
-private val ROW_LARGE = 72.dp

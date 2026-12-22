@@ -17,6 +17,7 @@ import androidx.compose.material3.SliderState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -67,13 +68,15 @@ fun NookSlider(
     val haptics = rememberNookHaptics()
     // A tick per twentieth of the range (design audit 4.4: the slider's step).
     val stepOf = { v: Float -> (((v - valueRange.start) / (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f)) * SLIDER_TICKS).toInt() }
+    val state = remember(valueRange) { SliderState(value, trackRange = valueRange) }
+    // The caller owns the value; the state only carries it to the track.
+    state.value = value
     Slider(
-        value = value,
+        state = state,
         onValueChange = { next ->
             if (stepOf(next) != stepOf(value)) haptics.tick()
             onValueChange(next)
         },
-        valueRange = valueRange,
         modifier = modifier,
         enabled = enabled,
         onValueChangeFinished = onValueChangeFinished,
@@ -86,8 +89,8 @@ fun NookSlider(
 @Composable
 private fun NookSliderTrack(state: SliderState) {
     val colors = LocalNookastColors.current
-    val span = state.valueRange.endInclusive - state.valueRange.start
-    val fraction = if (span <= 0f) 0f else ((state.value - state.valueRange.start) / span).coerceIn(0f, 1f)
+    val span = state.trackRange.endInclusive - state.trackRange.start
+    val fraction = if (span <= 0f) 0f else ((state.value - state.trackRange.start) / span).coerceIn(0f, 1f)
     Box(Modifier.fillMaxWidth().height(4.dp).background(colors.track, CircleShape)) {
         Box(Modifier.fillMaxWidth(fraction).fillMaxSize().background(colors.accent, CircleShape))
     }

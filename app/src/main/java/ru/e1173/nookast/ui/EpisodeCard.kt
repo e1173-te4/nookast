@@ -121,6 +121,7 @@ internal fun EpisodeCardScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalNookastColors.current
+    val hiding = LocalHiddenEpisodes.current
     val scroll = rememberScrollState()
     val title = cleanEpisodeTitle(entry.episodeTitle.orEmpty())
     val description = entry.descriptionOrCached(podcastDetails)
@@ -161,6 +162,7 @@ internal fun EpisodeCardScreen(
                             } else {
                                 add(EpisodeMenuItem(stringResource(R.string.mark_played_action), actions.onMarkPlayed))
                             }
+                            addHiddenItems(hiding.onHide(entry.episodeId), hiding.onRestore(entry.episodeId))
                             if (!entry.podcastName.isNullOrBlank()) {
                                 add(EpisodeMenuItem(stringResource(R.string.episode_card_go_to_podcast), actions.onOpenPodcast))
                             }
@@ -213,7 +215,7 @@ internal fun EpisodeCardScreen(
                             listOfNotNull(
                                 episodeMetaLine(entry.episodeId, entry.episodeTitle.orEmpty(), entry.publishedAt).takeIf(String::isNotBlank),
                                 length,
-                            ).joinToString(" • ").uppercase(),
+                            ).joinToString(META_SEPARATOR).uppercase(),
                             style = ru.e1173.nookast.designsystem.NookType.label.scaled(scale).copy(letterSpacing = 0.06.em),
                             color = colors.textSecondary,
                             textAlign = TextAlign.Center,
@@ -546,7 +548,7 @@ private fun MoreEpisodes(podcast: String, episodes: List<QueueListEntry>, scale:
                     val meta = listOfNotNull(
                         episode.publishedAt?.takeIf(String::isNotBlank)?.let { listDate(it, locale) },
                         episode.durationSeconds?.takeIf { it > 0 }?.let { minutesLabel((it / 60).coerceAtLeast(1)) },
-                    ).joinToString(" • ")
+                    ).joinToString(META_SEPARATOR)
                     if (meta.isNotEmpty()) {
                         Text(meta.uppercase(), style = ru.e1173.nookast.designsystem.NookType.meta.scaled(scale), color = colors.textSecondary, maxLines = 1)
                     }
@@ -601,7 +603,7 @@ internal fun EpisodeCardRoute(
     }
     val details = queueState.podcastDetails[episodeId]
     val saved = queueState.savedEpisodeOverrides[episodeId]
-        ?: queueState.dashboard?.savedEpisodes?.any { it.episodeId == episodeId } ?: false
+        ?: queueState.dashboard?.savedEpisodeIds?.contains(episodeId) ?: false
     // The freshest progress: the queue's row when the episode is queued.
     val shown = queueState.entries.firstOrNull { it.episodeId == episodeId }?.let { queued ->
         queued.copy(description = queued.description?.takeIf(String::isNotBlank) ?: entry.description)
@@ -619,12 +621,13 @@ internal fun EpisodeCardRoute(
     }
     val chapters = remember(sourceChapters, description, resources) { episodeChapterList(sourceChapters, description, resources) }
     val livePosition = LocalPlaybackPosition.current
-    val moreEpisodes = remember(details, episodeId) {
+    val hiddenIds = LocalHiddenEpisodes.current.ids
+    val moreEpisodes = remember(details, episodeId, hiddenIds) {
         val episodes = details?.recentEpisodes.orEmpty()
         val self = episodes.indexOfFirst { it.episodeId == episodeId }
         // The episodes after this one in the feed first, then the newer ones.
         (episodes.drop(self + 1) + episodes.take(self.coerceAtLeast(0)))
-            .filter { it.episodeId != episodeId }
+            .filter { it.episodeId != episodeId && it.episodeId !in hiddenIds }
             .take(MORE_EPISODES)
             .mapIndexed { index, episode -> episode.toQueueEntry(index, details?.name.orEmpty(), details?.artworkUrl.orEmpty()) }
     }

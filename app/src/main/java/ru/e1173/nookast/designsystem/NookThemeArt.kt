@@ -210,8 +210,8 @@ private inline fun settle(motion: ThemeMotion, period: Float, value: (Float) -> 
 /**
  * The theme's timeline track over this element (the timeline row), the track centred vertically:
  * chapter segments with 4 dp gaps (laid out at their real time positions, so the fill ends at the
- * thumb's centre), the passed part and the theme's decoration. Autumn is the track as it was before
- * DEC-061 and never moves.
+ * thumb's centre), the passed part and the theme's decoration. Autumn has the shape it had
+ * before DEC-061 and never moves.
  */
 internal fun Modifier.themedTimeline(
     palette: ThemePalette,
@@ -264,7 +264,7 @@ private inline fun DrawScope.straightTrack(t: TrackGeometry, thickness: Float, o
         val from = t.spans[i]
         val to = t.spans[i + 1]
         val segment = Size(to - from, thickness)
-        drawRoundRect(t.colors.track, Offset(from, top), segment, radius)
+        drawRoundRect(t.colors.timelineTrack, Offset(from, top), segment, radius)
         if (outline && t.colors.isDark) drawRoundRect(t.colors.divider.scaleAlpha(0.5f), Offset(from, top), segment, radius, style = t.outline)
         if (t.thumbX > from) fill(from, t.thumbX.coerceAtMost(to))
         i += 2
@@ -281,7 +281,7 @@ private inline fun DrawScope.passedClips(t: TrackGeometry, block: DrawScope.() -
     }
 }
 
-/** Autumn: the track of before DEC-061, unchanged. */
+/** Autumn: the shape of before DEC-061. */
 private fun CacheDrawScope.autumnTrack(t: TrackGeometry): DrawScope.() -> Unit {
     val thickness = 4f * t.unit
     val top = t.cy - thickness / 2f
@@ -351,7 +351,9 @@ private fun CacheDrawScope.signatureTrack(t: TrackGeometry): DrawScope.() -> Uni
     return {
         var i = 0
         while (i < t.spans.size) {
-            drawLine(t.colors.track, Offset(t.spans[i], t.cy), Offset(t.spans[i + 1], t.cy), strokeWidth = 2f * t.unit, cap = StrokeCap.Round)
+            // By day the line starts at the thumb: stronger than before, it would show through the plait.
+            val from = if (t.colors.isDark) t.spans[i] else t.spans[i].coerceAtLeast(t.thumbX)
+            if (t.spans[i + 1] > from) drawLine(t.colors.timelineTrack, Offset(from, t.cy), Offset(t.spans[i + 1], t.cy), strokeWidth = 2f * t.unit, cap = StrokeCap.Round)
             i += 2
         }
         passedClips(t) {
@@ -362,8 +364,8 @@ private fun CacheDrawScope.signatureTrack(t: TrackGeometry): DrawScope.() -> Uni
     }
 }
 
-private val SIGNATURE_LAVENDER = Color(0xFFC9B2F0)
-private val SIGNATURE_PEACH = Color(0xFFFFB497)
+internal val SIGNATURE_LAVENDER = Color(0xFFC9B2F0)
+internal val SIGNATURE_PEACH = Color(0xFFFFB497)
 
 /** Winter: the passed part is frosted: an ice gradient under two drifting lattices of sparkles. */
 private fun CacheDrawScope.winterTrack(t: TrackGeometry, motion: ThemeMotion): DrawScope.() -> Unit {
@@ -371,7 +373,7 @@ private fun CacheDrawScope.winterTrack(t: TrackGeometry, motion: ThemeMotion): D
     val height = 5.3f * unit
     val top = t.cy - height / 2f
     val radius = CornerRadius(height / 2f)
-    val ice = Brush.horizontalGradient(0f to t.colors.accentStrong, 0.7f to t.colors.accent, 1f to WINTER_ICE, startX = 0f, endX = t.thumbX.coerceAtLeast(1f))
+    val ice = Brush.horizontalGradient(0f to t.colors.accentStrong, 0.7f to t.colors.accent, 1f to if (t.colors.isDark) WINTER_ICE else WINTER_ICE_DAY, startX = 0f, endX = t.thumbX.coerceAtLeast(1f))
     val glow = GlowPaint(7.dp.toPx())
     val glowColor = t.colors.accent.copy(alpha = if (t.colors.isDark) 0.53f else 0.33f)
     val periodA = 11.5f * unit
@@ -407,6 +409,9 @@ private fun CacheDrawScope.winterTrack(t: TrackGeometry, motion: ThemeMotion): D
 }
 
 private val WINTER_ICE = Color(0xFFE0F2FE)
+
+/** By day the night ice is the background itself: next to the thumb the passed part looked weaker than the track. */
+internal val WINTER_ICE_DAY = Color(0xFF56B8EA)
 private val WINTER_SPARK = Color(0xCCFFFFFF)
 private val WINTER_SPARK_FAINT = Color(0x99FFFFFF)
 
@@ -544,7 +549,7 @@ private fun CacheDrawScope.beaconTrack(t: TrackGeometry): DrawScope.() -> Unit {
     return {
         var i = 0
         while (i < t.spans.size) {
-            clipRect(left = t.spans[i], top = 0f, right = t.spans[i + 1], bottom = size.height) { drawPath(wave, t.colors.track, style = base) }
+            clipRect(left = t.spans[i], top = 0f, right = t.spans[i + 1], bottom = size.height) { drawPath(wave, t.colors.timelineTrack, style = base) }
             i += 2
         }
         passedClips(t) {

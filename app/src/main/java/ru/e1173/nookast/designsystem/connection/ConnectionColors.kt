@@ -66,6 +66,9 @@ fun readableOn(color: Color, background: Color, target: Float): Color {
     return c
 }
 
+/** The server gone out, on the scheme and in the pill: the copper of an eclipsed moon. */
+fun serverOutCopper(dark: Boolean): Color = if (dark) Color(0xFFC0614E) else Color(0xFFB5523F)
+
 const val FILL_TARGET = 4.6f
 
 /**
@@ -94,14 +97,21 @@ data class ConnectionPalette(
     val onCover: Color,
     /** LO and SD: the secondary colour mixed with the primary 72 : 28, without transparency. */
     val badgeQuiet: Color,
+    /** The card's outline: visible on the dimmed screen around it, day and night. */
+    val edge: Color,
+    /** A server gone out: the copper of the eclipsed moon, 4:1 on the pill. */
+    val copper: Color,
     val dark: Boolean,
 )
 
 fun connectionPalette(colors: NookastColors, coverColor: Color?): ConnectionPalette {
     val dark = colors.isDark
-    val card = colors.surface.compositeOver(colors.background)
+    // The card stands apart from the screen it opens over (wish 11.12.2026: on dark Winter it melted into the
+    // background): a touch of the text colour lifts it at night, and [edge] draws its outline.
+    val card = colors.surface.compositeOver(colors.background).let { if (dark) lerp(it, colors.textPrimary.copy(alpha = 1f), .05f) else it }
     val bad = NookFixedColors.alertCoral(dark)
-    val badText = if (dark) Color(0xFFFF8A80) else Color(0xFFB52E44)
+    // Kept at 4.6:1 on its soft fill over the lifted night card (the lift took Firefly and Beacon to 4.3).
+    val badText = (if (dark) Color(0xFFFF8A80) else Color(0xFFB52E44)).let { raw -> if (dark) readableOnAll(raw, listOf(bad.copy(alpha = .12f).compositeOver(card)), 4.6f) else raw }
     val warn = if (dark) Color(0xFFF2B04A) else Color(0xFFD08A1E)
     val warnText = if (dark) Color(0xFFF6C46F) else Color(0xFF855409)
     val rawCover = coverColor?.copy(alpha = 1f) ?: colors.accent.copy(alpha = 1f)
@@ -150,6 +160,8 @@ fun connectionPalette(colors: NookastColors, coverColor: Color?): ConnectionPale
         coverFill = coverFill,
         onCover = onCover,
         badgeQuiet = lerp(colors.textSecondary.copy(alpha = 1f), colors.textPrimary.copy(alpha = 1f), .28f),
+        edge = colors.textPrimary.copy(alpha = if (dark) .18f else .12f).compositeOver(card),
+        copper = readableOn(serverOutCopper(dark), tileOnCard, 4f),
         dark = dark,
     )
 }

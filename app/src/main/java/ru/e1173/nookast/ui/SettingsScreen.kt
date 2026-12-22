@@ -13,7 +13,6 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.draw.alpha
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -286,10 +285,10 @@ internal fun SettingsScreen(
 /**
  * Settings root in the iOS manner (APK-3.5 review: the screen looked unfinished and one card was
  * darkened): a round back button, a large title and one grouped card of section rows — solid
- * coloured icon tile, title, one-line hint and a chevron, hairlines inset past the icon.
+ * coloured icon tile, title, a hint of up to two lines and a chevron, hairlines inset past the icon.
  */
 @Composable
-private fun PhoneSettingsSectionList(
+internal fun PhoneSettingsSectionList(
     touchTarget: Dp,
     onBack: () -> Unit,
     onSectionSelected: (SettingsSection) -> Unit,
@@ -421,8 +420,7 @@ private fun SettingsSectionRow(
                 text = stringResource(section.descriptionResource),
                 style = ru.e1173.nookast.designsystem.NookType.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                // As many lines as it takes: a limit cut the summaries short on a phone (BL-024).
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
@@ -1533,7 +1531,7 @@ private fun ServerSettingsContent(
         Text(
             text = synchronizationText(queueState, pendingOperations),
             style = ru.e1173.nookast.designsystem.NookType.barTitle,
-            color = if (pendingOperations == 0 && queueState.syncError == null) {
+            color = if (pendingOperations == 0 && !queueState.syncNeedsAttention) {
                 ru.e1173.nookast.designsystem.NookFixedColors.SyncedGreen
             } else {
                 MaterialTheme.colorScheme.tertiary
@@ -1571,6 +1569,8 @@ private fun ServerSettingsContent(
     }
 
     ServerAccountPanel(touchTarget)
+
+    HiddenLabelPanel(touchTarget)
 
     TransferPanel(touchTarget)
 
@@ -1902,13 +1902,14 @@ private fun SettingsSectionGlyph(
 @Composable
 private fun serverAvailabilityText(state: QueueUiState): String = when {
     state.isRefreshing -> stringResource(R.string.settings_connection_checking)
-    state.error == null -> stringResource(R.string.settings_server_available)
+    // An error of the app says nothing about the server.
+    state.error == null || state.error == QueueLoadError.APP -> stringResource(R.string.settings_server_available)
     else -> stringResource(R.string.settings_attention_required)
 }
 
 @Composable
 private fun synchronizationText(state: QueueUiState, pendingOperations: Int): String = when {
-    state.syncError != null -> stringResource(R.string.settings_attention_required)
+    state.syncNeedsAttention -> stringResource(R.string.settings_attention_required)
     pendingOperations > 0 -> stringResource(R.string.settings_sync_pending)
     else -> stringResource(R.string.settings_synchronized)
 }
@@ -1978,6 +1979,7 @@ private fun QueueLoadError.stringResource(): Int = when (this) {
     QueueLoadError.NETWORK -> R.string.queue_error_network
     QueueLoadError.SERVER -> R.string.queue_error_server
     QueueLoadError.INVALID_RESPONSE -> R.string.queue_error_invalid_response
+    QueueLoadError.APP -> R.string.queue_error_app
 }
 
 private const val CACHE_STEP_MB = 8
@@ -2007,35 +2009,6 @@ private fun ServerAccountPanel(touchTarget: Dp) {
             }
             return@SettingsPanel
         }
-        ServerSettingTitle(R.string.server_settings_speed, R.string.server_settings_speed_description)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(top = 8.dp),
-        ) {
-            val speed = settings.playbackSpeed
-            QueuePositionChip(
-                title = "\u2212",
-                selected = false,
-                onClick = { model.setPlaybackSpeed(((speed - 0.1) * 10).roundToInt() / 10.0) },
-                modifier = Modifier.width(56.dp).alpha(if (speed > 0.55) 1f else 0.4f),
-            )
-            Text(
-                text = String.format(java.util.Locale.ROOT, "%.1f\u00d7", speed),
-                style = ru.e1173.nookast.designsystem.NookType.heroTitle,
-                color = ru.e1173.nookast.designsystem.LocalNookastColors.current.accentText,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                modifier = Modifier.weight(1f),
-            )
-            QueuePositionChip(
-                title = "+",
-                selected = false,
-                onClick = { model.setPlaybackSpeed(((speed + 0.1) * 10).roundToInt() / 10.0) },
-                modifier = Modifier.width(56.dp).alpha(if (speed < 2.95) 1f else 0.4f),
-            )
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 4.dp))
         ServerSettingTitle(R.string.server_settings_auto_complete, R.string.server_settings_auto_complete_description)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
             listOf(0, 30, 60, 120, 300).forEach { seconds ->

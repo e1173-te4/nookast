@@ -14,6 +14,9 @@ import ru.e1173.nookast.auth.AuthSession
 import ru.e1173.nookast.auth.ServerAddress
 import ru.e1173.nookast.core.network.HttpClients
 import ru.e1173.nookast.core.network.optText
+import ru.e1173.nookast.data.remote.toListEntry
+import ru.e1173.nookast.player.PodcastSkip
+import ru.e1173.nookast.player.PodcastSkipApi
 
 /** Error taxonomy of docs/SYNC.md §8. */
 enum class SyncFailure {
@@ -28,6 +31,9 @@ enum class SyncFailure {
     TRANSIENT,
     PERMANENT,
     PROTOCOL,
+
+    /** The app or its database failed, not the network or the server; only in [SyncStatus], never in a report. */
+    INTERNAL,
 }
 
 class SyncCallException(
@@ -77,6 +83,10 @@ data class QueueEpisodeMetadata(
     val downloaded: Boolean,
 )
 
+data class ServerLabel(val id: Int, val name: String, val color: String)
+
+data class LabelledEpisode(val labelId: Int, val episodeId: Int)
+
 /**
  * The PinePods calls the synchronization engine makes, with the classification of every answer.
  * Semantics: docs/API.md (verified against PinePods 0.9.0). Blocking; call on an IO dispatcher.
@@ -85,10 +95,29 @@ class PinePodsSyncApi(
     private val client: OkHttpClient = HttpClients.pinePods,
     /** Whether the current network passed Android's validation; false suggests a captive portal. */
     private val networkValidated: () -> Boolean = { true },
-) {
+) : PodcastSkipApi {
     fun recordListen(session: AuthSession, episodeId: Int, seconds: Long) {
         require(episodeId > 0) { "RSS-only playback IDs are never sent to the server" }
         post(session, "record_listen_duration", episodeBody(session, episodeId).put("listen_duration", seconds), "detail")
+    }
+
+    /**
+     * `POST /progress` (PinePods 0.9.3): puts the episode at [seconds] as observed now. The newest
+     * observation wins there, so no `at` is sent: an old one would lose to our own reset. `listened`
+     * is 0: the server adds it on every delivery, and a move is not listening. A server before 0.9.3
+     * has no such endpoint (404) and is left as it is; read the episode to see what is stored now.
+     */
+    fun setPosition(session: AuthSession, episodeId: Int, seconds: Long) {
+        val update = JSONObject().put("episode_id", episodeId).put("is_youtube", false).put("position", seconds).put("listened", 0)
+        val body = JSONObject().put("client", "android").put("updates", JSONArray().put(update))
+        val json = try {
+            call(session, request(session, "progress").post(body.toJsonBody()))
+        } catch (error: SyncCallException) {
+            if (error.httpCode == 404) return
+            throw error
+        }
+        val result = json.optJSONArray("results")?.optJSONObject(0) ?: throw protocol("no progress result")
+        if (!result.optBoolean("found")) throw SyncCallException(SyncFailure.PERMANENT, 404, SyncEngine.EPISODE_DELETED)
     }
 
     fun markCompleted(session: AuthSession, episodeId: Int) =
@@ -186,11 +215,116 @@ class PinePodsSyncApi(
     fun removeSavedEpisode(session: AuthSession, episodeId: Int) =
         post(session, "remove_saved_episode", episodeBody(session, episodeId), "detail")
 
+    // --- Labels and the inbox (PinePods 0.9.3, docs/API.md) ---
+
+    fun labels(session: AuthSession): List<ServerLabel> =
+        rows(callForArray(session, request(session, "labels").get())) { row ->
+            ServerLabel(row.optInt("label_id", 0), row.optText("name"), row.optText("color"))
+        }.filter { it.id > 0 }
+
+    /** The new label's id; HTTP 409 when the user already has one with this name in any case. */
+    fun createLabel(session: AuthSession, name: String, color: String): Int {
+        val json = call(session, request(session, "labels").post(JSONObject().put("name", name).put("color", color).toJsonBody()))
+        return json.optInt("label_id", 0).takeIf { it > 0 } ?: throw protocol("no label_id")
+    }
+
+    /** Sends the color too: the server takes a missing one for blue. HTTP 409 when the name is taken. */
+    fun renameLabel(session: AuthSession, label: ServerLabel, name: String) = post(
+        session,
+        "labels/${label.id}",
+        JSONObject().put("name", name).put("color", label.color.ifBlank { HIDDEN_LABEL_COLOR }),
+        "label_id",
+        method = "PUT",
+    )
+
+    /** Every labelled podcast episode of the user, whatever the label. */
+    fun labelledEpisodes(session: AuthSession): List<LabelledEpisode> =
+        rows(callForArray(session, request(session, "labels/assignments").get())) { row ->
+            LabelledEpisode(row.optInt("label_id", 0), row.optInt("episode_id", 0)).takeUnless { row.optBoolean("is_youtube") }
+        }.filterNotNull().filter { it.labelId > 0 && it.episodeId > 0 }
+
+    fun setLabelled(session: AuthSession, labelId: Int, episodeIds: List<Int>, assigned: Boolean) =
+        post(session, "labels/$labelId/episodes", episodesBody(episodeIds).put("assigned", assigned), "changed")
+
+    private fun episodesBody(episodeIds: List<Int>) = JSONObject()
+        .put("episodes", JSONArray(episodeIds.map { JSONObject().put("episode_id", it).put("is_youtube", false) }))
+
+    private fun <T> rows(array: JSONArray, read: (JSONObject) -> T): List<T> =
+        (0 until array.length()).map { read(array.optJSONObject(it) ?: throw protocol("not an object in the list")) }
+
+    /**
+     * The whole inbox of PinePods 0.9.3, page by page: all or nothing, so a lost page never shortens the
+     * list. Pages are cut by offset, and an episode that leaves in between would hide another one, so a
+     * changed total starts over. YouTube videos are left out: their ids are not episode ids.
+     */
+    fun inbox(session: AuthSession): List<InboxEpisode> {
+        repeat(INBOX_ATTEMPTS - 1) { inboxPages(session, settled = true)?.let { return it } }
+        return requireNotNull(inboxPages(session, settled = false))
+    }
+
+    private fun inboxPages(session: AuthSession, settled: Boolean): List<InboxEpisode>? {
+        val result = LinkedHashMap<Int, InboxEpisode>()
+        var offset = 0
+        var expected: Int? = null
+        while (true) {
+            val url = endpoint(session, "inbox").newBuilder()
+                .addQueryParameter("limit", INBOX_PAGE.toString())
+                .addQueryParameter("offset", offset.toString())
+                .build()
+            val json = call(session, authorized(session, url).get())
+            val rows = json.optJSONArray("episodes") ?: throw protocol("no episodes array")
+            if (!json.has("total")) throw protocol("no total")
+            val total = json.optInt("total")
+            if (settled && expected != null && total != expected) return null
+            expected = total
+            for (index in 0 until rows.length()) {
+                val item = rows.optJSONObject(index) ?: continue
+                val podcastId = item.optInt("podcastid", 0)
+                val entry = item.takeUnless { it.optBoolean("is_youtube") }?.toListEntry() ?: continue
+                result.putIfAbsent(entry.episodeId, InboxEpisode(podcastId, entry))
+            }
+            offset += rows.length()
+            if (rows.length() == 0 || offset >= total) return result.values.toList()
+        }
+    }
+
+    fun dismissFromInbox(session: AuthSession, episodeIds: List<Int>) = post(session, "inbox/dismiss", episodesBody(episodeIds), "changed")
+
+    fun restoreToInbox(session: AuthSession, episodeIds: List<Int>) = post(session, "inbox/restore", episodesBody(episodeIds), "changed")
+
+    /** Whether new episodes of the podcast come to the inbox. */
+    fun podcastInbox(session: AuthSession, podcastId: Int): Boolean =
+        inboxFlag(call(session, request(session, "podcast/$podcastId/inbox").get()))
+
+    fun setPodcastInbox(session: AuthSession, podcastId: Int, shown: Boolean) {
+        val body = JSONObject().put("inbox", shown)
+        inboxFlag(call(session, request(session, "podcast/$podcastId/inbox").put(body.toJsonBody())))
+    }
+
+    private fun inboxFlag(json: JSONObject): Boolean {
+        if (!json.has("inbox")) throw protocol("no inbox flag")
+        return json.optBoolean("inbox")
+    }
+
     fun removePodcast(session: AuthSession, podcastId: Int) = post(
         session,
         "remove_podcast_id",
         JSONObject().put("user_id", session.userId).put("podcast_id", podcastId).put("is_youtube", false),
         "success",
+    )
+
+    /** The podcast's skips: `get_play_episode_details`, never `get_podcast_details`, which carries the feed's password. */
+    override fun podcastSkip(session: AuthSession, podcastId: Int): PodcastSkip {
+        val json = call(session, request(session, "get_play_episode_details").post(JSONObject().put("user_id", session.userId).put("podcast_id", podcastId).toJsonBody()))
+        if (!json.has("start_skip") || !json.has("end_skip")) throw protocol("no skips")
+        return PodcastSkip(json.optInt("start_skip", 0), json.optInt("end_skip", 0)).normalized()
+    }
+
+    override fun setPodcastSkip(session: AuthSession, podcastId: Int, skip: PodcastSkip) = post(
+        session,
+        "adjust_skip_times",
+        JSONObject().put("podcast_id", podcastId).put("user_id", session.userId).put("start_skip", skip.startSeconds).put("end_skip", skip.endSeconds),
+        "detail",
     )
 
     fun autoCompleteSeconds(session: AuthSession): Int {
@@ -216,8 +350,8 @@ class PinePodsSyncApi(
 
     // --- HTTP ---
 
-    private fun post(session: AuthSession, path: String, body: JSONObject, ackField: String) {
-        acknowledge(call(session, request(session, path).post(body.toJsonBody())), ackField)
+    private fun post(session: AuthSession, path: String, body: JSONObject, ackField: String, method: String = "POST") {
+        acknowledge(call(session, request(session, path).method(method, body.toJsonBody())), ackField)
     }
 
     private fun acknowledge(json: JSONObject, field: String) {
@@ -244,16 +378,22 @@ class PinePodsSyncApi(
         .header(HttpClients.API_KEY_HEADER, session.apiKey)
         .header("Accept", "application/json")
 
-    private fun call(session: AuthSession, builder: Request.Builder): JSONObject {
+    private fun call(session: AuthSession, builder: Request.Builder): JSONObject =
+        execute(builder) { text -> runCatching { JSONObject(text) }.getOrNull() }
+
+    private fun callForArray(session: AuthSession, builder: Request.Builder): JSONArray =
+        execute(builder) { text -> runCatching { JSONArray(text) }.getOrNull() }
+
+    private fun <T : Any> execute(builder: Request.Builder, parse: (String) -> T?): T {
         val response = try {
             client.newCall(builder.build()).execute()
         } catch (error: IOException) {
             throw SyncCallException(SyncFailure.TRANSIENT, excerpt = error.javaClass.simpleName, cause = error)
         }
-        return response.use { classify(it) }
+        return response.use { classify(it, parse) }
     }
 
-    private fun classify(response: Response): JSONObject {
+    private fun <T : Any> classify(response: Response, parse: (String) -> T?): T {
         val code = response.code
         val contentType = response.header("Content-Type").orEmpty()
         val text = runCatching { response.body.string() }.getOrElse {
@@ -264,7 +404,7 @@ class PinePodsSyncApi(
         val excerpt = sanitize(message.ifBlank { text })
         when {
             code in 200..299 -> {
-                if (json != null) return json
+                parse(text)?.let { return it }
                 val looksLikePortal = contentType.contains("html", ignoreCase = true) ||
                     text.trimStart().startsWith("<")
                 throw SyncCallException(
@@ -304,6 +444,10 @@ class PinePodsSyncApi(
         if (!has(name) || isNull(name)) null else optDouble(name).takeUnless(Double::isNaN)?.toLong()
 
     private companion object {
+        /** The server's largest page. */
+        const val INBOX_PAGE = 200
+        const val INBOX_ATTEMPTS = 3
+
         val JSON = "application/json; charset=utf-8".toMediaType()
 
         /** Keeps a short excerpt for the sync log without keys or query strings. */

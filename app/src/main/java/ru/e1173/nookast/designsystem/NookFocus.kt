@@ -25,3 +25,7 @@ fun Modifier.focusRing(shape: Shape, color: Color = LocalNookastColors.current.a
     return onFocusChanged { focused = it.isFocused || it.hasFocus }
         .then(if (focused) Modifier.border(2.5.dp, accent, shape) else Modifier)
 }
+
+/** The dim behind a card that asks for the listener's attention: one strength for all of them. */
+internal fun focusInk(colors: NookastColors): androidx.compose.ui.graphics.Color =
+    if (colors.isDark) androidx.compose.ui.graphics.Color.Black.copy(alpha = .52f) else colors.textPrimary.copy(alpha = .30f)

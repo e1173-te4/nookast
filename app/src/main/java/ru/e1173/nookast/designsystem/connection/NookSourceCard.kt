@@ -59,7 +59,6 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import ru.e1173.nookast.designsystem.Manrope
 import ru.e1173.nookast.designsystem.NookIcons
-import ru.e1173.nookast.designsystem.NookSwitch
 
 /** The card's bottom slot: two tiles, the offer to download to the server, or its progress. */
 sealed interface CardSlot {
@@ -85,13 +84,13 @@ data class CardHistory(val name: String, val unit: String, val values: List<Stri
 /** What the card shows; built by the player's UI layer. */
 @Immutable
 data class SourceCardModel(
+    /** What the card is about, above its title (wish 11.12.2026: a newcomer could not tell). */
+    val overline: String,
     val title: String,
     val subtitle: String,
     val why: String,
-    /** Every explanation of this language with whether it has the switch: the line count fits the longest. */
-    val whyAll: List<Pair<String, Boolean>>,
-    /** «Этот подкаст всегда через сервер»: shown after the host failed again; null hides it. */
-    val always: Boolean?,
+    /** Every explanation of this language: the line count fits the longest. */
+    val whyAll: List<String>,
     val showCheck: Boolean,
     val checking: Boolean,
     val checkLabel: String,
@@ -105,8 +104,8 @@ data class SourceCardModel(
 )
 
 /**
- * The source card (DEC-069): one height in every state at any language and font size. Header 48 dp,
- * the scheme, an explanation of as many lines as the longest state needs, a bottom slot of 48 dp; the
+ * The source card (DEC-069): one height in every state at any language and font size. Header 60 dp
+ * (a line naming the card, the title, the address), the scheme, an explanation of as many lines as the longest state needs, a bottom slot of 48 dp; the
  * text blocks grow with the font. Fitting keeps 1 dp to spare: a text that fits to the last fraction
  * of a pixel still gets an ellipsis from rounding.
  */
@@ -117,7 +116,6 @@ fun NookSourceCard(
     palette: ConnectionPalette,
     onCheck: () -> Unit,
     onSceneTap: (SceneFocus) -> Unit,
-    onAlways: (Boolean) -> Unit,
     onDownload: () -> Unit,
     onCloseIntro: () -> Unit,
     modifier: Modifier = Modifier,
@@ -143,9 +141,10 @@ fun NookSourceCard(
                     flash = flash,
                     onTap = onSceneTap,
                 )
-                if (model.intro != null) IntroHint(model.intro, model.introClose, palette, skyHeight, onCloseIntro, Modifier.align(Alignment.BottomCenter))
+                // BL-010: the hint stands above the scene's bottom line, which it used to half cover.
+                if (model.intro != null) IntroHint(model.intro, model.introClose, palette, skyHeight - SCENE_BOTTOM_LINE * fs, onCloseIntro, Modifier.align(Alignment.BottomCenter).padding(bottom = SCENE_BOTTOM_LINE * fs))
             }
-            WhyRow(model, palette, measurer, width, fs, onAlways)
+            WhyRow(model, palette, measurer, width, fs)
             Box(Modifier.fillMaxWidth().height(48.dp * fs)) {
                 when (val slot = model.slot) {
                     is CardSlot.Tiles -> Tiles(slot, palette, measurer, width, fs)
@@ -191,8 +190,15 @@ private fun CardHeader(model: SourceCardModel, palette: ConnectionPalette, measu
     }
     val subStyle = style(12.sp, FontWeight.Normal, 18.sp)
     val subtitle = remember(model.subtitle, textWidth, fs) { with(density) { middleEllipsis(measurer, model.subtitle, subStyle, textWidth) } }
-    Row(Modifier.fillMaxWidth().height(48.dp * fs), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(Modifier.fillMaxWidth().height(60.dp * fs), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(Modifier.weight(1f)) {
+            Text(
+                model.overline,
+                style = style(11.sp, FontWeight.Bold, 15.sp).copy(letterSpacing = .04.em),
+                color = palette.accentText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(
                 model.title,
                 style = style(titleSize.sp, FontWeight.ExtraBold, (titleSize * 24f / 18f).sp).copy(letterSpacing = (-.01).em),
@@ -225,15 +231,14 @@ private fun CardHeader(model: SourceCardModel, palette: ConnectionPalette, measu
 }
 
 @Composable
-private fun WhyRow(model: SourceCardModel, palette: ConnectionPalette, measurer: TextMeasurer, width: Dp, fs: Float, onAlways: (Boolean) -> Unit) {
+private fun WhyRow(model: SourceCardModel, palette: ConnectionPalette, measurer: TextMeasurer, width: Dp, fs: Float) {
     val density = LocalDensity.current
     val whyStyle = style(13.sp, FontWeight.Normal, 19.sp)
     // As many lines as the longest explanation needs here, the same for every state.
     val lines = remember(model.whyAll, width, fs) {
         with(density) {
-            model.whyAll.maxOfOrNull { (text, switch) ->
-                val w = (width - if (switch) SWITCH_ROOM else 0.dp).roundToPx().coerceAtLeast(1)
-                measurer.measure(text, whyStyle, constraints = Constraints(maxWidth = w)).lineCount
+            model.whyAll.maxOfOrNull { text ->
+                measurer.measure(text, whyStyle, constraints = Constraints(maxWidth = width.roundToPx().coerceAtLeast(1))).lineCount
             }?.coerceAtLeast(2) ?: 2
         }
     }
@@ -242,10 +247,7 @@ private fun WhyRow(model: SourceCardModel, palette: ConnectionPalette, measurer:
         if (history != null) {
             HistoryRow(history, palette, measurer, width, fs)
         } else {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(model.why, style = whyStyle, color = palette.ink, maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                model.always?.let { on -> NookSwitch(checked = on, onCheckedChange = onAlways) }
-            }
+            Text(model.why, style = whyStyle, color = palette.ink, maxLines = lines, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -386,5 +388,5 @@ private fun IntroHint(text: String, close: String, palette: ConnectionPalette, s
 
 private val SLACK = 1.dp
 
-// The switch (52 dp) and its 10 dp gap.
-private val SWITCH_ROOM = 64.dp
+/** Room the scene's bottom line takes; the first-open hint stands above it (BL-010). */
+private val SCENE_BOTTOM_LINE = 22.dp

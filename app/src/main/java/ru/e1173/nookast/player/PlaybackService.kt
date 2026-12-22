@@ -46,7 +46,7 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
-import java.util.UUID
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,6 +63,9 @@ import kotlin.math.absoluteValue
 import ru.e1173.nookast.MainActivity
 import ru.e1173.nookast.R
 import ru.e1173.nookast.app.appGraph
+import ru.e1173.nookast.app.storageErrorHandler
+import ru.e1173.nookast.app.survivingStorageErrors
+import ru.e1173.nookast.core.errors.bestEffort
 import ru.e1173.nookast.core.network.HttpClients
 import ru.e1173.nookast.core.session.SessionRepository
 import ru.e1173.nookast.data.local.SyncDatabase
@@ -75,11 +78,10 @@ import ru.e1173.nookast.data.remote.MediaSourceCandidates
 import ru.e1173.nookast.diagnostics.ControlJournal
 import ru.e1173.nookast.diagnostics.ControlJournalFormat
 import ru.e1173.nookast.core.sync.PlaybackSessions
+import ru.e1173.nookast.core.sync.reporting
 import ru.e1173.nookast.offline.EpisodeDownloadManager
 import ru.e1173.nookast.sync.ProgressCause
 import ru.e1173.nookast.sync.ProgressMutation
-import ru.e1173.nookast.sync.QueueMutation
-import ru.e1173.nookast.sync.LocalSequenceGenerator
 import ru.e1173.nookast.sync.SyncWorkScheduler
 
 /**
@@ -114,6 +116,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
     // The app's own sound processing (audio rework З, DEC-060).
     private val soundProcessor = SoundProcessor()
     private var soundController: SoundController? = null
+    private var skipController: SkipController? = null
     private lateinit var mediaDeviceIdentity: MediaDeviceIdentity
     private val carSkipKeyMapper = CarSkipKeyMapper()
     private val replayDetector = ReplayDetector()
@@ -164,17 +167,16 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
 
     // Media3 players are thread-confined to the Looper on which they were created.
     // Player state is sampled on Main; database and network work stays on IO.
-    private val playerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val playerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + storageErrorHandler("player"))
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1) + storageErrorHandler("player write"))
 
     // Browser and controller requests: concurrent, read-only Room work answered via futures.
-    private val libraryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private lateinit var sequence: LocalSequenceGenerator
+    private val libraryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + storageErrorHandler("library"))
+    private lateinit var progressWriter: PlaybackProgressWriter
     private var periodicProgressJob: Job? = null
     private var contextWriteJob: Job? = null
     private var recoveryRetryJob: Job? = null
     private var trackedMediaItem: MediaItem? = null
-    private val completionQueueRemovals = mutableSetOf<Int>()
     private val attemptedMediaUrls = linkedSetOf<String>()
     private lateinit var unreachableHosts: UnreachableHosts
     private var recoveryPending = false
@@ -187,6 +189,13 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
 
     @Volatile
     private var seenNetwork: Network? = null
+
+    // The last VALIDATED report and its network, read and written on the player's thread.
+    private var validatedNetwork: Network? = null
+    private var networkValidated: Boolean? = null
+
+    // When the current recovery began (elapsed realtime), 0 while none runs.
+    private var recoveryStartedElapsedMs = 0L
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -210,8 +219,18 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         }
 
         override fun onCapabilitiesChanged(network: Network, capabilities: android.net.NetworkCapabilities) {
-            // Metered or not may change on the same network (a hotspot): the preload follows (Q-32).
-            playerScope.launch { updatePreload() }
+            val validated = capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            playerScope.launch {
+                // Metered or not may change on the same network (a hotspot): the preload follows (Q-32).
+                updatePreload()
+                val before = if (validatedNetwork == network) networkValidated else null
+                validatedNetwork = network
+                networkValidated = validated
+                if (before == validated) return@launch
+                journal.record(ControlJournal.Category.DEVICE) { "network validated=$validated" }
+                // Wi-Fi that gets its internet back stays the same network: no onAvailable comes (DEC-081).
+                if (retriesOnValidation(before, validated)) retryCurrentSourceForNewNetwork()
+            }
         }
 
         override fun onLost(network: Network) {
@@ -286,14 +305,14 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         mediaDeviceIdentity = currentMediaDeviceIdentity(this)
         database = SyncDatabase.open(this)
         syncStore = SyncStore(database)
+        progressWriter = PlaybackProgressWriter(syncStore, database.offlineCacheDao(), ioScope) { SyncWorkScheduler.enqueueImmediate(this) }
         sessionStore = appGraph.session
-        sequence = LocalSequenceGenerator(this)
 
         playbackPreferences = PlaybackPreferences(this)
         playbackPreferences.registerListener(playbackPreferenceListener)
-        downloadManager = EpisodeDownloadManager(this)
+        downloadManager = appGraph.downloads
         unreachableHosts = UnreachableHosts.of(this)
-        itemFactory = PlaybackItemFactory(database, downloadManager, appGraph.serverDownloads::isOnServer, unreachableHosts::isUnreachable)
+        itemFactory = PlaybackItemFactory(database, downloadManager, appGraph.serverDownloads::isOnServer, unreachableHosts::isUnreachable, appGraph::podcastSkipOf)
         ioScope.launch { PlaybackMediaCache.prepare(this@PlaybackService) }
         val memoryBudgetBytes = PlaybackMediaCache.memoryBudgetBytes(
             playbackPreferences.aheadCacheMegabytes,
@@ -411,13 +430,21 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             player = { mediaLibrarySession?.player as? ExoPlayer },
             mainScope = playerScope,
             account = { sessionStore.load()?.let { ru.e1173.nookast.core.sync.AccountIdentity.of(it).fingerprint } },
-            podcastIdOf = { item ->
-                val dao = database.offlineCacheDao()
-                val byId = item.mediaId.toIntOrNull()?.takeIf { it > 0 }?.let { dao.findEpisodeByPinePodsId(it) }
-                (byId ?: item.mediaMetadata.extras?.getString(PlaybackViewModel.EXTRA_PRIMARY_MEDIA_URL)
-                    ?.let { dao.findEpisodeByMediaUrl(it) })?.podcastId
-            },
+            podcastIdOf = ::podcastIdOf,
             wideVehicleProfile = detectBuiltInMediaProfileId(mediaDeviceIdentity) != null,
+        )
+        skipController = SkipController(
+            context = this,
+            player = { mediaLibrarySession?.player as? ExoPlayer },
+            mainScope = playerScope,
+            podcastIdOf = ::podcastIdOf,
+            skipOf = appGraph::podcastSkipOf,
+            refresh = { podcastId ->
+                // Not ioScope: that one is serial, and a slow read must not hold up progress writes.
+                playerScope.launch(Dispatchers.IO) { sessionStore.load()?.let { appGraph.podcastSkipSync.refresh(it, podcastId) } }
+            },
+            ownSeek = { appSeekPending = true },
+            finish = ::finishCurrentEpisode,
         )
         mediaLibrarySession = MediaLibrarySession.Builder(
             this,
@@ -732,7 +759,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         // Q-31: the playlist follows the Room queue here, also with the screen off or the app closed.
         queuePlaylistFollower = QueuePlaylistFollower(
             player = player,
-            queue = database.queueDao().observeQueueEntries(),
+            queue = database.queueDao().observeQueueEntries().survivingStorageErrors(this, "queue follow"),
             sync = QueuePlaylistSync(itemFactory) { withContext(Dispatchers.IO) { sessionStore.load() } },
             onFailure = { failure ->
                 journal.record(ControlJournal.Category.PLAYER) { "queue follow failed: ${failure.javaClass.simpleName}" }
@@ -755,6 +782,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         }
 
         soundController?.start()
+        skipController?.start()
         restorePlaybackContext(player)
         // Each time the app comes to the foreground: what was listened elsewhere meanwhile (user, 9.11.2026).
         androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(foregroundObserver)
@@ -791,7 +819,11 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         UpstreamTransfers.shared.clear()
         persistFinalProgressSynchronously()
         PlaybackActivity.openEpisodeId = null
+        // The listener is removed below, so the player's last isPlaying = false never arrives. A
+        // service started again in this process cannot tell how long it was away: a new session.
+        PlaybackSessions.close()
         soundController?.stop()
+        skipController?.stop()
         androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.removeObserver(foregroundObserver)
         followServerJob?.cancel()
         playbackPreferences.unregisterListener(playbackPreferenceListener)
@@ -799,10 +831,10 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         contextWriteJob?.cancel()
         recoveryRetryJob?.cancel()
         if (networkCallbackRegistered) {
-            runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
+            bestEffort { connectivityManager.unregisterNetworkCallback(networkCallback) }
         }
         audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback)
-        runCatching { unregisterReceiver(powerReceiver) }
+        bestEffort { unregisterReceiver(powerReceiver) }
         controlReadJob?.cancel()
         queuePlaylistFollower?.stop()
         queuePlaylistFollower = null
@@ -815,7 +847,8 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         if (EpisodeStreamCache.active === streamCache) EpisodeStreamCache.active = null
         streamCache.release()
         playerScope.cancel()
-        ioScope.cancel()
+        // Not cancelled: a pause or a completion written just before the stop is still in this line.
+        (ioScope.coroutineContext[Job] as? CompletableJob)?.complete()
         libraryScope.cancel()
         super.onDestroy()
     }
@@ -829,6 +862,8 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
         PlaybackActivity.playing = isPlaying
+        // Before anything wakes a delivery: from here the session no longer vouches for its position.
+        if (!isPlaying) PlaybackSessions.silence()
         soundController?.playingChanged(isPlaying)
         journal.record(ControlJournal.Category.PLAYER) { "isPlaying=$isPlaying" }
         appGraph.syncScheduler.setPlaying(isPlaying)
@@ -847,7 +882,8 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             // Real playback engages the session (§5.2); passive progress may be written from now.
             val item = mediaLibrarySession?.player?.currentMediaItem
             engagedMediaId = item?.mediaId
-            item?.mediaId?.toIntOrNull()?.takeIf { it > 0 }?.let(PlaybackSessions::engage)
+            PlaybackSessions.playing(item?.mediaId)
+            returnToLists(item?.mediaId)
         }
         if (isPlaying) startReplayCheck()
         if (isPlaying) startControlRead()
@@ -861,6 +897,14 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             }
         }
         metadataBroadcast.publish(mediaLibrarySession?.player ?: return, "isPlaying")
+    }
+
+    /** An episode that plays is wanted again, wherever it was started from (BL-071). */
+    private fun returnToLists(mediaId: String?) {
+        val episodeId = mediaId?.toIntOrNull()?.takeIf { it > 0 } ?: return
+        ioScope.launch {
+            if (appGraph.syncRepository.unhideEpisode(episodeId)) SyncWorkScheduler.enqueueImmediate(this@PlaybackService)
+        }
     }
 
     /** Whether the active network reaches the internet: only then does a host failure say something about the host. */
@@ -996,14 +1040,10 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         }
         if (playbackState == Player.STATE_ENDED) {
             persistProgress(ProgressCause.COMPLETE)
-            persistPlaybackContext(completed = true)
-            val player = mediaLibrarySession?.player
-            if (player != null && !player.hasNextMediaItem()) {
-                keepCompletedContextOnEmptyTransition = true
-                player.clearMediaItems()
-            }
+            closeLastEpisode()
         }
         if (playbackState == Player.STATE_READY) {
+            skipController?.lengthKnown()
             clearRecoveryState()
             val current = mediaLibrarySession?.player?.currentMediaItem
             val url = current?.localConfiguration?.uri?.toString()
@@ -1020,6 +1060,28 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         }
     }
 
+    /** The last episode is over: its context stays, marked as completed, and the player empties. */
+    private fun closeLastEpisode() {
+        persistPlaybackContext(completed = true)
+        val player = mediaLibrarySession?.player ?: return
+        if (player.hasNextMediaItem()) return
+        keepCompletedContextOnEmptyTransition = true
+        player.clearMediaItems()
+    }
+
+    /**
+     * The skipped ending is reached (DEC-083). The player is not sent to the end of the file: that part may not be
+     * loaded, and without a network the episode would neither finish nor give way to the next one.
+     */
+    private fun finishCurrentEpisode() {
+        val player = mediaLibrarySession?.player ?: return
+        persistProgress(ProgressCause.COMPLETE, explicitPositionMs = player.duration.takeIf { it != C.TIME_UNSET })
+        if (!player.hasNextMediaItem()) return closeLastEpisode()
+        val next = player.nextMediaItemIndex
+        appSeekPending = true
+        player.seekTo(next, player.getMediaItemAt(next).mediaMetadata.extras?.getLong(PlaybackViewModel.EXTRA_RESUME_POSITION_MS, 0) ?: 0L)
+    }
+
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         // A restored queue that starts now: its next episode is prepared like after a transition (Q-32).
         if (playWhenReady) scheduleWarmNext()
@@ -1029,6 +1091,9 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         if (!playWhenReady) {
             recoveryRetryJob?.cancel()
             recoveryRetryJob = null
+            // A pause ends this wait: Play starts a new one with its own time and attempts.
+            recoveryStartedElapsedMs = 0L
+            recoveryAttempt = 0
             return
         }
         val player = mediaLibrarySession?.player ?: return
@@ -1072,6 +1137,14 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         ) {
             pendingHostFailure = item.mediaId to currentUrl
         }
+        val httpStatus = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
+        // Without internet a portal page or a router refusal is the network talking, not the source (DEC-081).
+        val kind = offlineAwareErrorKind(playbackErrorKind(error.errorCode, httpStatus), item.isRemoteMedia(), isNetworkValidated())
+        // What failed and on which network: the device log of 11.12 had no error at all (CYCLE-1.2.8 §1.1).
+        journal.record(ControlJournal.Category.PLAYER) {
+            "error ${ControlJournalFormat.playerError(error.errorCode, httpStatus, kind.name, error.cause)} " +
+                "source=${sourceLabel(item)} validated=${isNetworkValidated()}"
+        }
         val nextUrl = nextRecoverySource(
             currentUrl = currentUrl,
             primaryUrl = extras?.getString(PlaybackViewModel.EXTRA_PRIMARY_MEDIA_URL),
@@ -1079,11 +1152,9 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             attemptedUrls = attemptedMediaUrls,
         )
         if (nextUrl != null && switchCurrentMediaSource(player, item, nextUrl)) return
-        val httpStatus = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
-        val kind = playbackErrorKind(error.errorCode, httpStatus)
         if (kind != PlaybackErrorKind.TRANSIENT) {
             // The same request would fail the same way: stop now instead of minutes of retries (4.6).
-            journal.record(ControlJournal.Category.PLAYER) { "error ${error.errorCode} http=${httpStatus ?: "-"} kind=$kind: stopped" }
+            journal.record(ControlJournal.Category.PLAYER) { "error kind=$kind: stopped" }
             clearRecoveryState()
             player.pause()
             return
@@ -1092,6 +1163,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
     }
 
     override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+        skipController?.lengthKnown()
         // The queue changed: the next episode may be another one (Q-32).
         if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
             // An episode loaded ahead and then dropped from the queue keeps no answer (BL-012).
@@ -1127,6 +1199,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         scheduleWarmNext()
         PlaybackActivity.openEpisodeId = mediaItem?.mediaId?.toIntOrNull()?.takeIf { it != 0 }
         soundController?.itemChanged(mediaItem, repeat = reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+        skipController?.itemChanged(mediaItem, reason)
         resumedHereAfterPause = false
         NativeChapters.reset(mediaItem?.mediaId)
         replayDetector.reset()
@@ -1152,10 +1225,16 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
                 cause = ProgressCause.COMPLETE,
             )
         }
-        if (previous?.mediaId != mediaItem?.mediaId) clearRecoveryState()
+        if (previous?.mediaId != mediaItem?.mediaId) {
+            clearRecoveryState()
+            mediaLibrarySession?.player?.loadAfterFailedItem()
+        }
         if (previous?.mediaId != mediaItem?.mediaId && mediaItem?.mediaId != engagedMediaId) {
             engagedMediaId = if (mediaLibrarySession?.player?.isPlaying == true) mediaItem?.mediaId else null
-            mediaItem?.mediaId?.toIntOrNull()?.takeIf { it > 0 && engagedMediaId != null }?.let(PlaybackSessions::engage)
+            if (engagedMediaId != null) {
+                PlaybackSessions.playing(engagedMediaId)
+                returnToLists(engagedMediaId)
+            }
         }
         trackedMediaItem = mediaItem
         if (mediaItem == null) {
@@ -1274,6 +1353,9 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         if (itemIndex == C.INDEX_UNSET) return false
         val resumePositionMs = player.currentPosition.coerceAtLeast(0)
         val shouldPlay = player.playWhenReady
+        journal.record(ControlJournal.Category.PLAYER) {
+            "source switched ${sourceLabel(item)} -> ${sourceLabel(replacement)} at ${resumePositionMs / 1_000}s"
+        }
         player.replaceMediaItem(itemIndex, replacement)
         streamCache.playingKey = replacement.localConfiguration?.let { it.customCacheKey ?: it.uri.toString() }
         // Same place on the new source: not a user seek (S-01).
@@ -1289,10 +1371,15 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         val item = player.currentMediaItem ?: return
         if (!player.playWhenReady || !item.isRemoteMedia()) return
         if (recoveryRetryJob?.isActive == true) return
-        if (recoveryAttempt >= MAX_RECOVERY_ATTEMPTS) {
-            // About four minutes of retries (P-10): stop and leave the error visible instead of
-            // looping forever and draining the battery. Play prepares and tries again.
-            journal.record(ControlJournal.Category.PLAYER) { "recovery gave up after $recoveryAttempt attempts" }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (recoveryStartedElapsedMs == 0L) recoveryStartedElapsedMs = now
+        val validated = isNetworkValidated()
+        if (recoveryGivesUp(recoveryAttempt, validated, now - recoveryStartedElapsedMs)) {
+            // About four minutes on a working network, half an hour without internet (P-10, DEC-081):
+            // stop and leave the error visible instead of draining the battery. Play tries again.
+            journal.record(ControlJournal.Category.PLAYER) {
+                "recovery gave up after $recoveryAttempt attempts, ${(now - recoveryStartedElapsedMs) / 1_000}s validated=$validated"
+            }
             clearRecoveryState()
             player.pause()
             return
@@ -1300,6 +1387,9 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         val expectedMediaId = item.mediaId
         val delayMs = recoveryRetryDelayMs(recoveryAttempt)
         recoveryAttempt += 1
+        journal.record(ControlJournal.Category.PLAYER) {
+            "recovery attempt $recoveryAttempt in ${delayMs / 1_000}s validated=$validated"
+        }
         recoveryRetryJob = playerScope.launch {
             delay(delayMs)
             recoveryRetryJob = null
@@ -1317,6 +1407,10 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             clearRecoveryState()
             return
         }
+        // A new route or the internet back on this one starts a fresh count: attempts made offline must not
+        // use up the eight a working network gets (DEC-081, review of 14.12.2026).
+        // The start time stays: a flapping network must not make the retries endless (P-10).
+        recoveryAttempt = 0
         retryCurrentSource(clearAttemptedSources = true)
     }
 
@@ -1339,6 +1433,15 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         attemptedMediaUrls.clear()
         recoveryPending = false
         recoveryAttempt = 0
+        recoveryStartedElapsedMs = 0L
+    }
+
+    /** Which kind of source an item plays, never its address: host, server (PinePods) or file. */
+    private fun sourceLabel(item: MediaItem): String {
+        val uri = item.localConfiguration?.uri ?: return "none"
+        if (!item.isRemoteMedia()) return "file"
+        val server = sessionStore.load()?.serverUrl
+        return if (server != null && MediaSourceResolver.isPinePodsMediaRequest(server, uri.toString())) "server" else "host"
     }
 
     private fun MediaItem.isRemoteMedia(): Boolean = localConfiguration?.uri?.scheme.let {
@@ -1378,9 +1481,12 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             } ?: return@launch
             repository.observeProgress(ticket, server)
             reportMissingDuration(session, episodeId, server.durationSeconds)
+            // A place inside the skipped intro is the start on both sides, not somewhere to jump to (DEC-083).
+            val skip = podcastIdOf(item)?.let(appGraph::podcastSkipOf) ?: PodcastSkip()
+            val length = durationMs ?: server.durationSeconds?.let { it * 1_000L }
             val action = decideStartRead(
-                startPositionMs = startPositionMs,
-                serverPositionMs = server.listenSeconds * 1_000,
+                startPositionMs = skip.startPosition(startPositionMs, length),
+                serverPositionMs = (server.listenSeconds * 1_000).let { if (it > 0) skip.startPosition(it, length) else it },
                 serverCompleted = server.completed,
                 localPendingAtStart = pendingAtStart,
                 elapsedSinceStartMs = android.os.SystemClock.elapsedRealtime() - startedAt,
@@ -1427,6 +1533,13 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         }
     }
 
+    private suspend fun podcastIdOf(item: MediaItem): Int? {
+        val dao = database.offlineCacheDao()
+        val byId = item.mediaId.toIntOrNull()?.takeIf { it > 0 }?.let { dao.findEpisodeByPinePodsId(it) }
+        return (byId ?: item.mediaMetadata.extras?.getString(PlaybackViewModel.EXTRA_PRIMARY_MEDIA_URL)
+            ?.let { dao.findEpisodeByMediaUrl(it) })?.podcastId
+    }
+
     /** §5.13: a played episode that starts from the beginning may be a replay. */
     private fun startReplayCheck() {
         val player = mediaLibrarySession?.player ?: return
@@ -1434,10 +1547,13 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         val episodeId = item.mediaId.toIntOrNull()?.takeIf { it > 0 } ?: return
         val positionMs = player.currentPosition
         val durationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
-        ioScope.launch {
+        // Not ioScope: it needs the main thread, which the final write holds while it waits for that scope.
+        playerScope.launch(Dispatchers.IO) {
             val completed = appGraph.syncRepository.progress(episodeId)?.completed == true
+            // A start right after the skipped intro is a start from the beginning.
+            val introMs = podcastIdOf(item)?.let { appGraph.podcastSkipOf(it).startPosition(0, durationMs) } ?: 0L
             withContext(Dispatchers.Main) {
-                replayDetector.onStart(item.mediaId, completed, positionMs, durationMs)
+                replayDetector.onStart(item.mediaId, completed, if (positionMs <= introMs + INTRO_TOLERANCE_MS) 0L else positionMs, durationMs)
             }
         }
     }
@@ -1488,9 +1604,10 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         if (passive && engagedMediaId != item.mediaId) return
         val mutation = progressMutationForItem(item, positionMs, durationMs, cause)
         if (mutation != null) {
-            persistMutation(mutation)
+            progressWriter.write(mutation)
         } else {
-            persistDeferredProgressForItem(item, positionMs, durationMs, cause)
+            val playbackId = item.mediaId.toIntOrNull()?.takeIf { it < 0 } ?: return
+            progressWriter.writeRssOnly(playbackId, positionMs, durationMs, cause)
         }
     }
 
@@ -1506,77 +1623,8 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             positionMs = positionMs.coerceAtLeast(0),
             durationMs = durationMs,
             cause = cause,
-            sequence = sequence.next(),
             recordedAtEpochMs = System.currentTimeMillis(),
         )
-    }
-
-    private fun persistMutation(mutation: ProgressMutation) {
-        if (mutation.cause == ProgressCause.SEEK) {
-            completionQueueRemovals.remove(mutation.episodeId)
-        }
-        val removal = if (
-            mutation.cause == ProgressCause.COMPLETE &&
-            completionQueueRemovals.add(mutation.episodeId)
-        ) {
-            QueueMutation.Remove(
-                episodeId = mutation.episodeId,
-                operationId = UUID.randomUUID().toString(),
-                sequence = sequence.next(),
-            )
-        } else {
-            null
-        }
-        ioScope.launch {
-            if (removal != null) {
-                syncStore.recordCompletionAndRemoveFromQueue(
-                    progress = mutation,
-                    removal = removal,
-                    createdAtEpochMs = mutation.recordedAtEpochMs,
-                )
-            } else {
-                syncStore.recordProgress(mutation)
-            }
-            // Ticks only write locally (S-09, S28); the scheduler delivers while playing every 30 s.
-            // Pause, stop, seeks and completion wake it at once (§9).
-            if (mutation.cause != ProgressCause.PERIODIC) {
-                SyncWorkScheduler.enqueueImmediate(this@PlaybackService)
-            }
-        }
-    }
-
-    private fun persistDeferredProgressForItem(
-        item: MediaItem,
-        positionMs: Long,
-        durationMs: Long?,
-        cause: ProgressCause,
-    ) {
-        val localEpisodeId = item.mediaId.toIntOrNull()?.takeIf { it < 0 } ?: return
-        val now = System.currentTimeMillis()
-        ioScope.launch {
-            val cached = database.offlineCacheDao().getRssOnlyEpisodes()
-                .firstOrNull { rssLocalPlaybackId(it.cacheKey) == localEpisodeId }
-                ?: return@launch
-            if (cause == ProgressCause.COMPLETE) {
-                syncStore.stageDeferredCompletionAndQueueRemoval(
-                    episodeCacheKey = cached.cacheKey,
-                    positionMs = positionMs.coerceAtLeast(0),
-                    durationMs = durationMs,
-                    progressSequence = sequence.next(now),
-                    queueSequence = sequence.next(now),
-                    createdAtEpochMs = now,
-                )
-            } else {
-                syncStore.stageDeferredProgress(
-                    episodeCacheKey = cached.cacheKey,
-                    positionMs = positionMs.coerceAtLeast(0),
-                    durationMs = durationMs,
-                    cause = cause,
-                    sequence = sequence.next(now),
-                    createdAtEpochMs = now,
-                )
-            }
-        }
     }
 
     private fun persistFinalProgressSynchronously() {
@@ -1594,7 +1642,9 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         val context = capturePlaybackContext(completed = false)
         contextWriteJob?.cancel()
         // Bounded: the process may be killed right after, and the main thread must not hang (P-12).
-        runBlocking(Dispatchers.IO) { withTimeoutOrNull(FINAL_WRITE_TIMEOUT_MS) {
+        runBlocking(Dispatchers.IO) { reporting("final write", appGraph.syncErrors::record) { withTimeoutOrNull(FINAL_WRITE_TIMEOUT_MS) {
+            // The writes already in line go first, or an older tick would land over this one.
+            withTimeoutOrNull(FINAL_WRITE_TIMEOUT_MS / 2) { ioScope.coroutineContext[Job]?.children?.forEach { it.join() } }
             if (mutation != null) syncStore.recordProgress(mutation)
             if (context != null) {
                 val entity = context.toEntity()
@@ -1605,12 +1655,11 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
                         positionMs = entity.positionMs,
                         durationMs = entity.durationMs,
                         cause = ProgressCause.STOP,
-                        sequence = sequence.next(entity.updatedAtEpochMs),
                         createdAtEpochMs = entity.updatedAtEpochMs,
                     )
                 }
             }
-        } }
+        } } }
         if (mutation != null) SyncWorkScheduler.enqueueImmediate(this)
     }
 
@@ -1724,7 +1773,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             ) ?: return@launch
             val entry = itemFactory.findEntry(chosen.episodeId) ?: chosen.toEntry()
             if (!itemFactory.isPlayable(entry, session)) return@launch
-            val positionMs = chosen.positionSeconds * 1_000
+            val positionMs = itemFactory.startPositionMs(entry, chosen.positionSeconds * 1_000)
             val item = itemFactory.mediaItem(entry, positionMs, session)
             withContext(Dispatchers.Main) {
                 if (player.isPlaying) return@withContext
@@ -1835,8 +1884,10 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         val expandedWithinQueue = entries !== requestedEntries &&
             queue.any { it.episodeId == requestedEntries.singleOrNull()?.episodeId }
         val position = if (startPositionMs == C.TIME_UNSET || expandedWithinQueue) {
-            items[index].mediaMetadata.extras
-                ?.getLong(PlaybackViewModel.EXTRA_RESUME_POSITION_MS, 0) ?: 0
+            itemFactory.startPositionMs(
+                entries[index],
+                items[index].mediaMetadata.extras?.getLong(PlaybackViewModel.EXTRA_RESUME_POSITION_MS, 0) ?: 0,
+            )
         } else {
             startPositionMs
         }
@@ -1852,7 +1903,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
                 val first = itemFactory.queueEntries()
                     .firstOrNull { itemFactory.isPlayable(it, session) }
                     ?: throw UnsupportedOperationException("Nothing to resume")
-                first to itemFactory.resumePositionMs(first)
+                first to itemFactory.startPositionMs(first, itemFactory.resumePositionMs(first))
             }
         val queue = itemFactory.queueEntries().filter { itemFactory.isPlayable(it, session) }
         val (entries, index) = MediaLibraryTree.expandToQueue(listOf(current), queue) { a, b ->
@@ -1870,6 +1921,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         const val PAUSE_BEFORE_DARK_MS = 10_000L
         const val SESSION_ID = "nookast-playback"
         const val PROGRESS_INTERVAL_MS = 5_000L
+        const val INTRO_TOLERANCE_MS = 5_000L
 
         /** Q-32: the next episode is checked this long after a start, so the two do not compete. */
         private const val NEXT_WARM_DELAY_MS = 15_000L
@@ -1883,7 +1935,6 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         /** A pause longer than this starts a new playback session on resume. */
         const val LONG_PAUSE_MS = 60_000L
         const val FINAL_WRITE_TIMEOUT_MS = 1_500L
-        const val MAX_RECOVERY_ATTEMPTS = 8
         const val PINEPODS_API_KEY_HEADER = "Api-Key"
     }
 }

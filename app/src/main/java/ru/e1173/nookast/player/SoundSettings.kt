@@ -108,16 +108,15 @@ private val EXTERNAL_OUTPUTS = setOf(
     AudioDeviceInfo.TYPE_BUS,
 )
 
-/** What the popover shows about the playing sound; written by the service. */
+/** What the boost controls show about the playing sound; written by the service. */
 data class SoundSessionState(
     val slot: SoundSlot? = null,
-    val podcastTitle: String = "",
     val supported: Boolean = true,
     /** The limiter has held more than 6 dB for 2 s («The limiter is holding the peaks»). */
     val limiterHolding: Boolean = false,
 )
 
-/** The bridge between the popover and the service's processor, in one process. */
+/** The bridge between the boost controls and the service's processor, in one process. */
 object SoundSession {
     private val mutable = MutableStateFlow(SoundSessionState())
     val state: StateFlow<SoundSessionState> = mutable.asStateFlow()

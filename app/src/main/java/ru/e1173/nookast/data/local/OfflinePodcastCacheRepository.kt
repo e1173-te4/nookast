@@ -97,11 +97,8 @@ class OfflinePodcastCacheRepository(
         if (episodeIds.isEmpty()) emptyMap()
         else offlineCacheDao.episodesByPinePodsIds(episodeIds).mapNotNull { row -> row.pinePodsEpisodeId?.let { it to row } }.toMap()
 
-    suspend fun findRssOnlyEpisode(localPlaybackId: Int): PodcastEpisodeCacheEntity? {
-        if (localPlaybackId >= 0) return null
-        return offlineCacheDao.getRssOnlyEpisodes()
-            .firstOrNull { rssLocalPlaybackId(it.cacheKey) == localPlaybackId }
-    }
+    suspend fun findRssOnlyEpisode(localPlaybackId: Int): PodcastEpisodeCacheEntity? =
+        offlineCacheDao.findRssOnlyEpisode(localPlaybackId)
 
     suspend fun replacePinePodsEpisodes(
         podcastId: Int,
@@ -173,10 +170,12 @@ class OfflinePodcastCacheRepository(
                 }
                 is PublicRssFetchResult.Modified -> {
                     val existing = offlineCacheDao.getEpisodes(subscription.podcastId)
+                    val matches = matchPinePodsEpisodes(result.feed, existing)
                     val resolvedMappings = resolvedRssEpisodeMappings(
                         subscription = subscription,
                         feed = result.feed,
                         existing = existing,
+                        matches = matches,
                     )
                     // Promote before the merge drops the RSS rows; if promotion is refused (quarantine),
                     // keep the cache as it is so the deferred intents stay reachable (review 3.6).
@@ -188,6 +187,7 @@ class OfflinePodcastCacheRepository(
                         feed = result.feed,
                         existing = existing,
                         refreshedAtEpochMs = refreshedAtEpochMs,
+                        matches = matches,
                     )
                     offlineCacheDao.replaceRssEpisodes(subscription.podcastId, merged)
                     upsertRssDetailsFallback(subscription, result.feed, refreshedAtEpochMs)
@@ -323,15 +323,28 @@ class OfflinePodcastCacheRepository(
     }
 }
 
+/**
+ * The PinePods episode each item of [feed] stands for, or null, in the feed's order. A refresh
+ * matches once and hands the result to both [resolvedRssEpisodeMappings] and
+ * [mergePublicRssEpisodes]: each match parses the item's media URL (BL-046).
+ */
+internal fun matchPinePodsEpisodes(
+    feed: PublicRssFeed,
+    existing: List<PodcastEpisodeCacheEntity>,
+): List<PodcastEpisodeCacheEntity?> {
+    val pinePods = PinePodsEpisodeMatcher(existing.filter { it.pinePodsEpisodeId != null })
+    return feed.episodes.map(pinePods::match)
+}
+
 internal fun resolvedRssEpisodeMappings(
     subscription: PodcastSubscriptionEntity,
     feed: PublicRssFeed,
     existing: List<PodcastEpisodeCacheEntity>,
+    matches: List<PodcastEpisodeCacheEntity?> = matchPinePodsEpisodes(feed, existing),
 ): Map<String, Int> {
-    val pinePods = existing.filter { it.pinePodsEpisodeId != null }
-    return feed.episodes.mapNotNull { rss ->
-        val matchedId = matchPinePodsEpisode(rss, pinePods)?.pinePodsEpisodeId
-            ?: return@mapNotNull null
+    return feed.episodes.mapIndexedNotNull { index, rss ->
+        val matchedId = matches[index]?.pinePodsEpisodeId
+            ?: return@mapIndexedNotNull null
         rssEpisodeCacheKey(
             podcastId = subscription.podcastId,
             guid = rss.guid,
@@ -345,7 +358,7 @@ internal fun resolvedRssEpisodeMappings(
 internal fun resolvedCachedRssEpisodeMappings(
     existing: List<PodcastEpisodeCacheEntity>,
 ): Map<String, Int> {
-    val pinePods = existing.filter { it.pinePodsEpisodeId != null }
+    val pinePods = PinePodsEpisodeMatcher(existing.filter { it.pinePodsEpisodeId != null })
     val rssOnly = existing.filter { it.pinePodsEpisodeId == null }
     return rssOnly.mapNotNull { rss ->
         val candidate = PublicRssEpisode(
@@ -357,7 +370,7 @@ internal fun resolvedCachedRssEpisodeMappings(
             artworkUrl = rss.artworkUrl,
             mediaUrl = rss.mediaUrl,
         )
-        val matchedId = matchPinePodsEpisode(candidate, pinePods)?.pinePodsEpisodeId
+        val matchedId = pinePods.match(candidate)?.pinePodsEpisodeId
             ?: return@mapNotNull null
         rss.cacheKey to matchedId
     }.toMap()
@@ -444,10 +457,10 @@ internal fun mergePublicRssEpisodes(
     feed: PublicRssFeed,
     existing: List<PodcastEpisodeCacheEntity>,
     refreshedAtEpochMs: Long,
+    matches: List<PodcastEpisodeCacheEntity?> = matchPinePodsEpisodes(feed, existing),
 ): List<PodcastEpisodeCacheEntity> {
-    val pinePods = existing.filter { it.pinePodsEpisodeId != null }
-    return feed.episodes.map { rss ->
-        val matched = matchPinePodsEpisode(rss, pinePods)
+    return feed.episodes.mapIndexed { index, rss ->
+        val matched = matches[index]
         if (matched != null) {
             matched.copy(
                 guid = rss.guid.takeIf(String::isNotBlank) ?: matched.guid,
@@ -499,35 +512,50 @@ internal fun mergePublicRssEpisodes(
     }.distinctBy(PodcastEpisodeCacheEntity::cacheKey)
 }
 
-private fun matchPinePodsEpisode(
-    rss: PublicRssEpisode,
-    pinePods: List<PodcastEpisodeCacheEntity>,
-): PodcastEpisodeCacheEntity? {
-    val mediaIdentity = normalizeMediaIdentity(rss.mediaUrl)
-    pinePods.filter { normalizeMediaIdentity(it.mediaUrl) == mediaIdentity }
-        .singleOrNull()
-        ?.let { return it }
+/**
+ * The PinePods episodes of one podcast, keyed once for matching RSS items. An RSS item matches the
+ * only PinePods episode with its media URL, or else the only one with its title and date.
+ *
+ * Matching each RSS item against the whole list parsed every PinePods URL again: a feed of 940
+ * episodes cost about 900 000 URL parses on each of three passes, and a library refresh turned into
+ * a minute and a half of garbage collection (freeze report of 16.12.2026, 6 million allocations a
+ * second on the emulator).
+ */
+internal class PinePodsEpisodeMatcher(pinePods: List<PodcastEpisodeCacheEntity>) {
+    // Lazy: the cached-intent pass often has no RSS-only rows and never asks.
+    private val byMedia by lazy(LazyThreadSafetyMode.NONE) {
+        pinePods.groupBy { normalizeMediaIdentity(it.mediaUrl) }
+    }
+    private val byTitleAndDate by lazy(LazyThreadSafetyMode.NONE) {
+        pinePods.groupBy { normalizeTitleIdentity(it.title) to normalizeDateIdentity(it.publishedAt) }
+    }
 
-    val titleIdentity = normalizeTitleIdentity(rss.title)
-    val dateIdentity = normalizeDateIdentity(rss.publishedAt)
-    if (titleIdentity.isBlank() || dateIdentity.isBlank()) return null
-    return pinePods.filter {
-        normalizeTitleIdentity(it.title) == titleIdentity &&
-            normalizeDateIdentity(it.publishedAt) == dateIdentity
-    }.singleOrNull()
+    fun match(rss: PublicRssEpisode): PodcastEpisodeCacheEntity? {
+        byMedia[normalizeMediaIdentity(rss.mediaUrl)]?.singleOrNull()?.let { return it }
+
+        val titleIdentity = normalizeTitleIdentity(rss.title)
+        val dateIdentity = normalizeDateIdentity(rss.publishedAt)
+        if (titleIdentity.isBlank() || dateIdentity.isBlank()) return null
+        return byTitleAndDate[titleIdentity to dateIdentity]?.singleOrNull()
+    }
 }
 
-private fun normalizeMediaIdentity(value: String): String = value.trim()
+/**
+ * The media URL without its fragment, in OkHttp's canonical form. A canonical URL escapes `#`
+ * everywhere but before the fragment, so cutting the string there gives what rebuilding the URL
+ * without a fragment gave, without building a second URL (BL-046).
+ */
+internal fun normalizeMediaIdentity(value: String): String = value.trim()
     .toHttpUrlOrNull()
-    ?.newBuilder()
-    ?.fragment(null)
-    ?.build()
     ?.toString()
+    ?.substringBefore('#')
     ?: value.trim().substringBefore('#')
+
+private val WHITESPACE_RUN = Regex("\\s+")
 
 private fun normalizeTitleIdentity(value: String): String = value.trim()
     .lowercase()
-    .replace(Regex("\\s+"), " ")
+    .replace(WHITESPACE_RUN, " ")
 
 private fun normalizeDateIdentity(value: String): String = normalizeRssDate(value).take(10)
 

@@ -1,13 +1,16 @@
 package ru.e1173.nookast.designsystem
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -24,7 +28,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import ru.e1173.nookast.designsystem.NookType.scaled
 import androidx.compose.ui.unit.dp
 
 /** One choice of a [NookSegmentedToggle]: its glyph and its spoken name. */
@@ -99,6 +105,55 @@ fun NookSegmentedToggle(
                         modifier = Modifier.size(GLYPH * scale),
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Text choices of equal width in the same backing, for switching what a screen shows (BL-070: «Inbox |
+ * All»). As wide as its longest word needs, never wider than its place.
+ */
+@Composable
+fun NookTextSegments(labels: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier, scale: Float = 1f) {
+    val colors = LocalNookastColors.current
+    val haptics = rememberNookHaptics()
+    Row(
+        modifier
+            .width(IntrinsicSize.Max)
+            .heightIn(min = 48.dp * scale)
+            .background(colors.surface, NookShapes.m)
+            .border(HAIRLINE, colors.cardOutline, NookShapes.m)
+            .padding(INSET)
+            .selectableGroup(),
+    ) {
+        labels.forEachIndexed { index, label ->
+            val interaction = remember { MutableInteractionSource() }
+            val chosen = index == selectedIndex
+            val fill by animateColorAsState(if (chosen) colors.tintContainer else colors.tintContainer.copy(alpha = 0f), label = "segmentFill")
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 40.dp * scale)
+                    .focusRing(NookShapes.s)
+                    .background(fill, NookShapes.s)
+                    .selectable(chosen, interaction, indication = null, role = Role.RadioButton) {
+                        if (!chosen) {
+                            haptics.tick()
+                            onSelect(index)
+                        }
+                    }
+                    .nookPressable(interaction, NookPress.DISC)
+                    .padding(horizontal = 18.dp * scale),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    style = NookType.rowTitle.scaled(scale),
+                    color = if (chosen) colors.accentText else colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

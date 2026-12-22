@@ -49,8 +49,9 @@ enum class NookButtonSize { M, L }
 /**
  * The app's one button (audit 3.1): always a capsule, its touch target at least 48 dp, scaled with
  * the interface (the car profile). Primary is solid [NookastColors.accentFill] with a coloured shadow
- * by day and a soft accent glow at night (the gradient is only for Play discs, which carry a glyph). The colours come from [LocalNookastColors],
- * so a card that provides the cover's colours (the episode card) gets a cover-coloured button.
+ * by day and a soft accent glow at night (the gradient is only for Play discs, which carry a glyph).
+ * The colours are the theme's, from [LocalNookastColors]; at night the sky shifts them ([underSky]),
+ * the cover never does.
  *
  * Buttons inside [ScaledAlertDialog] keep the alert's own text-button style.
  */

@@ -1,11 +1,5 @@
 package ru.e1173.nookast.designsystem
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
@@ -71,17 +65,16 @@ private fun motionReduced(): Boolean = rememberReducedMotion()
 @Composable
 fun NewYearGarland(cover: Rect, modifier: Modifier = Modifier) {
     val reduced = motionReduced()
-    val cycle by rememberInfiniteTransition(label = "garland").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(GARLAND_CYCLE_MS, easing = LinearEasing), RepeatMode.Restart),
-        label = "garlandCycle",
-    )
+    // The twinkle holds still outside RESUMED and with the power saver, and goes on from there.
+    val cycleMs by rememberLoopClock(rememberEndlessMotion(), GARLAND_CYCLE_MS)
     val dark = LocalNookastColors.current.isDark
     // The classic string of retro C9 bulbs (user, 29.10.2026: make it prettier, from a known
     // pattern): a twisted green wire, teardrop bulbs on dark sockets hanging under it, the five
     // traditional colours in turn, each with a soft halo and a slow twinkle of its own.
     Canvas(modifier) {
+        // On the Description tab the cover is off the screen and its visible bounds are empty: a wire of no
+        // length has no points for the bulbs, and their gradients would throw (BL-082).
+        if (cover.isEmpty) return@Canvas
         val wire = garlandWire(cover)
         val wireColor = if (dark) Color(0xFF1F4A33) else Color(0xFF2E5E43)
         drawPath(wire, wireColor, style = Stroke(1.9f * density, cap = androidx.compose.ui.graphics.StrokeCap.Round))
@@ -104,7 +97,7 @@ fun NewYearGarland(cover: Rect, modifier: Modifier = Modifier) {
             val tangent = measure.getTangent(distance)
             val color = BULB_PALETTE[index % BULB_PALETTE.size]
             // Each bulb breathes on its own phase; reduced motion keeps them steady and lit.
-            val phase = ((if (reduced) 0.25f else cycle) * 3f + index * 0.37f) % 1f
+            val phase = ((if (reduced) 0.25f else cycleMs / GARLAND_CYCLE_MS) * 3f + index * 0.37f) % 1f
             val glow = if (reduced) 1f else 0.72f + 0.28f * (0.5f + 0.5f * kotlin.math.sin(phase * 2f * Math.PI.toFloat()))
             // A bulb hangs below the wire: half along the wire's slope, half towards the ground.
             val slope = Math.toDegrees(kotlin.math.atan2(tangent.y, tangent.x).toDouble()).toFloat()
@@ -225,12 +218,8 @@ private fun DrawScope.drawSnowDrift(start: Float, span: Float, height: Float, da
 @Composable
 fun NewYearSnowfall(modifier: Modifier = Modifier) {
     val reduced = motionReduced()
-    val time by rememberInfiniteTransition(label = "snow").animateFloat(
-        initialValue = 0f,
-        targetValue = SNOW_LOOP_MS.toFloat(),
-        animationSpec = infiniteRepeatable(tween(SNOW_LOOP_MS, easing = LinearEasing), RepeatMode.Restart),
-        label = "snowTime",
-    )
+    // The flakes stop where they are outside RESUMED and with the power saver.
+    val time by rememberLoopClock(rememberEndlessMotion(), SNOW_LOOP_MS)
     Canvas(modifier) {
         val unit = density
         FLAKES.forEachIndexed { index, flake ->

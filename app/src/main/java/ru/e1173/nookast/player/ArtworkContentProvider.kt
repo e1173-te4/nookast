@@ -14,7 +14,6 @@ import kotlinx.coroutines.runBlocking
 import ru.e1173.nookast.BuildConfig
 import ru.e1173.nookast.app.appGraph
 import ru.e1173.nookast.data.remote.ArtworkUrlResolver
-import ru.e1173.nookast.offline.EpisodeDownloadManager
 
 /**
  * Serves episode artwork to external media controllers (head-unit shell, system media UI) as
@@ -52,7 +51,7 @@ class ArtworkContentProvider : ContentProvider() {
     private fun loadArtwork(context: Context, id: Int): Bitmap? {
         val graph = context.appGraph
         val entry = runBlocking {
-            PlaybackItemFactory(graph.database, EpisodeDownloadManager(context)).findEntry(id)
+            PlaybackItemFactory(graph.database, graph.downloads).findEntry(id)
         } ?: return null
         val rawUrl = entry.artworkUrl?.takeIf(String::isNotBlank) ?: return null
         val repository = ArtworkBitmapRepository.get(context)

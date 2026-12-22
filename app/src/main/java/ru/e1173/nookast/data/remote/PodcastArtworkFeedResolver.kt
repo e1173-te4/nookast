@@ -20,7 +20,7 @@ class PodcastArtworkFeedResolver(
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.2")
-            .header("User-Agent", "Nookast/Android")
+            .header("User-Agent", HttpClients.USER_AGENT)
             .get()
             .build()
         return try {

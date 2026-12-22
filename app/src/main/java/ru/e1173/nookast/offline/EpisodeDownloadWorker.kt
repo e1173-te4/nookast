@@ -1,24 +1,40 @@
 package ru.e1173.nookast.offline
 
 import android.content.Context
+import android.system.ErrnoException
+import android.system.OsConstants
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.WorkRequest
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.coroutineContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import ru.e1173.nookast.app.appGraph
+import ru.e1173.nookast.auth.AuthSession
 import ru.e1173.nookast.core.network.HttpClients
 import ru.e1173.nookast.data.remote.MediaSourceResolver
 
@@ -31,8 +47,8 @@ import ru.e1173.nookast.data.remote.MediaSourceResolver
  * Since APK-3.11 every episode download runs here, RSS included (plan step 4.4): one progress, no
  * system notification, the key only on PinePods requests.
  *
- * The file is written to `<destination>.part` and renamed only when complete. An RSS host resumes
- * a stopped transfer with `Range`; PinePods answers the whole file without it (N-13), so there a
+ * [EpisodeTransfer] writes `<destination>.part` and renames it when complete. An RSS host resumes a
+ * stopped transfer with `Range`; PinePods answers the whole file without it (N-13), so there a
  * stopped transfer restarts from zero. An RSS host that cannot be reached at all switches to the
  * server at once instead of retrying for minutes.
  */
@@ -45,22 +61,36 @@ class EpisodeDownloadWorker(
         val url = inputData.getString(KEY_URL)
         val destination = inputData.getString(KEY_DESTINATION)?.let(::File)
         if (episodeId == 0 || url == null || destination == null) return@withContext Result.failure()
-        val manager = EpisodeDownloadManager(applicationContext)
-        val part = File(destination.path + PART_SUFFIX)
+        val manager = applicationContext.appGraph.downloads
+        val jobId = id.toString()
+        val session = applicationContext.appGraph.session.load()
+        val pinePods = session != null && MediaSourceResolver.isPinePodsMediaRequest(session.serverUrl, url)
+        val part = EpisodeTransfer.partOf(destination)
+        val before = part.length()
         try {
-            val expectedBytes = transfer(episodeId, url, destination)
-            manager.completeInApp(episodeId, destination, expectedBytes)
+            if (!mayStart(runAttemptCount, resumable = !pinePods, EpisodeTransfer.gained(destination))) throw PermanentDownloadException("stopped too often")
+            val bytes = if (pinePods) {
+                stayingAlive(episodeId) { transfer(episodeId, request(url, session), destination, pinePods = true) }
+            } else {
+                transfer(episodeId, request(url, null), destination, pinePods = false)
+            }
+            manager.completeInApp(episodeId, destination, bytes, jobId)
             Result.success()
-        } catch (error: IOException) {
-            val unreachableOrigin = error is java.net.UnknownHostException ||
-                error is java.net.ConnectException ||
-                error is javax.net.ssl.SSLException
-            if (runAttemptCount < MAX_ATTEMPTS && error !is PermanentDownloadException && !unreachableOrigin) {
+        } catch (stopped: CancellationException) {
+            throw stopped
+        } catch (error: Exception) {
+            // A removed or replaced download: its record belongs to nobody or to the next job.
+            coroutineContext.ensureActive()
+            val gained = if (pinePods) 0L else part.length() - before
+            if (retryAfter(error, runAttemptCount, gained) == DownloadRetry.RETRY) {
                 // The partial file stays for an RSS resume; PinePods restarts it anyway.
                 Result.retry()
             } else {
-                part.delete()
-                manager.failInApp(episodeId)
+                applicationContext.appGraph.syncErrors.run {
+                    if (error is IOException && !isDiskFull(error)) recordExpected("download", error) else record("download", error)
+                }
+                EpisodeTransfer.withPartial(destination) { EpisodeTransfer.deletePartial(destination) }
+                manager.failInApp(episodeId, jobId)
                 Result.failure()
             }
         } finally {
@@ -68,93 +98,83 @@ class EpisodeDownloadWorker(
         }
     }
 
-    private suspend fun transfer(episodeId: Int, url: String, destination: File): Long? {
-        val session = applicationContext.appGraph.session.load()
+    private fun request(url: String, session: AuthSession?): Request {
         val requestUrl = url.toHttpUrlOrNull() ?: throw PermanentDownloadException("bad url")
-        val pinePods = session != null && MediaSourceResolver.isPinePodsMediaRequest(session.serverUrl, url)
-        val withKey = if (session != null && MediaSourceResolver.isPinePodsStreamRequest(session.serverUrl, url)) {
+        if (session == null) return Request.Builder().url(requestUrl).build()
+        val withKey = if (MediaSourceResolver.isPinePodsStreamRequest(session.serverUrl, url)) {
             val streamKey = applicationContext.appGraph.serverDownloads.streamKey()
                 ?: throw IOException("no stream key")
             requestUrl.newBuilder().addQueryParameter("api_key", streamKey).build()
         } else {
             requestUrl
         }
-        val part = File(destination.path + PART_SUFFIX)
-        destination.parentFile?.mkdirs()
-        val resumeFrom = if (!pinePods && part.isFile) part.length() else 0L
-        if (pinePods || resumeFrom == 0L) part.delete()
-        val request = Request.Builder()
-            .url(withKey)
-            .apply {
-                if (pinePods && session != null) header(HttpClients.API_KEY_HEADER, session.apiKey)
-                if (resumeFrom > 0) header("Range", "bytes=$resumeFrom-")
+        return Request.Builder().url(withKey).header(HttpClients.API_KEY_HEADER, session.apiKey).build()
+    }
+
+    private suspend fun transfer(episodeId: Int, request: Request, destination: File, pinePods: Boolean): Long =
+        EpisodeTransfer(
+            client = if (pinePods) HttpClients.mediaSlow else HttpClients.media,
+            request = request,
+            destination = destination,
+            resumable = !pinePods,
+            onProgress = { progress[episodeId] = it },
+        ).run()
+
+    /**
+     * Android stops an ordinary job after ten minutes, and PinePods cannot resume (N-13): a long
+     * episode on a slow network would start from zero again and again. A transfer that lasts longer
+     * than [LONG_TRANSFER_MS], or outlives the visit to the app, is therefore declared long-running,
+     * with the quiet notification this takes; shorter ones, and every RSS download, stay without one
+     * (plan 4.4). Android 12+ allows it only from the screen or right after it: refused, the transfer
+     * asks again when the app is next opened.
+     */
+    private suspend fun <T> stayingAlive(episodeId: Int, block: suspend () -> T): T = coroutineScope {
+        val foreground = launch {
+            val lifecycle = ProcessLifecycleOwner.get().lifecycle.currentStateFlow
+            suspend fun awaitOnScreen(onScreen: Boolean) = lifecycle.first { it.isAtLeast(Lifecycle.State.STARTED) == onScreen }
+            withTimeoutOrNull(LONG_TRANSFER_MS) {
+                awaitOnScreen(true)
+                awaitOnScreen(false)
             }
-            .build()
-        val client = if (pinePods) HttpClients.mediaSlow else HttpClients.media
-        client.newCall(request).execute().use { response ->
-            if (response.code == 401 || response.code == 403 || response.code == 404 || response.code == 410) {
-                throw PermanentDownloadException("HTTP ${response.code}")
+            while (!declareLong(episodeId)) {
+                delay(DECLARE_AGAIN_MS)
+                awaitOnScreen(true)
             }
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            // A captive portal, a login wall or an error page is never saved as the episode: the
-            // other source is tried instead (failInApp → switchToFallback).
-            if (isHtmlMediaType(response.header("Content-Type"))) throw PermanentDownloadException("html instead of audio")
-            val append = response.code == 206 && resumeFrom > 0
-            val body = response.body
-            val total = body.contentLength().takeIf { it > 0 }?.let { if (append) it + resumeFrom else it }
-            var written = if (append) resumeFrom else 0L
-            var lastReported = -1
-            progress[episodeId] = if (total != null) written.toFloat() / total else 0f
-            body.byteStream().use { input ->
-                java.io.FileOutputStream(part, append).use { output ->
-                    val buffer = ByteArray(BUFFER_BYTES)
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        written += read
-                        if (total != null) {
-                            val percent = (written * 100 / total).toInt()
-                            if (percent != lastReported) {
-                                lastReported = percent
-                                progress[episodeId] = percent / 100f
-                            }
-                        }
-                    }
-                }
-            }
-            if (written <= 0 || (total != null && written < total)) throw IOException("short body")
-            if (destination.exists() && !destination.delete()) throw IOException("cannot replace")
-            if (!part.renameTo(destination)) throw IOException("cannot rename")
-            return total ?: written
+        }
+        try {
+            block()
+        } finally {
+            foreground.cancel()
         }
     }
 
-    private class PermanentDownloadException(message: String) : IOException(message)
+    private suspend fun declareLong(episodeId: Int): Boolean = try {
+        setForeground(DownloadNotification.foregroundInfo(applicationContext, episodeId))
+        true
+    } catch (refused: IllegalStateException) {
+        applicationContext.appGraph.syncErrors.recordExpected("long download", refused)
+        false
+    }
+
+    private fun isDiskFull(error: Throwable): Boolean = generateSequence(error) { it.cause?.takeIf { next -> next !== it } }
+        .take(8)
+        .any { it is ErrnoException && it.errno == OsConstants.ENOSPC }
 
     companion object {
         private const val KEY_EPISODE_ID = "episode_id"
         private const val KEY_URL = "url"
         private const val KEY_DESTINATION = "destination"
-        private const val PART_SUFFIX = ".part"
-        private const val BUFFER_BYTES = 64 * 1024
-        private const val MAX_ATTEMPTS = 5
+        private const val LONG_TRANSFER_MS = 90_000L
+        private const val DECLARE_AGAIN_MS = 30_000L
         const val TAG = "nookast-server-episode-download" // kept: jobs from APK-3.9/3.10
 
         /** Fraction per running episode; in memory only, the UI polls it with the download state. */
         internal val progress = ConcurrentHashMap<Int, Float>()
 
-        private fun workName(episodeId: Int) = "$TAG-$episodeId"
-
-        internal fun enqueue(
-            context: Context,
-            episodeId: Int,
-            url: String,
-            destination: File,
-            allowMetered: Boolean = true,
-        ) {
-            val request = OneTimeWorkRequestBuilder<EpisodeDownloadWorker>()
+        fun request(episodeId: Int, url: String, destination: File, allowMetered: Boolean, jobId: UUID): OneTimeWorkRequest =
+            OneTimeWorkRequestBuilder<EpisodeDownloadWorker>()
+                .setId(jobId)
+                .setBackoffCriteria(BackoffPolicy.LINEAR, WorkRequest.DEFAULT_BACKOFF_DELAY_MILLIS, TimeUnit.MILLISECONDS)
                 .setInputData(
                     workDataOf(
                         KEY_EPISODE_ID to episodeId,
@@ -169,18 +189,45 @@ class EpisodeDownloadWorker(
                 )
                 .addTag(TAG)
                 .build()
-            WorkManager.getInstance(context)
-                .enqueueUniqueWork(workName(episodeId), ExistingWorkPolicy.REPLACE, request)
-        }
-
-        internal fun cancel(context: Context, episodeId: Int) {
-            WorkManager.getInstance(context).cancelUniqueWork(workName(episodeId))
-            progress.remove(episodeId)
-        }
-
-        internal fun cancelAll(context: Context) {
-            WorkManager.getInstance(context).cancelAllWorkByTag(TAG)
-            progress.clear()
-        }
     }
+}
+
+/** Where downloads run, apart from their record ([EpisodeDownloadManager]). */
+internal interface DownloadJobs {
+    /** Replaces an earlier job of the episode. */
+    fun enqueue(episodeId: Int, url: String, destination: File, allowMetered: Boolean, jobId: UUID)
+
+    /** Whether a job of the episode still waits or runs. Blocks. */
+    fun isPending(episodeId: Int): Boolean
+
+    fun cancel(episodeId: Int)
+
+    fun cancelAll()
+}
+
+internal class WorkManagerDownloadJobs(private val context: Context) : DownloadJobs {
+    private val work get() = WorkManager.getInstance(context)
+
+    override fun enqueue(episodeId: Int, url: String, destination: File, allowMetered: Boolean, jobId: UUID) {
+        work.enqueueUniqueWork(
+            nameOf(episodeId),
+            ExistingWorkPolicy.REPLACE,
+            EpisodeDownloadWorker.request(episodeId, url, destination, allowMetered, jobId),
+        )
+    }
+
+    override fun isPending(episodeId: Int): Boolean =
+        work.getWorkInfosForUniqueWork(nameOf(episodeId)).get().any { !it.state.isFinished }
+
+    override fun cancel(episodeId: Int) {
+        work.cancelUniqueWork(nameOf(episodeId))
+        EpisodeDownloadWorker.progress.remove(episodeId)
+    }
+
+    override fun cancelAll() {
+        work.cancelAllWorkByTag(EpisodeDownloadWorker.TAG)
+        EpisodeDownloadWorker.progress.clear()
+    }
+
+    private fun nameOf(episodeId: Int) = "${EpisodeDownloadWorker.TAG}-$episodeId"
 }

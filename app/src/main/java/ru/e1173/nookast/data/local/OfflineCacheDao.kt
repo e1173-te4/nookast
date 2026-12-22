@@ -50,8 +50,26 @@ abstract class OfflineCacheDao {
     @Query("SELECT * FROM podcast_episode_cache WHERE cache_key = :cacheKey LIMIT 1")
     abstract suspend fun findEpisodeByCacheKey(cacheKey: String): PodcastEpisodeCacheEntity?
 
-    @Query("SELECT * FROM podcast_episode_cache WHERE pinepods_episode_id IS NULL")
-    abstract suspend fun getRssOnlyEpisodes(): List<PodcastEpisodeCacheEntity>
+    @Query("SELECT cache_key FROM podcast_episode_cache WHERE pinepods_episode_id IS NULL")
+    abstract suspend fun rssOnlyCacheKeys(): List<String>
+
+    /** The last episode [findRssOnlyEpisode] answered: playback id to cache key. */
+    @Volatile
+    private var lastRssOnly: Pair<Int, String>? = null
+
+    /**
+     * The RSS-only episode behind a negative playback id. The id is a hash of the key, so it takes a
+     * walk over the keys; the player asks for the same episode every five seconds and gets it by key.
+     */
+    suspend fun findRssOnlyEpisode(playbackId: Int): PodcastEpisodeCacheEntity? {
+        if (playbackId >= 0) return null
+        lastRssOnly?.takeIf { it.first == playbackId }?.let { (_, key) ->
+            findEpisodeByCacheKey(key)?.takeIf { it.pinePodsEpisodeId == null }?.let { return it }
+        }
+        val key = rssOnlyCacheKeys().firstOrNull { rssLocalPlaybackId(it) == playbackId } ?: return null
+        lastRssOnly = playbackId to key
+        return findEpisodeByCacheKey(key)
+    }
 
     @Query(
         """
@@ -66,8 +84,12 @@ abstract class OfflineCacheDao {
     @Query("SELECT * FROM podcast_episode_cache WHERE podcast_id = :podcastId")
     abstract suspend fun getEpisodes(podcastId: Int): List<PodcastEpisodeCacheEntity>
 
+    /** Rows by PinePods ID; long lists go in parts under Android 11's 999-variable limit. */
+    open suspend fun episodesByPinePodsIds(episodeIds: Collection<Int>): List<PodcastEpisodeCacheEntity> =
+        episodeIds.distinct().chunked(SQL_VARIABLES_CHUNK).flatMap { episodesByPinePodsIdChunk(it) }
+
     @Query("SELECT * FROM podcast_episode_cache WHERE pinepods_episode_id IN (:episodeIds)")
-    abstract suspend fun episodesByPinePodsIds(episodeIds: Collection<Int>): List<PodcastEpisodeCacheEntity>
+    protected abstract suspend fun episodesByPinePodsIdChunk(episodeIds: List<Int>): List<PodcastEpisodeCacheEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun upsertEpisodes(items: List<PodcastEpisodeCacheEntity>)
@@ -81,45 +103,74 @@ abstract class OfflineCacheDao {
     @Query("SELECT * FROM podcast_details_cache WHERE podcast_id = :podcastId LIMIT 1")
     abstract suspend fun getPodcastDetails(podcastId: Int): PodcastDetailsCacheEntity?
 
-    @Query(
-        """
-        DELETE FROM podcast_episode_cache
-        WHERE podcast_id = :podcastId AND source = :source
-        """,
-    )
-    protected abstract suspend fun deleteEpisodesBySource(podcastId: Int, source: String)
+    @Query("SELECT * FROM podcast_episode_cache WHERE cache_key IN (:cacheKeys)")
+    protected abstract suspend fun episodesByCacheKeys(cacheKeys: Collection<String>): List<PodcastEpisodeCacheEntity>
 
+    @Query("DELETE FROM podcast_episode_cache WHERE cache_key IN (:cacheKeys)")
+    protected abstract suspend fun deleteEpisodes(cacheKeys: Collection<String>)
+
+    /**
+     * The full PinePods episode list of a podcast. Only rows that changed are written and only rows
+     * that are gone are deleted: rewriting every row on each library refresh woke every observer of
+     * the table and re-read thousands of rows each time (refresh GC storm, BL-046).
+     */
     @Transaction
     open suspend fun replacePinePodsEpisodes(
         podcastId: Int,
         items: List<PodcastEpisodeCacheEntity>,
     ) {
         require(items.all { it.podcastId == podcastId && it.source == PodcastCacheSource.PINEPODS })
-        val numbered = keepNumbers(podcastId, items)
-        deleteEpisodesBySource(podcastId, PodcastCacheSource.PINEPODS)
-        if (numbered.isNotEmpty()) upsertEpisodes(numbered)
+        val current = getEpisodes(podcastId).associateBy(PodcastEpisodeCacheEntity::cacheKey)
+        val kept = items.map { keepFeedFields(it, current[it.cacheKey]) }
+        val keys = kept.mapTo(HashSet(), PodcastEpisodeCacheEntity::cacheKey)
+        deleteInChunks(
+            current.values.filter { it.source == PodcastCacheSource.PINEPODS && it.cacheKey !in keys }
+                .map(PodcastEpisodeCacheEntity::cacheKey),
+        )
+        upsertChanged(current, kept)
     }
 
     /** PinePods rows from the server, keeping the season and episode numbers the feed gave them. */
     @Transaction
     open suspend fun upsertEpisodesKeepingNumbers(podcastId: Int, items: List<PodcastEpisodeCacheEntity>) {
-        if (items.isNotEmpty()) upsertEpisodes(keepNumbers(podcastId, items))
+        if (items.isEmpty()) return
+        val current = items.map(PodcastEpisodeCacheEntity::cacheKey).distinct().chunked(SQL_VARIABLES_CHUNK)
+            .flatMap { episodesByCacheKeys(it) }
+            .associateBy(PodcastEpisodeCacheEntity::cacheKey)
+        upsertChanged(current, items.map { keepFeedFields(it, current[it.cacheKey]) })
     }
 
-    private suspend fun keepNumbers(podcastId: Int, items: List<PodcastEpisodeCacheEntity>): List<PodcastEpisodeCacheEntity> {
-        val known = numberedEpisodes(podcastId).associateBy(EpisodeNumberRow::cacheKey)
-        return items.map { item ->
-            val row = known[item.cacheKey]
-            if (row == null || item.seasonNumber != null || item.episodeNumber != null) item
-            else item.copy(seasonNumber = row.seasonNumber, episodeNumber = row.episodeNumber)
-        }
+    /**
+     * A PinePods row keeps what only the feed knows: the season and episode numbers (unless the server
+     * now gives its own) and the feed's guid. The guid was reset on every full list and written back by
+     * the RSS merge right after, so each refresh rewrote the whole podcast twice.
+     */
+    private fun keepFeedFields(item: PodcastEpisodeCacheEntity, row: PodcastEpisodeCacheEntity?): PodcastEpisodeCacheEntity {
+        if (row == null) return item
+        val numbers = item.seasonNumber != null || item.episodeNumber != null
+        val guid = item.guid ?: row.guid
+        if (numbers && guid == item.guid) return item
+        return item.copy(
+            guid = guid,
+            seasonNumber = if (numbers) item.seasonNumber else row.seasonNumber,
+            episodeNumber = if (numbers) item.episodeNumber else row.episodeNumber,
+        )
     }
 
-    @Query(
-        "SELECT cache_key, pinepods_episode_id, rss_playback_id, season_number, episode_number FROM podcast_episode_cache " +
-            "WHERE podcast_id = :podcastId AND (season_number IS NOT NULL OR episode_number IS NOT NULL)",
-    )
-    abstract suspend fun numberedEpisodes(podcastId: Int): List<EpisodeNumberRow>
+    /** Writes the rows that differ from [current] in anything but the refresh time (no reader uses it). */
+    private suspend fun upsertChanged(
+        current: Map<String, PodcastEpisodeCacheEntity>,
+        items: List<PodcastEpisodeCacheEntity>,
+    ) {
+        // A key listed twice: a plain upsert writes both and the last one stays, so the last one counts.
+        val changed = items.associateBy(PodcastEpisodeCacheEntity::cacheKey).values
+            .filter { item -> !sameEpisodeRow(current[item.cacheKey], item) }
+        if (changed.isNotEmpty()) upsertEpisodes(changed)
+    }
+
+    private suspend fun deleteInChunks(cacheKeys: List<String>) {
+        cacheKeys.chunked(SQL_VARIABLES_CHUNK).forEach { deleteEpisodes(it) }
+    }
 
     /** Every cached episode the feed numbered, for the lists of the whole app. */
     @Query(
@@ -129,17 +180,30 @@ abstract class OfflineCacheDao {
     abstract fun observeEpisodeNumbers(): Flow<List<EpisodeNumberRow>>
 
     /** RSS-only rows PinePods now knows under its own ID (N-03); never touches PinePods rows. */
-    @Query("DELETE FROM podcast_episode_cache WHERE cache_key IN (:cacheKeys) AND pinepods_episode_id IS NULL")
-    abstract suspend fun deleteRssTwins(cacheKeys: Collection<String>)
+    @Transaction
+    open suspend fun deleteRssTwins(cacheKeys: Collection<String>) {
+        cacheKeys.toList().chunked(SQL_VARIABLES_CHUNK).forEach { deleteRssTwinChunk(it) }
+    }
 
+    @Query("DELETE FROM podcast_episode_cache WHERE cache_key IN (:cacheKeys) AND pinepods_episode_id IS NULL")
+    protected abstract suspend fun deleteRssTwinChunk(cacheKeys: List<String>)
+
+    /**
+     * The merged feed of a podcast: RSS-only rows that left the feed go, and of the merged rows only
+     * those that changed are written (BL-046). The result is the same as deleting every RSS row and
+     * inserting [items], without waking the table's observers when the feed brought nothing new.
+     */
     @Transaction
     open suspend fun replaceRssEpisodes(
         podcastId: Int,
         items: List<PodcastEpisodeCacheEntity>,
     ) {
         require(items.all { it.podcastId == podcastId })
-        deleteEpisodesBySource(podcastId, PodcastCacheSource.RSS)
-        if (items.isNotEmpty()) upsertEpisodes(items)
+        val current = getEpisodes(podcastId).associateBy(PodcastEpisodeCacheEntity::cacheKey)
+        val keys = items.mapTo(HashSet(), PodcastEpisodeCacheEntity::cacheKey)
+        val gone = current.values.filter { it.source == PodcastCacheSource.RSS && it.cacheKey !in keys }
+        deleteInChunks(gone.map(PodcastEpisodeCacheEntity::cacheKey))
+        upsertChanged(current, items)
     }
 
     @Query("SELECT * FROM podcast_refresh_state WHERE source_key = :sourceKey LIMIT 1")
@@ -160,3 +224,13 @@ abstract class OfflineCacheDao {
     @Query("DELETE FROM current_playback_context WHERE singleton_id = 1")
     abstract suspend fun clearCurrentPlaybackContext()
 }
+
+/**
+ * SQLite on Android 11 allows 999 bound variables per statement; the IN lists of [OfflineCacheDao]
+ * and [SyncV8Dao] are sent in chunks below that.
+ */
+internal const val SQL_VARIABLES_CHUNK = 500
+
+/** True when [row] already holds [item] apart from the refresh time, which nothing reads. */
+internal fun sameEpisodeRow(row: PodcastEpisodeCacheEntity?, item: PodcastEpisodeCacheEntity): Boolean =
+    row != null && row.copy(refreshedAtEpochMs = item.refreshedAtEpochMs) == item

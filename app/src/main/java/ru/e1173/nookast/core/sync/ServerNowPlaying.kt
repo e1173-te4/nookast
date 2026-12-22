@@ -3,6 +3,7 @@ package ru.e1173.nookast.core.sync
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import ru.e1173.nookast.core.errors.bestEffort
 
 /** One row of the server's listening history: what was listened last, where and when. */
 data class ListenedRow(
@@ -67,7 +68,7 @@ object ServerNowPlaying {
 
     internal fun utcMillis(raw: String): Long? {
         if (raw.isBlank()) return null
-        runCatching { return java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli() }
+        bestEffort { return java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli() }
         return runCatching {
             java.time.LocalDateTime.parse(raw.replace(' ', 'T').take(19)).toInstant(java.time.ZoneOffset.UTC).toEpochMilli()
         }.getOrNull()

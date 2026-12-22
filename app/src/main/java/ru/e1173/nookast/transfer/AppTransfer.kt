@@ -35,11 +35,18 @@ internal class TransferException(val reason: TransferError) : Exception(reason.n
 internal enum class TransferError { NOT_A_TRANSFER, NEWER_FORMAT, BROKEN }
 
 internal object TransferFormat {
+    /**
+     * The order of [intents] as numbers from one. An intent imported here is numbered below zero, and
+     * Nookast before 1.2.8 refuses a whole file with a negative number.
+     */
+    fun renumbered(intents: List<DeferredEpisodeIntentEntity>): List<DeferredEpisodeIntentEntity> =
+        intents.mapIndexed { index, intent -> intent.copy(sequence = index + 1L) }
+
     const val VERSION = 1
     private const val MAGIC = "nookast-transfer"
 
     /** The settings files that travel; the rest are caches, journals or per-install state. */
-    val PREFERENCE_FILES = listOf("display_preferences", "playback_preferences")
+    val PREFERENCE_FILES = listOf("display_preferences", "playback_preferences", "sound_settings")
 
     fun encode(bundle: TransferBundle): String = JSONObject()
         .put("magic", MAGIC)
@@ -131,9 +138,18 @@ internal object TransferFormat {
         createdAtEpochMs = json.getLong("created_at_epoch_ms"),
     )
 
+    /**
+     * The skips of the podcasts come from the server after sign-in (DEC-083): from a file an old value would go
+     * back to it. The other two keys belong to a removed switch.
+     */
+    private fun travels(key: String) = STAYING_KEYS.none(key::startsWith)
+
+    private val STAYING_KEYS = listOf("podcast_skip.", "always_via_server.", "host_failed.")
+
     /** The settings of [context] that travel, as typed values. */
     fun readPreferences(context: Context): Map<String, Map<String, Any>> = PREFERENCE_FILES.associateWith { file ->
         context.getSharedPreferences(file, Context.MODE_PRIVATE).all
+            .filterKeys(::travels)
             .filterValues { it is Boolean || it is Int || it is Long || it is Float || it is String || it is Set<*> }
             .mapValues { (_, value) -> value!! }
     }.filterValues { it.isNotEmpty() }
@@ -142,7 +158,7 @@ internal object TransferFormat {
     fun writePreferences(context: Context, preferences: Map<String, Map<String, Any>>) {
         preferences.filterKeys { it in PREFERENCE_FILES }.forEach { (file, values) ->
             context.getSharedPreferences(file, Context.MODE_PRIVATE).edit(commit = true) {
-                values.forEach { (key, value) ->
+                values.filterKeys(::travels).forEach { (key, value) ->
                     when (value) {
                         is Boolean -> putBoolean(key, value)
                         is Int -> putInt(key, value)

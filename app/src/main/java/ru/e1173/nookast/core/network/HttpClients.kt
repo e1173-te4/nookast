@@ -5,6 +5,7 @@ import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
+import ru.e1173.nookast.BuildConfig
 
 /**
  * Process-wide HTTP stack. Every client derives from one base [OkHttpClient] via newBuilder(), so
@@ -15,8 +16,16 @@ object HttpClients {
     const val API_KEY_HEADER = "Api-Key"
     const val MEDIA_CONNECT_TIMEOUT_SECONDS = 4L
 
+    /**
+     * The app's own User-Agent on every request that does not set one (BL-038). Some podcast hosts
+     * refuse OkHttp's default `okhttp/<version>` with 403 (buzzsprout, 14.12.2026) and the player then
+     * fell back to the PinePods copy for no reason.
+     */
+    val USER_AGENT: String = "Nookast/${BuildConfig.VERSION_NAME}"
+
     private val base: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .addInterceptor(DefaultUserAgent)
             .addNetworkInterceptor(CredentialOriginGuard)
             .build()
     }
@@ -122,4 +131,15 @@ internal object CredentialOriginGuard : Interceptor {
 
     internal fun sameOrigin(a: HttpUrl, b: HttpUrl): Boolean =
         a.scheme == b.scheme && a.host.equals(b.host, ignoreCase = true) && a.port == b.port
+}
+
+/** Puts [HttpClients.USER_AGENT] on a request without its own User-Agent, before OkHttp adds its default. */
+internal object DefaultUserAgent : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        if (request.header(USER_AGENT_HEADER) != null) return chain.proceed(request)
+        return chain.proceed(request.newBuilder().header(USER_AGENT_HEADER, HttpClients.USER_AGENT).build())
+    }
+
+    private const val USER_AGENT_HEADER = "User-Agent"
 }

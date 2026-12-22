@@ -230,7 +230,7 @@ object MeadowStory : ConnectionStory {
             kind == SourceKind.HOST -> info.share ?: .9f
             else -> max(.08f, info.copy)
         }
-        val col = if (wilted) (if (env.dark) Color(0xFFE7A08F) else Color(0xFFB5523F)) else env.ink
+        val col = if (wilted) serverOutCopper(env.dark) else env.ink
         alphaLayer(if (env.local) .35f else 1f) {
             head(at.x, at.y, frac, col, env.t, if (kind == SourceKind.HOST) -1f else 1f, wilted)
         }
@@ -292,6 +292,14 @@ object MeadowStory : ConnectionStory {
                 drawRoundRect(color.copy(alpha = color.alpha * .7f), Offset(6.5f, 10f), Size(7f, 5f), CornerRadius(1.5f))
             }
         }
+    }
+
+    override val serverOutAt = Offset(16.6f, 15.4f)
+
+    /** A second dandelion, wilted as the server's is on the scheme: a bare head on a bowed stem. */
+    override fun DrawScope.serverOut(color: Color) {
+        drawCircle(color, 1.7f, serverOutAt, style = Stroke(1.3f))
+        drawPath(svgPath("M12.6 18.8C12.4 13.6 13.6 11.8 15 11.8C16.2 11.8 16.6 12.6 16.6 13.6"), color, style = line(1.2f))
     }
 
     /** 200 KB a seed; a dandelion has about 170 of them. */

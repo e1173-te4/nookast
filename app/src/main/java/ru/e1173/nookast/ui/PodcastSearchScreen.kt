@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import ru.e1173.nookast.R
+import ru.e1173.nookast.core.errors.bestEffort
 import ru.e1173.nookast.data.local.PodcastSubscriptionEntity
 import ru.e1173.nookast.data.remote.FoundPodcast
 import ru.e1173.nookast.data.remote.SearchSource
@@ -186,7 +187,7 @@ internal fun PodcastSearchScreen(
 private fun SearchBar(query: String, onQuery: (String) -> Unit, onBack: () -> Unit) {
     val colors = LocalNookastColors.current
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(Unit) { bestEffort { focus.requestFocus() } }
     Row(
         Modifier.fillMaxSize().padding(start = 4.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -290,7 +291,7 @@ private fun FoundRow(
                 )
                 feed in state.added -> stringResource(R.string.search_added)
                 else -> podcast.author
-            }.let { line -> if (host != null && elsewhere == null) listOf(line, host).filter(String::isNotBlank).joinToString(" · ") else line }
+            }.let { line -> if (host != null && elsewhere == null) listOf(line, host).filter(String::isNotBlank).joinToString(META_SEPARATOR) else line }
             if (secondLine.isNotBlank()) {
                 Text(
                     secondLine,

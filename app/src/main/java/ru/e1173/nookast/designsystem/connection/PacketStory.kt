@@ -159,13 +159,13 @@ object PacketStory : ConnectionStory {
             } else {
                 // your own server: four drive bays fill as the copy grows
                 drawRoundRect(unit, Offset(x - 13f, y - 13f), Size(26f, 26f), CornerRadius(3f))
-                drawRoundRect(if (fail) c.bad else ink.copy(alpha = .6f), Offset(x - 13f, y - 13f), Size(26f, 26f), CornerRadius(3f), style = Stroke(1.2f))
+                drawRoundRect(if (fail) serverOutCopper(dark) else ink.copy(alpha = .6f), Offset(x - 13f, y - 13f), Size(26f, 26f), CornerRadius(3f), style = Stroke(1.2f))
                 for (i in 0 until 4) {
                     val f = (info.copy * 4 - i).coerceIn(0f, 1f)
                     drawRect(ink.copy(alpha = .12f), Offset(x - 9f, y - 9f + i * 5f), Size(18f, 3.4f))
                     if (f > 0f && !fail) drawRect(c.cover, Offset(x - 9f, y - 9f + i * 5f), Size(18f * f, 3.4f))
                 }
-                drawCircle(if (fail) c.bad else c.ok, 1.3f, Offset(x + 9f, y + 10f))
+                drawCircle(if (fail) serverOutCopper(dark) else c.ok, 1.3f, Offset(x + 9f, y + 10f))
                 if (info.share != null && info.isSource) {
                     drawRect(ink.copy(alpha = .12f), Offset(x + 16f, y - 12f), Size(2.5f, 23f))
                     drawRect(c.cover, Offset(x + 16f, y - 12f + 23f * (1 - info.share)), Size(2.5f, 23f * info.share))
@@ -233,6 +233,13 @@ object PacketStory : ConnectionStory {
                 drawPath(svgPath("M7 3v2M10 3v2M13 3v2M7 15v2M10 15v2M13 15v2"), color, style = line(1.2f))
             }
         }
+    }
+
+    override val serverOutAt = Offset(15.8f, 16.6f)
+
+    /** An empty slot under the arrow: the packet for the server has nowhere to go yet. */
+    override fun DrawScope.serverOut(color: Color) {
+        drawRoundRect(color, Offset(14.1f, 14.9f), Size(3.4f, 3.4f), CornerRadius(1f), style = Stroke(1.3f))
     }
 
     /** Packets of 1500 bytes. */

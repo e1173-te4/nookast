@@ -94,6 +94,8 @@ fun rememberPlayLight(
     alertBreathMs: Int? = null,
 ): PlayLight {
     val reduced = rememberReducedMotion()
+    // Outside RESUMED the breath holds lit, as with «remove animations»: the light never goes dark.
+    val still = !rememberEndlessMotion(decorative = false)
     val light = animateFloatAsState(
         if (playing) 1f else 0f,
         tween(LIGHT_MS, easing = FastOutSlowInEasing),
@@ -110,11 +112,11 @@ fun rememberPlayLight(
         }
     }
     val breath = remember { Animatable(1f) }
-    LaunchedEffect(breathing, reduced, alertBreathMs) {
+    LaunchedEffect(breathing, still, alertBreathMs) {
         val period = alertBreathMs ?: BREATH_PERIOD_MS
         if (!breathing && alertBreathMs == null) {
             breath.animateTo(1f, NookMotion.standard())
-        } else if (reduced) {
+        } else if (still) {
             breath.animateTo(BREATH_REDUCED, NookMotion.standard())
         } else {
             while (true) {

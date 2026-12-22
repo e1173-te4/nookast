@@ -1,5 +1,7 @@
 package ru.e1173.nookast.player
 
+import ru.e1173.nookast.core.network.ServerHealth
+
 /** How one node answered its last check (DEC-069). */
 enum class ProbeStatus { UNKNOWN, RUNNING, OK, FAIL }
 
@@ -12,13 +14,20 @@ data class NodeProbe(
     val status: ProbeStatus = ProbeStatus.UNKNOWN,
     val latencyMs: Long? = null,
     val history: List<Long?> = emptyList(),
+    /** Only the server has it: what PinePods says of its own database and cache (PP-04). */
+    val health: ServerHealth = ServerHealth.UNKNOWN,
 ) {
     fun running() = copy(status = ProbeStatus.RUNNING)
+
+    /** The last finished check failed, also while the next one runs. */
+    val lastFailed: Boolean get() = status == ProbeStatus.FAIL || status == ProbeStatus.RUNNING && history.isNotEmpty() && history.last() == null
 
     fun answered(ok: Boolean, latencyMs: Long): NodeProbe = NodeProbe(
         status = if (ok) ProbeStatus.OK else ProbeStatus.FAIL,
         latencyMs = latencyMs.takeIf { ok },
         history = (history + latencyMs.takeIf { ok }).takeLast(HISTORY_SIZE),
+        // Kept until the health check that follows answers, so a sick server does not blink as a well one.
+        health = if (ok) health else ServerHealth.UNKNOWN,
     )
 
     companion object {
@@ -99,5 +108,52 @@ class RunwayWatch(
 
         /** A rise smaller than the ticker's jitter is not growth. */
         private const val GROWTH_STEP_MS = 300L
+    }
+}
+
+/**
+ * BL-009: a load that brings no bytes. After a silent loss of the internet the network stays
+ * VALIDATED and the buffer still plays, so the pill heard of it only from the next periodic probe,
+ * up to a minute later. While Media3 loads, the buffered position grows with every byte; when it
+ * has stood still for [stallMs], [update] returns true once, and the caller checks the source.
+ * A full buffer does not load and is never a stall.
+ */
+class LoadStallWatch(private val stallMs: Long = STALL_MS) {
+    private var lastBufferedMs = -1L
+    private var stillSinceMs = -1L
+    private var reported = false
+
+    /** A start, a seek or a new episode: the buffer starts over. */
+    fun restart() {
+        lastBufferedMs = -1L
+        stillSinceMs = -1L
+        reported = false
+    }
+
+    /** The check this stall asked for did not start: the next [update] of the same stall asks again. */
+    fun askAgain() {
+        reported = false
+    }
+
+    fun update(nowMs: Long, loading: Boolean, bufferedPositionMs: Long): Boolean {
+        if (!loading) {
+            stillSinceMs = -1L
+            lastBufferedMs = bufferedPositionMs
+            reported = false
+            return false
+        }
+        if (lastBufferedMs < 0 || stillSinceMs < 0 || bufferedPositionMs > lastBufferedMs) {
+            stillSinceMs = nowMs
+            reported = false
+        }
+        lastBufferedMs = bufferedPositionMs
+        if (reported || nowMs - stillSinceMs < stallMs) return false
+        reported = true
+        return true
+    }
+
+    companion object {
+        /** Longer than a slow host's first answer, shorter than the 15 s read timeout. */
+        const val STALL_MS = 8_000L
     }
 }

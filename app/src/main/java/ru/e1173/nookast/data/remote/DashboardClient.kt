@@ -13,12 +13,15 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import ru.e1173.nookast.auth.AuthSession
 import ru.e1173.nookast.auth.ServerAddress
+import ru.e1173.nookast.core.errors.bestEffort
 
 data class DashboardSnapshot(
     val analytics: DashboardAnalytics = DashboardAnalytics(),
     val playlists: List<DashboardPlaylist> = emptyList(),
     val savedEpisodes: List<DashboardEpisode> = emptyList(),
     val savedEpisodeCount: Int = 0,
+    /** Every saved episode; [savedEpisodes] holds only the latest. */
+    val savedEpisodeIds: Set<Int> = savedEpisodes.mapTo(mutableSetOf()) { it.episodeId },
     val serverDownloadedCount: Int = 0,
     val queueCount: Int = 0,
     val refreshedAtEpochMs: Long = 0,
@@ -131,15 +134,16 @@ class DashboardClient(
         val playlists = fetchSection(
             endpoint(baseUrl, "/api/data/get_playlists", session.userId),
         )
-        val saved = fetchSection(
+        fun savedPage(limit: Int, offset: Int) = fetchSection(
             requireNotNull(baseUrl.resolve("/api/data/saved_episode_list/${session.userId}"))
                 .newBuilder()
-                .addQueryParameter("limit", SAVED_EPISODE_LIMIT.toString())
-                .addQueryParameter("offset", "0")
+                .addQueryParameter("limit", limit.toString())
+                .addQueryParameter("offset", offset.toString())
                 .addQueryParameter("sort_by", "savedate")
                 .addQueryParameter("sort_order", "desc")
                 .build(),
         )
+        val saved = savedPage(SAVED_EPISODE_LIMIT, 0)
 
         // Your week reads the account's own history, so every device shows the same days
         // (user, 29.10.2026: no device-only statistics).
@@ -177,12 +181,27 @@ class DashboardClient(
 
         val parsedSaved = saved?.let(::parseSavedEpisodes)
         if (parsedSaved != null) savedCount = parsedSaved.total
+        val savedIds = parsedSaved?.podcastEpisodeIds?.toMutableSet()
+        if (parsedSaved != null && savedIds != null) {
+            var offset = SAVED_EPISODE_LIMIT
+            while (offset < parsedSaved.total) {
+                val page = savedPage(SAVED_IDS_PAGE, offset)?.let(::parseSavedEpisodes)
+                if (page == null || page.episodes.isEmpty()) {
+                    // What was known stays: an unread page must not make an episode look unsaved.
+                    savedIds += cached?.savedEpisodeIds.orEmpty()
+                    break
+                }
+                savedIds += page.podcastEpisodeIds
+                offset += SAVED_IDS_PAGE
+            }
+        }
 
         return DashboardSnapshot(
             analytics = analytics,
             playlists = playlists?.let(::parsePlaylists) ?: cached?.playlists.orEmpty(),
             savedEpisodes = parsedSaved?.episodes ?: cached?.savedEpisodes.orEmpty(),
             savedEpisodeCount = savedCount,
+            savedEpisodeIds = savedIds ?: cached?.savedEpisodeIds.orEmpty(),
             serverDownloadedCount = downloadedCount,
             queueCount = queueCount,
             refreshedAtEpochMs = refreshedAtEpochMs,
@@ -290,11 +309,13 @@ class DashboardClient(
     internal fun parseSavedEpisodes(body: String): SavedEpisodesResult {
         val root = bodyObject(body, unwrapData = false)
         val items = root.optArray("saved_episodes", "episodes", "data") ?: JSONArray()
+        val podcastEpisodeIds = mutableSetOf<Int>()
         val episodes = buildList(items.length()) {
             for (index in 0 until items.length()) {
                 val item = items.optJSONObject(index) ?: continue
                 val episodeId = item.optIntAny("episodeid", "episode_id", fallback = 0)
                 if (episodeId <= 0) continue
+                if (!item.optBoolean("is_youtube", false)) podcastEpisodeIds += episodeId
                 add(
                     DashboardEpisode(
                         episodeId = episodeId,
@@ -327,6 +348,7 @@ class DashboardClient(
         return SavedEpisodesResult(
             episodes = episodes,
             total = root.optIntAny("total", fallback = episodes.size).coerceAtLeast(0),
+            podcastEpisodeIds = podcastEpisodeIds,
         )
     }
 
@@ -477,6 +499,9 @@ class DashboardClient(
 
     private companion object {
         const val SAVED_EPISODE_LIMIT = 20
+
+        /** The server gives no more at once. */
+        const val SAVED_IDS_PAGE = 200
         const val HISTORY_LIMIT = HISTORY_PAGE
     }
 }
@@ -539,7 +564,7 @@ private const val HISTORY_PAGE = 200
 
 private fun parseServerTime(raw: String, zone: java.time.ZoneId): java.time.LocalDateTime? {
     if (raw.isBlank()) return null
-    runCatching { return java.time.OffsetDateTime.parse(raw).atZoneSameInstant(zone).toLocalDateTime() }
+    bestEffort { return java.time.OffsetDateTime.parse(raw).atZoneSameInstant(zone).toLocalDateTime() }
     return runCatching {
         java.time.LocalDateTime.parse(raw.replace(' ', 'T').take(19))
             .atZone(java.time.ZoneOffset.UTC).withZoneSameInstant(zone).toLocalDateTime()
@@ -556,6 +581,8 @@ data class HomeOverviewResult(
 data class SavedEpisodesResult(
     val episodes: List<DashboardEpisode>,
     val total: Int,
+    /** Without YouTube videos: the server counts those apart, so a video may share its id with an episode. */
+    val podcastEpisodeIds: Set<Int>,
 )
 
 internal fun DashboardSnapshot.toCacheJson(): String = JSONObject().apply {
@@ -565,12 +592,13 @@ internal fun DashboardSnapshot.toCacheJson(): String = JSONObject().apply {
     put("queue_count", queueCount)
     put("analytics", analytics.toJson())
     put("playlists", JSONArray().apply { playlists.forEach { put(it.toJson()) } })
+    put("saved_ids", JSONArray(savedEpisodeIds))
     put("saved_episodes", JSONArray().apply { savedEpisodes.forEach { put(it.toJson()) } })
 }.toString()
 
 internal fun dashboardSnapshotFromCacheJson(value: String): DashboardSnapshot? = runCatching {
     val root = JSONObject(value)
-    DashboardSnapshot(
+    val snapshot = DashboardSnapshot(
         analytics = dashboardAnalyticsFromJson(root.optJSONObject("analytics") ?: JSONObject()),
         playlists = root.optJSONArray("playlists").objects().map(::dashboardPlaylistFromJson),
         savedEpisodes = root.optJSONArray("saved_episodes").objects()
@@ -580,6 +608,8 @@ internal fun dashboardSnapshotFromCacheJson(value: String): DashboardSnapshot? =
         queueCount = root.optInt("queue_count", 0),
         refreshedAtEpochMs = root.optLong("refreshed_at", 0),
     )
+    root.optJSONArray("saved_ids")?.let { ids -> snapshot.copy(savedEpisodeIds = (0 until ids.length()).mapTo(mutableSetOf(), ids::getInt)) }
+        ?: snapshot
 }.getOrNull()
 
 private fun DashboardAnalytics.toJson(): JSONObject = JSONObject().apply {

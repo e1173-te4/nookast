@@ -1,18 +1,15 @@
 package ru.e1173.nookast.offline
 
 import androidx.core.net.toUri
-import android.app.DownloadManager
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import androidx.core.content.edit
 import androidx.media3.common.MediaItem
 import java.io.File
-import java.util.concurrent.Executors
-import ru.e1173.nookast.app.appGraph
-import ru.e1173.nookast.core.session.SessionRepository
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import ru.e1173.nookast.auth.AuthSession
 import ru.e1173.nookast.data.local.QueueListEntry
 import ru.e1173.nookast.data.remote.MediaSourceCandidates
 import ru.e1173.nookast.data.remote.MediaSourceResolver
@@ -46,22 +43,35 @@ data class LocalDownloadedEpisode(
     val completed: Boolean = false,
 )
 
-class EpisodeDownloadManager(context: Context) {
+/**
+ * The record of every download on the device. One instance per process ([ru.e1173.nookast.app.AppGraph.downloads]):
+ * every change of the record happens under its lock (P-04, P-09), and a job may only write the
+ * result of the record it was started for ([isCurrentJob]).
+ */
+class EpisodeDownloadManager internal constructor(
+    context: Context,
+    private val session: () -> AuthSession?,
+    private val isOnServer: (episodeId: Int) -> Boolean,
+    private val cleanupState: () -> CleanupPreferences,
+    private val jobs: DownloadJobs,
+    private val onError: (place: String, error: Throwable) -> Unit,
+) {
     private val appContext = context.applicationContext
-    private val manager = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
     private val preferences = appContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-    private val sessionStore = appContext.appGraph.session
+
+    /** Cache fills of this process. A record without its fill is left over from a killed process. */
+    private val fills: MutableSet<Int> = ConcurrentHashMap.newKeySet()
 
     /** [allowMetered] false: automatic downloads wait for an unmetered network (P-04). */
     fun enqueue(entry: QueueListEntry, allowMetered: Boolean = true, podcastId: Int? = null): EpisodeDownloadState {
         // The podcast decides which cleanup rules apply (DEC-064); the record keeps it from the start.
         if (podcastId != null && entry.episodeId != 0) rememberPodcastId(entry.episodeId, podcastId)
-        val session = sessionStore.load()
+        val session = this.session()
         val sources = downloadSources(
             session = session,
             episodeId = entry.episodeId,
             rssMediaUrl = entry.mediaUrl,
-            onServer = appContext.appGraph.serverDownloads.isOnServer(entry.episodeId),
+            onServer = isOnServer(entry.episodeId),
         )
         return enqueue(
             episodeId = entry.episodeId,
@@ -77,6 +87,7 @@ class EpisodeDownloadManager(context: Context) {
     fun podcastIdOf(episodeId: Int): Int? =
         preferences.getInt(podcastIdKey(episodeId), 0).takeIf { it > 0 }
 
+    @Synchronized
     fun rememberPodcastId(episodeId: Int, podcastId: Int) {
         if (podcastId > 0) preferences.edit { putInt(podcastIdKey(episodeId), podcastId) }
     }
@@ -88,7 +99,7 @@ class EpisodeDownloadManager(context: Context) {
             ?: item.localConfiguration?.uri?.toString()
         val fallback = extras?.getString(PlaybackViewModel.EXTRA_FALLBACK_MEDIA_URL)
         val pinePods = extras?.getString(PlaybackViewModel.EXTRA_PINEPODS_MEDIA_URL)
-        val serverUrl = sessionStore.load()?.serverUrl
+        val serverUrl = session()?.serverUrl
         // The server copy's stream takes its key only in the query, which the player adds at
         // request time; the system DownloadManager would store and log it, so a download started
         // from Now Playing for such an episode goes to the RSS origin instead (user, 27.10.2026:
@@ -150,6 +161,7 @@ class EpisodeDownloadManager(context: Context) {
             return EpisodeDownloadProgress(EpisodeDownloadState.NOT_DOWNLOADED, null)
         }
         if (downloadId == IN_APP_DOWNLOAD_ID) {
+            if (isAbandonedFill(episodeId)) return EpisodeDownloadProgress(EpisodeDownloadState.NOT_DOWNLOADED, null)
             if (preferences.getBoolean(inAppFailedKey(episodeId), false)) {
                 return EpisodeDownloadProgress(EpisodeDownloadState.FAILED, null)
             }
@@ -160,51 +172,9 @@ class EpisodeDownloadManager(context: Context) {
                 EpisodeDownloadProgress(EpisodeDownloadState.QUEUED, null)
             }
         }
-        return runCatching {
-            manager.query(DownloadManager.Query().setFilterById(downloadId)).use { cursor ->
-                if (!cursor.moveToFirst()) {
-                    return@use EpisodeDownloadProgress(EpisodeDownloadState.FAILED, null)
-                }
-                val total = cursor.longOrUnknown(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
-                val downloaded = cursor.longOrUnknown(
-                    DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR,
-                )
-                val fraction = if (total > 0L && downloaded >= 0L) {
-                    (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                } else {
-                    null
-                }
-                when (cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))) {
-                    DownloadManager.STATUS_PENDING -> EpisodeDownloadProgress(
-                        EpisodeDownloadState.QUEUED,
-                        fraction,
-                    )
-                    DownloadManager.STATUS_PAUSED -> {
-                        // An unreachable RSS host makes DownloadManager retry for minutes; the
-                        // server can still fetch the file, so switch to it at once (27.10.2026).
-                        if (cursor.reason() == DownloadManager.PAUSED_WAITING_TO_RETRY &&
-                            switchToFallback(episodeId, downloadId)
-                        ) {
-                            EpisodeDownloadProgress(EpisodeDownloadState.QUEUED, null)
-                        } else {
-                            EpisodeDownloadProgress(EpisodeDownloadState.DOWNLOADING, fraction)
-                        }
-                    }
-                    DownloadManager.STATUS_RUNNING -> EpisodeDownloadProgress(
-                        EpisodeDownloadState.DOWNLOADING,
-                        fraction,
-                    )
-                    DownloadManager.STATUS_SUCCESSFUL -> {
-                        if (markCompletedFromCursor(episodeId, cursor) != null) {
-                            EpisodeDownloadProgress(EpisodeDownloadState.DOWNLOADED, 1f)
-                        } else {
-                            EpisodeDownloadProgress(EpisodeDownloadState.FAILED, null)
-                        }
-                    }
-                    else -> EpisodeDownloadProgress(EpisodeDownloadState.FAILED, null)
-                }
-            }
-        }.getOrDefault(EpisodeDownloadProgress(EpisodeDownloadState.FAILED, null))
+        // Started by the system DownloadManager of an app version before 3.11 and never finished: a tap
+        // starts it again here (P-13).
+        return EpisodeDownloadProgress(EpisodeDownloadState.FAILED, null)
     }
 
     @Synchronized
@@ -212,32 +182,17 @@ class EpisodeDownloadManager(context: Context) {
         if (episodeId == 0) return false
         val downloadId = preferences.getLong(downloadIdKey(episodeId), NO_DOWNLOAD_ID)
         if (downloadId == IN_APP_DOWNLOAD_ID) {
-            EpisodeDownloadWorker.cancel(appContext, episodeId)
+            jobs.cancel(episodeId)
             ru.e1173.nookast.player.EpisodeStreamCache.active?.cancel(episodeId)
-        } else if (downloadId != NO_DOWNLOAD_ID) {
-            runCatching { manager.remove(downloadId) }
+            fills.remove(episodeId)
         }
         val path = preferences.getString(pathKey(episodeId), null)
-        path?.let { File("$it$PART_SUFFIX").delete() }
+        path?.let { EpisodeTransfer.deletePartial(File(it)) }
         val fileDeleted = path
             ?.let(::File)
             ?.let { file -> !file.exists() || file.delete() }
             ?: true
-        preferences.edit {
-            remove(inAppFailedKey(episodeId))
-            remove(downloadIdKey(episodeId))
-            remove(pathKey(episodeId))
-            remove(sourceKey(episodeId))
-            remove(fallbackKey(episodeId))
-            remove(titleKey(episodeId))
-            remove(podcastKey(episodeId))
-            remove(artworkKey(episodeId))
-            remove(completedKey(episodeId))
-            remove(expectedBytesKey(episodeId))
-            remove(completedAtKey(episodeId))
-            remove(playedAtKey(episodeId))
-            remove(podcastIdKey(episodeId))
-        }
+        preferences.edit { ALL_PREFIXES.forEach { remove("$it$episodeId") } }
         return fileDeleted
     }
 
@@ -302,69 +257,73 @@ class EpisodeDownloadManager(context: Context) {
         ) {
             return Uri.fromFile(file)
         }
-
-        // Migration/recovery path for downloads created by an older app version. DownloadManager
-        // is the authority; a merely non-empty destination can still be an interrupted partial.
-        val downloadId = preferences.getLong(downloadIdKey(episodeId), NO_DOWNLOAD_ID)
-        if (downloadId < 0) return null
-        return runCatching {
-            manager.query(DownloadManager.Query().setFilterById(downloadId)).use { cursor ->
-                if (!cursor.moveToFirst()) return@use null
-                if (cursor.status() != DownloadManager.STATUS_SUCCESSFUL) return@use null
-                markCompletedFromCursor(episodeId, cursor)
-            }
-        }.getOrNull()
+        return null
     }
 
+    @Synchronized
     fun clearAll() {
-        val ids = preferences.all.keys
-            .filter { it.startsWith(DOWNLOAD_ID_PREFIX) }
-            .mapNotNull { key -> preferences.getLong(key, NO_DOWNLOAD_ID).takeIf { it >= 0 } }
-        if (ids.isNotEmpty()) runCatching { manager.remove(*ids.toLongArray()) }
-        EpisodeDownloadWorker.cancelAll(appContext)
+        jobs.cancelAll()
         preferences.all.keys
             .filter { it.startsWith(PATH_PREFIX) }
             .mapNotNull { preferences.getString(it, null) }
             .map(::File)
-            .flatMap { listOf(it, File(it.path + PART_SUFFIX)) }
-            .filter(File::isFile)
-            .forEach(File::delete)
+            .forEach { file ->
+                EpisodeTransfer.deletePartial(file)
+                file.delete()
+            }
+        fills.clear()
         preferences.edit { clear() }
     }
 
-    /** Called by [EpisodeDownloadWorker] after the file was renamed into place. */
-    internal fun completeInApp(episodeId: Int, file: File, expectedBytes: Long?) {
-        synchronized(this) {
-            if (preferences.getString(pathKey(episodeId), null) != file.absolutePath) return
-            preferences.edit {
-                putBoolean(completedKey(episodeId), true)
-                remove(inAppFailedKey(episodeId))
-                if (expectedBytes != null) putLong(expectedBytesKey(episodeId), expectedBytes)
-                putLong(completedAtKey(episodeId), System.currentTimeMillis())
-            }
+    /**
+     * The file was renamed into place, by the worker [jobId] or by the player's cache fill (null). A job
+     * whose download was removed or started again since then changes nothing.
+     */
+    @Synchronized
+    internal fun completeInApp(episodeId: Int, file: File, expectedBytes: Long?, jobId: String? = null) {
+        if (preferences.getString(pathKey(episodeId), null) != file.absolutePath) {
+            // Removed while it was being renamed: nothing points at the file any more.
+            file.delete()
+            return
+        }
+        if (!isCurrentJob(episodeId, jobId)) return
+        fills.remove(episodeId)
+        preferences.edit {
+            putBoolean(completedKey(episodeId), true)
+            remove(inAppFailedKey(episodeId))
+            remove(jobKey(episodeId))
+            if (expectedBytes != null) putLong(expectedBytesKey(episodeId), expectedBytes)
+            putLong(completedAtKey(episodeId), System.currentTimeMillis())
         }
     }
+
+    /** Jobs of app versions before 1.2.8 left no id in the record; they are taken as they are. */
+    private fun isCurrentJob(episodeId: Int, jobId: String?): Boolean =
+        if (jobId == null) episodeId in fills else preferences.getString(jobKey(episodeId), jobId) == jobId
+
+    private fun isAbandonedFill(episodeId: Int): Boolean =
+        preferences.getString(sourceKey(episodeId), null) == SOURCE_CACHE && episodeId !in fills
 
     /**
      * Marks [episodeId] as being filled from the player's stream cache (EpisodeStreamCache) and
      * returns the destination file, or null when it is already downloaded or downloading.
      */
+    @Synchronized
     internal fun beginCacheFill(
         episodeId: Int,
         uri: Uri,
         title: String,
         podcastName: String,
         artworkUrl: String,
-    ): File? = synchronized(ENQUEUE_LOCK) {
+    ): File? {
         // Removed by the cleanup for being played (DEC-064): it streams, it is not filled again.
-        if (appContext.appGraph.downloadCleanupState.isCleaned(episodeId)) return@synchronized null
+        if (cleanupState().isCleaned(episodeId)) return null
         val current = state(episodeId)
-        if (current == EpisodeDownloadState.DOWNLOADED || current == EpisodeDownloadState.DOWNLOADING) {
-            return@synchronized null
-        }
+        // Queued too: a worker already owns the record and the file (P-09).
+        if (current in OWNED_STATES) return null
         val directory = appContext.getExternalFilesDir(Environment.DIRECTORY_PODCASTS)
             ?: File(appContext.filesDir, "podcasts")
-        if (!directory.exists() && !directory.mkdirs()) return@synchronized null
+        if (!directory.exists() && !directory.mkdirs()) return null
         val destination = File(directory, "$episodeId.${extension(uri)}")
         preferences.edit {
             putLong(downloadIdKey(episodeId), IN_APP_DOWNLOAD_ID)
@@ -376,14 +335,18 @@ class EpisodeDownloadManager(context: Context) {
             putString(artworkKey(episodeId), artworkUrl)
             putBoolean(completedKey(episodeId), false)
             remove(inAppFailedKey(episodeId))
+            remove(jobKey(episodeId))
             remove(expectedBytesKey(episodeId))
             remove(completedAtKey(episodeId))
         }
-        destination
+        fills += episodeId
+        return destination
     }
 
     /** A cache fill stopped before the end: forget the marker; the cached part stays for next time. */
+    @Synchronized
     internal fun cancelCacheFill(episodeId: Int) {
+        fills.remove(episodeId)
         if (preferences.getString(sourceKey(episodeId), null) != SOURCE_CACHE) return
         if (preferences.getBoolean(completedKey(episodeId), false)) return
         preferences.edit {
@@ -394,51 +357,48 @@ class EpisodeDownloadManager(context: Context) {
     }
 
     /** The in-app transfer gave up: try the other source, as for a failed system download. */
-    internal fun failInApp(episodeId: Int) {
-        if (switchToFallback(episodeId, IN_APP_DOWNLOAD_ID)) return
+    @Synchronized
+    internal fun failInApp(episodeId: Int, jobId: String) {
+        if (preferences.getLong(downloadIdKey(episodeId), NO_DOWNLOAD_ID) != IN_APP_DOWNLOAD_ID) return
+        if (!isCurrentJob(episodeId, jobId)) return
+        if (switchToFallback(episodeId)) return
         preferences.edit { putBoolean(inAppFailedKey(episodeId), true) }
     }
 
-    internal fun handleDownloadCompletion(downloadId: Long) {
-        runCatching { handleDownloadCompletionSafely(downloadId) }
-    }
-
-    private fun handleDownloadCompletionSafely(downloadId: Long) {
-        val episodeId = preferences.all.entries.firstNotNullOfOrNull { (key, value) ->
-            if (key.startsWith(DOWNLOAD_ID_PREFIX) && value == downloadId) {
-                key.removePrefix(DOWNLOAD_ID_PREFIX).toIntOrNull()
-            } else {
-                null
-            }
-        } ?: return
-        manager.query(DownloadManager.Query().setFilterById(downloadId)).use { cursor ->
-            if (!cursor.moveToFirst()) return
-            when (cursor.status()) {
-                DownloadManager.STATUS_SUCCESSFUL -> {
-                    if (markCompletedFromCursor(episodeId, cursor) != null) return
-                    // A successful status without a complete destination is still unusable. Treat
-                    // it like a failed PinePods transfer and try the RSS source below.
+    /**
+     * At the start of the process, before anything asks for a download: a record that waits for a job
+     * WorkManager no longer has would show «queued» for ever and refuse every new tap (BL-054).
+     */
+    internal fun settleInterrupted() {
+        preferences.all.keys.filter { it.startsWith(DOWNLOAD_ID_PREFIX) }
+            .mapNotNull { it.removePrefix(DOWNLOAD_ID_PREFIX).toIntOrNull() }
+            .filter { progress(it).state == EpisodeDownloadState.QUEUED }
+            .forEach { episodeId ->
+                // Under the lock: a record seen here has its job already handed to WorkManager.
+                val job = synchronized(this) { preferences.getString(jobKey(episodeId), null) }
+                // Outside the lock: it waits for WorkManager.
+                if (jobs.isPending(episodeId)) return@forEach
+                synchronized(this) {
+                    val same = preferences.getString(jobKey(episodeId), null) == job
+                    if (same && progress(episodeId).state == EpisodeDownloadState.QUEUED) {
+                        preferences.edit { putBoolean(inAppFailedKey(episodeId), true) }
+                    }
                 }
-
-                DownloadManager.STATUS_FAILED -> Unit
-                else -> return
             }
-        }
-        switchToFallback(episodeId, downloadId)
     }
+
+    internal fun titleOf(episodeId: Int): String = preferences.getString(titleKey(episodeId), null).orEmpty()
 
     /**
-     * Restarts a failed or stalled transfer from the other source. For an RSS failure that is
+     * Restarts a failed transfer from the other source. For an RSS failure that is
      * PinePods' `/api/episodes/{id}/download`: the server fetches the episode into a temporary file,
      * sends it and deletes it at once, so no server download is left behind to clean up.
      */
-    @Synchronized
-    private fun switchToFallback(episodeId: Int, downloadId: Long): Boolean {
-        if (preferences.getLong(downloadIdKey(episodeId), NO_DOWNLOAD_ID) != downloadId) return false
+    private fun switchToFallback(episodeId: Int): Boolean {
         val fallbackUrl = preferences.getString(fallbackKey(episodeId), null)
             ?.takeIf(String::isNotBlank)
             ?: return false
-        val session = sessionStore.load()
+        val session = this.session()
         val fallbackSource = if (session != null && MediaSourceResolver.isPinePodsMediaRequest(
                 session.serverUrl,
                 fallbackUrl,
@@ -450,7 +410,6 @@ class EpisodeDownloadManager(context: Context) {
         }
         if (preferences.getString(sourceKey(episodeId), null) == fallbackSource) return false
         preferences.getString(pathKey(episodeId), null)?.let(::File)?.delete()
-        if (downloadId >= 0) runCatching { manager.remove(downloadId) }
         return enqueueRequest(
             episodeId = episodeId,
             mediaUrl = fallbackUrl,
@@ -463,6 +422,7 @@ class EpisodeDownloadManager(context: Context) {
         ) == EpisodeDownloadState.QUEUED
     }
 
+    @Synchronized
     private fun enqueue(
         episodeId: Int,
         sources: MediaSourceCandidates,
@@ -470,15 +430,12 @@ class EpisodeDownloadManager(context: Context) {
         podcastName: String,
         artworkUrl: String,
         allowMetered: Boolean,
-    ): EpisodeDownloadState = synchronized(ENQUEUE_LOCK) {
+    ): EpisodeDownloadState {
         require(episodeId != 0)
         // Asked for by hand: no longer an episode the cleanup removed and «download on playback» skips.
-        appContext.appGraph.downloadCleanupState.forgetCleaned(episodeId)
+        cleanupState().forgetCleaned(episodeId)
         val current = state(episodeId)
-        if (current == EpisodeDownloadState.QUEUED ||
-            current == EpisodeDownloadState.DOWNLOADING ||
-            current == EpisodeDownloadState.DOWNLOADED
-        ) return@synchronized current
+        if (current in OWNED_STATES) return current
         preferences.getString(pathKey(episodeId), null)?.let(::File)?.delete()
         clearCompletionMarker(episodeId)
 
@@ -494,7 +451,7 @@ class EpisodeDownloadManager(context: Context) {
             sources.primaryUrl ?: sources.fallbackUrl
         }.orEmpty()
         val source = sourceOf(mediaUrl)
-        enqueueRequest(
+        return enqueueRequest(
             episodeId = episodeId,
             mediaUrl = mediaUrl,
             fallbackUrl = sources.fallbackUrl,
@@ -523,13 +480,12 @@ class EpisodeDownloadManager(context: Context) {
             ?: File(appContext.filesDir, "podcasts")
         if (!directory.exists() && !directory.mkdirs()) return EpisodeDownloadState.FAILED
         val destination = File(directory, "$episodeId.${extension(uri)}")
-        // DownloadManager may leave a partial destination after interruption. It can resume its own
-        // live jobs, but a new request must never adopt an unverified file as a completed episode.
+        // A new request never adopts an unverified file as a completed episode.
         if (destination.exists() && !destination.delete()) return EpisodeDownloadState.FAILED
 
-        // Every new download runs in the app (X-01 for PinePods, plan 4.4 for RSS): one progress,
-        // resume by Range, no system notification. DownloadManager remains only for jobs started
-        // by older versions, which progress() and the completion receiver still finish.
+        // Every download runs in the app (X-01 for PinePods, plan 4.4 for RSS): one progress, resume by
+        // Range.
+        val jobId = UUID.randomUUID()
         preferences.edit {
             putLong(downloadIdKey(episodeId), IN_APP_DOWNLOAD_ID)
             putString(pathKey(episodeId), destination.absolutePath)
@@ -539,15 +495,21 @@ class EpisodeDownloadManager(context: Context) {
             putString(titleKey(episodeId), title)
             putString(podcastKey(episodeId), podcastName)
             putString(artworkKey(episodeId), artworkUrl)
+            putString(jobKey(episodeId), jobId.toString())
             putBoolean(completedKey(episodeId), false)
             remove(inAppFailedKey(episodeId))
             remove(expectedBytesKey(episodeId))
             remove(completedAtKey(episodeId))
         }
-        return runCatching {
-            EpisodeDownloadWorker.enqueue(appContext, episodeId, uri.toString(), destination, allowMetered)
+        return try {
+            jobs.enqueue(episodeId, uri.toString(), destination, allowMetered, jobId)
             EpisodeDownloadState.QUEUED
-        }.getOrDefault(EpisodeDownloadState.FAILED)
+        } catch (error: Exception) {
+            // No job: the record must say so, or it would wait for ever.
+            onError("download", error)
+            preferences.edit { putBoolean(inAppFailedKey(episodeId), true) }
+            EpisodeDownloadState.FAILED
+        }
     }
 
     private fun extension(uri: Uri): String {
@@ -559,7 +521,7 @@ class EpisodeDownloadManager(context: Context) {
     }
 
     private fun sourceOf(url: String?): String {
-        val serverUrl = sessionStore.load()?.serverUrl
+        val serverUrl = session()?.serverUrl
         return if (serverUrl != null && url != null && MediaSourceResolver.isPinePodsMediaRequest(serverUrl, url)) {
             SOURCE_PINEPODS
         } else {
@@ -580,6 +542,7 @@ class EpisodeDownloadManager(context: Context) {
     private fun expectedBytesKey(episodeId: Int) = "$EXPECTED_BYTES_PREFIX$episodeId"
     private fun completedAtKey(episodeId: Int) = "$COMPLETED_AT_PREFIX$episodeId"
     private fun playedAtKey(episodeId: Int) = "$PLAYED_AT_PREFIX$episodeId"
+    private fun jobKey(episodeId: Int) = "$JOB_PREFIX$episodeId"
     private fun podcastIdKey(episodeId: Int) = "$PODCAST_ID_PREFIX$episodeId"
 
     private fun clearCompletionMarker(episodeId: Int) {
@@ -588,40 +551,6 @@ class EpisodeDownloadManager(context: Context) {
             remove(expectedBytesKey(episodeId))
             remove(completedAtKey(episodeId))
         }
-    }
-
-    private fun markCompletedFromCursor(
-        episodeId: Int,
-        cursor: android.database.Cursor,
-    ): Uri? {
-        val path = preferences.getString(pathKey(episodeId), null) ?: return null
-        val file = File(path)
-        val mediaType = cursor.getColumnIndex(DownloadManager.COLUMN_MEDIA_TYPE)
-            .takeIf { it >= 0 && !cursor.isNull(it) }
-            ?.let(cursor::getString)
-        if (isHtmlMediaType(mediaType)) {
-            // A web page instead of audio (captive portal, error page): never a finished episode.
-            file.delete()
-            clearCompletionMarker(episodeId)
-            return null
-        }
-        val totalBytes = cursor.longOrUnknown(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
-            .takeIf { it > 0 }
-        val downloadedBytes = cursor.longOrUnknown(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
-            .takeIf { it > 0 }
-        val expectedBytes = totalBytes ?: downloadedBytes
-        if (!isCompletedFileUsable(true, file.takeIf(File::isFile)?.length() ?: 0L, expectedBytes)) {
-            clearCompletionMarker(episodeId)
-            return null
-        }
-        preferences.edit {
-            putBoolean(completedKey(episodeId), true)
-            if (expectedBytes != null) putLong(expectedBytesKey(episodeId), expectedBytes)
-            if (!preferences.contains(completedAtKey(episodeId))) {
-                putLong(completedAtKey(episodeId), System.currentTimeMillis())
-            }
-        }
-        return Uri.fromFile(file)
     }
 
     private companion object {
@@ -645,99 +574,22 @@ class EpisodeDownloadManager(context: Context) {
         const val IN_APP_FAILED_PREFIX = "in_app_failed_"
         const val METERED_PREFIX = "allow_metered_"
 
+        /** The WorkManager id of the job that owns the record. */
+        const val JOB_PREFIX = "job_"
+
         /** Every per-episode key; [remapEpisodeId] moves them all. */
         val ALL_PREFIXES = listOf(
             DOWNLOAD_ID_PREFIX, PATH_PREFIX, SOURCE_PREFIX, FALLBACK_PREFIX, TITLE_PREFIX, PODCAST_PREFIX,
             ARTWORK_PREFIX, COMPLETED_PREFIX, EXPECTED_BYTES_PREFIX, COMPLETED_AT_PREFIX, PLAYED_AT_PREFIX,
-            IN_APP_FAILED_PREFIX, METERED_PREFIX, PODCAST_ID_PREFIX,
+            IN_APP_FAILED_PREFIX, METERED_PREFIX, PODCAST_ID_PREFIX, JOB_PREFIX,
         )
 
-        /** One lock for every instance: the player service and the UI used to race into two jobs (P-04). */
-        val ENQUEUE_LOCK = Any()
-        const val PART_SUFFIX = ".part"
+        /** Somebody already fills or has filled the file. */
+        val OWNED_STATES = setOf(EpisodeDownloadState.QUEUED, EpisodeDownloadState.DOWNLOADING, EpisodeDownloadState.DOWNLOADED)
         const val UNKNOWN_BYTES = -1L
         const val SOURCE_PINEPODS = "pinepods"
         const val SOURCE_RSS = "rss"
         const val SOURCE_CACHE = "stream-cache"
         val SAFE_EXTENSIONS = setOf("mp3", "m4a", "aac", "ogg", "opus", "mp4", "webm")
-    }
-}
-
-internal enum class PlayedAutoDownloadAction { KEEP, MARK, FORGET, DELETE }
-
-/** A day after an automatic download was first seen played it goes; marked unplayed it stays. */
-internal fun playedAutoDownloadAction(played: Boolean, playedAtMs: Long?, nowMs: Long): PlayedAutoDownloadAction = when {
-    !played -> if (playedAtMs != null) PlayedAutoDownloadAction.FORGET else PlayedAutoDownloadAction.KEEP
-    playedAtMs == null -> PlayedAutoDownloadAction.MARK
-    nowMs - playedAtMs >= PLAYED_AUTO_DOWNLOAD_KEEP_MS -> PlayedAutoDownloadAction.DELETE
-    else -> PlayedAutoDownloadAction.KEEP
-}
-
-internal const val PLAYED_AUTO_DOWNLOAD_KEEP_MS = 24L * 60 * 60 * 1_000
-
-/**
- * Sources of a list, queue or automatic download. The copy stored on the server comes first
- * (DEC-023): fastest, and it works when the origin is unreachable from the phone. Its URL carries
- * only `user_id`; the worker adds the key at request time, so the key never reaches WorkManager's
- * database or the system DownloadManager.
- */
-internal fun downloadSources(
-    session: ru.e1173.nookast.auth.AuthSession?,
-    episodeId: Int,
-    rssMediaUrl: String?,
-    onServer: Boolean,
-): MediaSourceCandidates = if (session != null) {
-    MediaSourceResolver.sources(
-        serverUrl = session.serverUrl,
-        episodeId = episodeId,
-        rssMediaUrl = rssMediaUrl.orEmpty(),
-        userId = session.userId,
-        onServer = onServer,
-    )
-} else {
-    MediaSourceCandidates(primaryUrl = rssMediaUrl, fallbackUrl = null)
-}
-
-/** `text/html` or XHTML, with or without parameters: a page, never an episode. */
-internal fun isHtmlMediaType(contentType: String?): Boolean {
-    val type = contentType?.substringBefore(';')?.trim()?.lowercase() ?: return false
-    return type == "text/html" || type == "application/xhtml+xml"
-}
-
-internal fun isCompletedFileUsable(
-    markedComplete: Boolean,
-    fileLength: Long,
-    expectedBytes: Long?,
-): Boolean {
-    if (!markedComplete || fileLength <= 0) return false
-    return expectedBytes == null || expectedBytes <= 0 || fileLength >= expectedBytes
-}
-
-private fun android.database.Cursor.status(): Int =
-    getInt(getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-
-private fun android.database.Cursor.reason(): Int =
-    getInt(getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
-
-private fun android.database.Cursor.longOrUnknown(columnName: String): Long {
-    val index = getColumnIndex(columnName)
-    return if (index >= 0 && !isNull(index)) getLong(index) else -1L
-}
-
-class EpisodeDownloadCompleteReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
-        val downloadId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
-        if (downloadId < 0) return
-        val pendingResult = goAsync()
-        val executor = Executors.newSingleThreadExecutor()
-        executor.execute {
-            try {
-                EpisodeDownloadManager(context).handleDownloadCompletion(downloadId)
-            } finally {
-                pendingResult.finish()
-                executor.shutdown()
-            }
-        }
     }
 }

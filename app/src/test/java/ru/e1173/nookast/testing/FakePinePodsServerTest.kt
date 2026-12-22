@@ -51,6 +51,54 @@ class FakePinePodsServerTest {
         assertEquals(12, server.episode(10)!!.listenSeconds)
     }
 
+    // --- PinePods 0.9.3 (aea1609, handlers/progress.rs) ---
+
+    @Test
+    fun since093ALowerPositionIsTakenOnlyOverTheKeysOwnLastReport() {
+        server.version = "0.9.3"
+        record(10, 110.0)
+        record(10, 50.0)
+        assertEquals("nobody else wrote: the key moves back", 50, server.episode(10)!!.listenSeconds)
+
+        server.webSetProgress(10, 200)
+        record(10, 60.0)
+        assertEquals("another writer is ahead", 200, server.episode(10)!!.listenSeconds)
+    }
+
+    @Test
+    fun since093ARepeatedReportIsSkippedEvenAfterAReset() {
+        server.version = "0.9.3"
+        record(10, 110.0)
+        post("mark_episode_uncompleted", episode(10))
+
+        record(10, 110.0)
+
+        assertEquals(0, server.episode(10)!!.listenSeconds)
+    }
+
+    @Test
+    fun since093TheReportIsRememberedBeforeTheDatabaseWrite() {
+        server.version = "0.9.3"
+        server.failProgressWrites = 1
+        record(10, 110.0)
+        record(10, 110.0)
+        assertEquals(null, server.episode(10)!!.listenSeconds)
+    }
+
+    @Test
+    fun theProgressEndpointKeepsTheNewestObservation() {
+        val old = JSONObject().put("episode_id", 10).put("position", 40).put("at", 1_000)
+        server.version = "0.9.2"
+        assertEquals(404, post("progress", JSONObject().put("updates", JSONArray().put(old))).first)
+
+        server.version = "0.9.3"
+        record(10, 110.0)
+        post("progress", JSONObject().put("sent_at", 61_000).put("updates", JSONArray().put(old)))
+        assertEquals("observed a minute earlier", 110, server.episode(10)!!.listenSeconds)
+        post("progress", JSONObject().put("updates", JSONArray().put(JSONObject().put("episode_id", 10).put("position", 40))))
+        assertEquals("without a time it is now", 40, server.episode(10)!!.listenSeconds)
+    }
+
     @Test
     fun recordInsideAutoCompleteWindowCompletesImmediately() {
         server.autoCompleteSeconds = 180

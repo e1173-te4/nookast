@@ -1,5 +1,6 @@
 package ru.e1173.nookast.data.local
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -157,6 +158,88 @@ class PublicRssEpisodeMergeTest {
         )
 
         assertTrue(resolvedCachedRssEpisodeMappings(listOf(rssCache, first, second)).isEmpty())
+    }
+
+    @Test
+    fun enclosureMatchIgnoresTheFragmentAndTitleAndDateCatchTheRest() {
+        val byMedia = pinePodsEpisode("https://media.example.test/42.mp3#t=0")
+        val byTitle = pinePodsEpisode("https://old-host.example.test/43.mp3").copy(
+            cacheKey = "pinepods:43",
+            pinePodsEpisodeId = 43,
+            title = "Episode   43",
+            publishedAt = "2026-10-14T08:00:00Z",
+        )
+        val feed = PublicRssFeed(
+            title = "Show",
+            description = "Description",
+            author = "Author",
+            artworkUrl = "",
+            episodes = listOf(
+                rssEpisode("https://media.example.test/42.mp3"),
+                rssEpisode("https://new-host.example.test/43.mp3").copy(
+                    guid = "guid-43",
+                    title = " episode 43 ",
+                    publishedAt = "2026-10-14T21:00:00Z",
+                ),
+            ),
+        )
+
+        val merged = mergePublicRssEpisodes(subscription(), feed, listOf(byMedia, byTitle), 2_000)
+
+        assertEquals(listOf(42, 43), merged.map { it.pinePodsEpisodeId })
+    }
+
+    /**
+     * A long feed merges in linear time. Matching every RSS item against the whole PinePods list
+     * parsed each PinePods URL again (n × m), and a library refresh of a 940-episode podcast ran a
+     * minute and a half of garbage collection (freeze report of 16.12.2026). The old code needed
+     * about 9 million URL parses per pass for this feed, tens of seconds on a desktop JVM. Every
+     * third item moved host, so the title-and-date index is exercised at scale too.
+     */
+    @Test
+    fun aLongFeedMergesWithoutParsingEveryUrlForEveryItem() {
+        val count = 3_000
+        val pinePods = (1..count).map { id ->
+            pinePodsEpisode("https://media.example.test/$id.mp3").copy(
+                cacheKey = "pinepods:$id",
+                pinePodsEpisodeId = id,
+                title = "Episode $id",
+            )
+        }
+        val feed = PublicRssFeed(
+            title = "Show",
+            description = "Description",
+            author = "Author",
+            artworkUrl = "",
+            episodes = (1..count).map { id ->
+                val host = if (id % 3 == 0) "cdn.example.test" else "media.example.test"
+                rssEpisode("https://$host/$id.mp3").copy(guid = "guid-$id", title = "Episode $id")
+            },
+        )
+
+        val started = System.nanoTime()
+        val merged = mergePublicRssEpisodes(subscription(), feed, pinePods, 2_000)
+        val mappings = resolvedRssEpisodeMappings(subscription(), feed, pinePods)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+
+        assertEquals((1..count).toList(), merged.map { it.pinePodsEpisodeId })
+        assertEquals(count, mappings.size)
+        assertTrue("merge took $elapsedMs ms", elapsedMs < 3_000)
+    }
+
+    /** Cutting the canonical string at `#` gives what rebuilding the URL without a fragment gave. */
+    @Test
+    fun mediaIdentityIsTheRebuiltUrlWithoutItsFragment() {
+        listOf(
+            "https://cdn.example.test/a.mp3#t=0", " HTTPS://CDN.Example.TEST:443/x y.mp3?q=a#b#c ",
+            "https://example.test/%23/x.mp3?a=%23#frag", "https://example.test/x.mp3?url=https://o.test/y#z",
+            "https://user:p%23ss@example.test/x.mp3#", "https://пример.рф/эпизод.mp3#1", "not a url#frag",
+            "", "ftp://example.test/x.mp3#a", "https://op3.dev/e/https://pscrb.fm/rss/p/https://cdn.example.test/1.mp3",
+        ).forEach { raw ->
+            val rebuilt = raw.trim().toHttpUrlOrNull()?.newBuilder()?.fragment(null)?.build()?.toString()
+                ?: raw.trim().substringBefore('#')
+            assertEquals("'$raw'", rebuilt, normalizeMediaIdentity(raw))
+        }
     }
 
     private fun subscription() = PodcastSubscriptionEntity(

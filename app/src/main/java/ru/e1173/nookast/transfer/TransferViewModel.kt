@@ -9,10 +9,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 import ru.e1173.nookast.BuildConfig
+import ru.e1173.nookast.app.actionErrorHandler
 import ru.e1173.nookast.app.appGraph
-import ru.e1173.nookast.sync.LocalSequenceGenerator
+import ru.e1173.nookast.data.local.SyncStore
 
 /** Where the transfer stands, for the panel in Settings → Server. */
 internal data class TransferUiState(
@@ -35,6 +37,8 @@ internal sealed interface TransferMessage {
  * Both directions live in both builds, so the file can also restore a reinstall.
  */
 internal class TransferViewModel(application: Application) : AndroidViewModel(application) {
+    /** What a screen starts: a storage error is told to the user and does not close the app (BL-055). */
+    private val actionScope = viewModelScope + application.actionErrorHandler("transfer")
     private val graph = application.appGraph
     private val _state = MutableStateFlow(TransferUiState())
     val state: StateFlow<TransferUiState> = _state.asStateFlow()
@@ -42,9 +46,9 @@ internal class TransferViewModel(application: Application) : AndroidViewModel(ap
     init { refresh() }
 
     fun refresh() {
-        viewModelScope.launch {
+        actionScope.launch {
             val (pending, deferred) = withContext(Dispatchers.IO) {
-                graph.syncRepository.pendingSummary().total to graph.database.deferredEpisodeIntentDao().pendingCount()
+                waiting() to graph.database.deferredEpisodeIntentDao().pendingCount()
             }
             _state.value = _state.value.copy(pending = pending, deferred = deferred)
         }
@@ -54,10 +58,14 @@ internal class TransferViewModel(application: Application) : AndroidViewModel(ap
         _state.value = _state.value.copy(message = null)
     }
 
+    /** Changes the server has not taken yet, the podcasts' skips among them. */
+    private suspend fun waiting(): Int = graph.syncRepository.pendingSummary().total +
+        (graph.session.load()?.let { if (graph.podcastSkipSync.hasPending(it)) 1 else 0 } ?: 0)
+
     /** Writes the transfer file to [uri]; refused while anything still waits for the server. */
     fun export(uri: Uri) = run {
         val context = getApplication<Application>()
-        if (graph.syncRepository.pendingSummary().total > 0) return@run TransferMessage.PendingFirst
+        if (waiting() > 0) return@run TransferMessage.PendingFirst
         val session = graph.session.load()
         val bundle = TransferBundle(
             formatVersion = TransferFormat.VERSION,
@@ -67,7 +75,7 @@ internal class TransferViewModel(application: Application) : AndroidViewModel(ap
             serverUrl = session?.serverUrl,
             userId = session?.userId,
             preferences = TransferFormat.readPreferences(context),
-            deferredIntents = graph.database.deferredEpisodeIntentDao().all(),
+            deferredIntents = TransferFormat.renumbered(graph.database.deferredEpisodeIntentDao().all()),
         )
         val stream = context.contentResolver.openOutputStream(uri, "wt") ?: return@run TransferMessage.Failed(null)
         stream.use { it.write(TransferFormat.encode(bundle).toByteArray(Charsets.UTF_8)) }
@@ -76,8 +84,8 @@ internal class TransferViewModel(application: Application) : AndroidViewModel(ap
 
     /**
      * Applies the file at [uri]: the settings always; the waiting RSS intents only into the same
-     * account, never over an intent this install already has, and with the sequence counter moved
-     * past them so a later local intent is always the newer one.
+     * account, never over an intent this install already has, and numbered so that anything done here is
+     * newer ([SyncStore.importDeferredIntents]).
      */
     fun import(uri: Uri) = run {
         val context = getApplication<Application>()
@@ -94,10 +102,7 @@ internal class TransferViewModel(application: Application) : AndroidViewModel(ap
             bundle.serverUrl?.trimEnd('/') == session.serverUrl.trimEnd('/')
         var intents = 0
         if (sameAccount && bundle.deferredIntents.isNotEmpty()) {
-            val newest = bundle.deferredIntents.maxOf { it.sequence }
-            LocalSequenceGenerator(context).next(nowEpochMs = maxOf(System.currentTimeMillis(), newest + 1))
-            val dao = graph.database.deferredEpisodeIntentDao()
-            bundle.deferredIntents.forEach { if (dao.insertIfAbsent(it)) intents++ }
+            intents = SyncStore(graph.database).importDeferredIntents(bundle.deferredIntents)
         }
         TransferMessage.Imported(
             settings = bundle.preferences.values.sumOf { it.size },
@@ -107,7 +112,7 @@ internal class TransferViewModel(application: Application) : AndroidViewModel(ap
     }
 
     private fun run(block: suspend () -> TransferMessage) {
-        viewModelScope.launch {
+        actionScope.launch {
             _state.value = _state.value.copy(busy = true, message = null)
             val message = runCatching { withContext(Dispatchers.IO) { block() } }.getOrElse { TransferMessage.Failed(null) }
             _state.value = _state.value.copy(busy = false, message = message)

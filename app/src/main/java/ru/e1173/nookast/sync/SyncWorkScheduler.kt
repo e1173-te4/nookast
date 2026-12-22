@@ -12,9 +12,13 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import ru.e1173.nookast.app.appGraph
 import ru.e1173.nookast.core.sync.SyncFailure
+import ru.e1173.nookast.core.sync.SyncReport
+import ru.e1173.nookast.core.sync.SyncRepository
+import ru.e1173.nookast.core.sync.reporting
 
 /**
  * WorkManager is only the insurance of synchronization (docs/SYNC.md §9): the in-process
@@ -83,25 +87,50 @@ class OutboxSyncWorker(
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         val graph = applicationContext.appGraph
-        graph.session.load() ?: return Result.success()
+        val session = graph.session.load() ?: return Result.success()
         val repository = graph.syncRepository
-        val pending = repository.dirtyProgress(1).isNotEmpty() || repository.queueIntents().isNotEmpty() ||
-            repository.pendingSaved(1).isNotEmpty() || repository.pendingPodcastRemovals(1).isNotEmpty()
-        if (!pending) return Result.success() // nothing to deliver: no network work (I13)
-        return try {
-            val report = graph.syncEngine.syncNow()
-            val stillPending = repository.dirtyProgress(1).isNotEmpty() || repository.queueIntents().isNotEmpty()
-            when (syncWorkerDecision(report.stoppedBy, stillPending, runAttemptCount)) {
-                SyncWorkerDecision.SUCCESS -> Result.success()
-                SyncWorkerDecision.RETRY -> Result.retry()
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.success()
+        val delivery = OutboxDelivery(
+            pending = { repository.hasPendingIntents() || graph.podcastSkipSync.hasPending(session) },
+            pass = graph.syncEngine::syncNow,
+            afterPass = { withContext(Dispatchers.IO) { graph.podcastSkipSync.deliver(session) } },
+            onError = graph.syncErrors::record,
+        )
+        return when (delivery.run(runAttemptCount)) {
+            SyncWorkerDecision.SUCCESS -> Result.success()
+            SyncWorkerDecision.RETRY -> Result.retry()
         }
     }
 }
+
+/** One run of the insurance, apart from WorkManager so that it can be tested. */
+internal class OutboxDelivery(
+    private val pending: suspend () -> Boolean,
+    private val pass: suspend () -> SyncReport,
+    private val afterPass: suspend () -> Unit,
+    private val onError: (String, Throwable) -> Unit,
+) {
+    suspend fun run(attempt: Int): SyncWorkerDecision {
+        // Nothing to deliver: no network work (I13). An unanswered check is not «nothing».
+        if (reporting(PLACE, onError, pending) == false) return SyncWorkerDecision.SUCCESS
+        val report = reporting(PLACE, onError) {
+            pass().also { if (it.stoppedBy == null && !it.quarantined) afterPass() }
+        }
+        // The same question as before the pass (BL-056): a saved episode or an unsubscribed podcast the
+        // server did not take is as undelivered as a position.
+        val stillPending = reporting(PLACE, onError, pending) != false
+        return syncWorkerDecision(report?.stoppedBy, stillPending, attempt)
+    }
+
+    private companion object {
+        const val PLACE = "background delivery"
+    }
+}
+
+/** Whether an action of the user waits for the server: positions, the queue, saved episodes, removed podcasts. */
+internal suspend fun SyncRepository.hasPendingIntents(): Boolean =
+    dirtyProgress(1).isNotEmpty() || queueIntents().isNotEmpty() ||
+        pendingSaved(1).isNotEmpty() || pendingPodcastRemovals(1).isNotEmpty() ||
+        deliverableHiddenCount() > 0 || inbox.deliverableCount() > 0
 
 internal enum class SyncWorkerDecision {
     SUCCESS,

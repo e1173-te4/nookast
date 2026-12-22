@@ -10,7 +10,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,9 +63,8 @@ fun ThemePalette.storyRes(): Int = when (this) {
 
 /**
  * A theme in the settings list (DEC-061, the eight-theme mock): a swatch (the night accent, the night
- * and the day background), the name and, for the three new themes, a «new» tag. The chosen row is
- * tinted, its own timeline thumb (thumb only, moving) stands on the right where the check mark was,
- * and its history unfolds under the name. A radio button for accessibility; the touch can start the
+ * and the day background) and the name. The chosen row is tinted, its own timeline thumb (thumb
+ * only, moving) stands on the right where the check mark was, and its history unfolds under the name. A radio button for accessibility; the touch can start the
  * theme's circular reveal.
  */
 @Composable
@@ -100,16 +98,6 @@ fun NookThemeRow(
                 color = colors.textPrimary,
                 modifier = Modifier.weight(1f),
             )
-            if (palette.showsNewBadge(ru.e1173.nookast.BuildConfig.VERSION_CODE)) {
-                Text(
-                    stringResource(R.string.settings_palette_new),
-                    style = NookType.navLabel,
-                    color = colors.accentText,
-                    modifier = Modifier
-                        .border(1.dp, colors.accentText, NookShapes.full)
-                        .padding(horizontal = 7.dp, vertical = 1.dp),
-                )
-            }
             // The thumb's place is kept in every row, so choosing a theme moves nothing.
             Box(Modifier.size(THUMB_SLOT_WIDTH, THUMB_SLOT_HEIGHT).clipToBounds(), contentAlignment = Alignment.Center) {
                 if (selected) {

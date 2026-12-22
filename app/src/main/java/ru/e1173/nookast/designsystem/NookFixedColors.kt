@@ -7,11 +7,11 @@ import androidx.compose.ui.graphics.Color
  * icon's layers and the placeholder covers. The values were moved here unchanged from the screens.
  */
 object NookFixedColors {
-    /** «Playback will stop in …»: the critical warning of a stream. */
-    val WarningCoral = Color(0xFFFF6B57)
-
     /** A failed or stale state: a feed the server cannot update, a failed refresh. */
     fun alertCoral(dark: Boolean) = if (dark) Color(0xFFFF6E61) else Color(0xFFED6575)
+
+    /** The same said in words: a dot needs 3 : 1 against its ground, small text 4.5 : 1 (D-06). */
+    fun alertText(dark: Boolean) = if (dark) Color(0xFFFF7D71) else Color(0xFFA92C42)
 
     /** Waiting or partial (the phone reads a feed the server cannot). */
     val Amber = Color(0xFFE0A030)

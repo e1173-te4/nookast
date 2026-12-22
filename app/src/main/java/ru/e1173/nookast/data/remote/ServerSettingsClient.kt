@@ -17,7 +17,6 @@ import ru.e1173.nookast.core.network.HttpClients
  * on the device.
  */
 data class ServerSettings(
-    val playbackSpeed: Double,
     val autoCompleteSeconds: Int,
     val timezone: String,
     val hourPref: Int,
@@ -32,20 +31,13 @@ class ServerSettingsClient(
     private val httpClient: OkHttpClient = HttpClients.pinePods,
 ) {
     fun fetch(session: AuthSession): ServerSettings {
-        val speed = JSONObject(
-            call(session, "POST", "/api/data/get_playback_speed", JSONObject().put("user_id", session.userId).put("podcast_id", JSONObject.NULL)),
-        )
         val complete = JSONObject(call(session, "GET", "/api/data/get_auto_complete_seconds/${session.userId}"))
         val time = JSONObject(call(session, "GET", "/api/data/get_time_info?user_id=${session.userId}"))
         return try {
-            parseServerSettings(speed, complete, time)
+            parseServerSettings(complete, time)
         } catch (error: JSONException) {
             throw QueueLoadException(QueueLoadError.SERVER, error)
         }
-    }
-
-    fun setPlaybackSpeed(session: AuthSession, speed: Double) {
-        call(session, "POST", "/api/data/user/set_playback_speed", body(session).put("playback_speed", speed))
     }
 
     fun setAutoCompleteSeconds(session: AuthSession, seconds: Int) {
@@ -93,10 +85,9 @@ class ServerSettingsClient(
     }
 }
 
-/** The three answers that make up [ServerSettings]; missing fields fall back to PinePods defaults. */
-fun parseServerSettings(speed: JSONObject, complete: JSONObject, time: JSONObject): ServerSettings =
+/** The two answers that make up [ServerSettings]; missing fields fall back to PinePods defaults. */
+fun parseServerSettings(complete: JSONObject, time: JSONObject): ServerSettings =
     ServerSettings(
-        playbackSpeed = speed.optDouble("playback_speed", 1.0).takeUnless { it.isNaN() || it <= 0.0 } ?: 1.0,
         autoCompleteSeconds = complete.optInt("auto_complete_seconds", 0).coerceAtLeast(0),
         timezone = time.optString("timezone").ifBlank { "UTC" },
         hourPref = if (time.optInt("hour_pref", 24) == 12) 12 else 24,

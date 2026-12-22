@@ -12,7 +12,17 @@ internal class PreferenceSyncMarks(context: Context) : SyncMarks {
 
     override fun markDone(key: String) = preferences.edit { putBoolean(key, true) }
 
+    override fun stampedAt(key: String): Long? = STAMP_PREFIX.plus(key).takeIf(preferences::contains)?.let { preferences.getLong(it, 0) }
+
+    override fun stamp(key: String, atMs: Long) = preferences.edit { putLong(STAMP_PREFIX + key, atMs) }
+
+    override fun forget(key: String) = preferences.edit {
+        remove(key)
+        remove(STAMP_PREFIX + key)
+    }
+
     private companion object {
         const val FILE = "nookast_sync_marks"
+        const val STAMP_PREFIX = "at:"
     }
 }

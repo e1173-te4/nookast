@@ -5,7 +5,16 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # Haze 2.x makes HazeArea.contentLayer and zIndex internal, and the Android 11 glass
+      # (designsystem/LegacyGlassBlur.kt) reads them. Checked up to 2.3.0.
+      - dependency-name: dev.chrisbanes.haze:*
+        versions: [">= 2.0.0"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+    # gradle/actions v6 moves the Gradle cache into a closed component under separate terms; we stay on v5.
+    ignore:
+      - dependency-name: "gradle/actions*"
+        versions: [">= 6.0.0"]

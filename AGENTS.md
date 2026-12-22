@@ -13,15 +13,15 @@ next release replaces the tree. Do not open pull requests: propose changes as a 
 
 ## Layout
 
-- `app/` — the application: Kotlin, Jetpack Compose, Room, Media3, WorkManager, OkHttp, Coil.
-  - `core/`, `sync/`, `data/` — the server API, local database and the sync engine.
-  - `player/` — playback service, sources, sound processing, chapters.
-  - `ui/`, `designsystem/` — screens and the shared design system.
-  - `update/` — the over-the-air updater that installs releases from this repository.
-- `app/schemas/` — Room schemas; migrations must keep every pending local change.
-- `baselineprofile/` — the startup profile generator.
-- `release-notes/` — release notes, `<!-- lang:en -->` and `<!-- lang:ru -->` sections.
-- `.github/workflows/release.yml` — builds, signs, starts the APK on an emulator and publishes.
+- `app/`: the application, in Kotlin with Jetpack Compose, Room, Media3, WorkManager, OkHttp and Coil.
+  - `core/`, `sync/`, `data/`: the server API, local database and the sync engine.
+  - `player/`: playback service, sources, sound processing, chapters.
+  - `ui/`, `designsystem/`: screens and the shared design system.
+  - `update/`: the over-the-air updater that installs releases from this repository.
+- `app/schemas/`: Room schemas; migrations must keep every pending local change.
+- `baselineprofile/`: the startup profile generator.
+- `release-notes/`: release notes, `<!-- lang:en -->` and `<!-- lang:ru -->` sections.
+- `.github/workflows/release.yml`: builds, signs, starts the APK on an emulator and publishes.
 
 ## Build and check
 

@@ -36,6 +36,8 @@ internal fun pendingSummaryText(summary: PendingSummary): String {
         if (summary.progress > 0) add(pluralStringResource(R.plurals.sync_pending_progress, summary.progress, summary.progress))
         if (summary.queue > 0) add(pluralStringResource(R.plurals.sync_pending_queue, summary.queue, summary.queue))
         if (summary.saved > 0) add(pluralStringResource(R.plurals.sync_pending_saved, summary.saved, summary.saved))
+        if (summary.hidden > 0) add(pluralStringResource(R.plurals.sync_pending_hidden, summary.hidden, summary.hidden))
+        if (summary.inbox > 0) add(pluralStringResource(R.plurals.sync_pending_inbox, summary.inbox, summary.inbox))
         if (summary.podcasts > 0) add(pluralStringResource(R.plurals.sync_pending_podcasts, summary.podcasts, summary.podcasts))
         if (summary.deadLetters > 0) add(pluralStringResource(R.plurals.sync_pending_dead, summary.deadLetters, summary.deadLetters))
     }
@@ -155,14 +157,26 @@ internal fun SyncAttentionContent(
                     Text(
                         when (letter.aggregate) {
                             "progress" -> stringResource(R.string.sync_dead_letter_progress, title)
-                            "queue" -> stringResource(R.string.sync_dead_letter_queue)
+                            "queue" -> letter.title?.let { stringResource(R.string.sync_dead_letter_queue_episode, it) }
+                                ?: stringResource(R.string.sync_dead_letter_queue)
                             "saved" -> stringResource(R.string.sync_dead_letter_saved, title)
+                            "hidden" -> stringResource(R.string.sync_dead_letter_hidden, title)
+                            "inbox", "podcast-inbox" -> stringResource(R.string.sync_dead_letter_inbox)
                             else -> stringResource(R.string.sync_dead_letter_podcast)
                         },
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(
-                        stringResource(R.string.sync_dead_letter_reason, letter.reason),
+                        // A deletion on the server reads as words, other verdicts keep their code (§1.6).
+                        if (letter.reason == "EPISODE_DELETED" && letter.aggregate == "queue") {
+                            stringResource(R.string.sync_dead_letter_episode_deleted)
+                        } else if (letter.reason == "EPISODE_DELETED") {
+                            stringResource(R.string.sync_dead_letter_episode_not_found)
+                        } else if (letter.reason == "QUEUE_REFUSED") {
+                            stringResource(R.string.sync_dead_letter_queue_refused)
+                        } else {
+                            stringResource(R.string.sync_dead_letter_reason, letter.reason)
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

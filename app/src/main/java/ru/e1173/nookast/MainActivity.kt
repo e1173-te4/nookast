@@ -144,6 +144,7 @@ class MainActivity : ComponentActivity() {
 
     /** A one-shot request: the action is cleared once taken, so a recreated activity does not repeat it. */
     private fun consumeLaunchIntent(intent: Intent?) {
+        if (ru.e1173.nookast.designsystem.GlassDebug.enabled) intent?.getStringExtra(EXTRA_DEBUG_GLASS)?.let { ru.e1173.nookast.designsystem.GlassDebug.mode = it }
         if (intent?.action == ACTION_SHOW_UPDATE) {
             ru.e1173.nookast.update.Updater.requestPrompt()
             intent.action = null
@@ -157,6 +158,9 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val ACTION_OPEN_NOW_PLAYING = "ru.e1173.nookast.action.OPEN_NOW_PLAYING"
         const val ACTION_SHOW_UPDATE = "ru.e1173.nookast.action.SHOW_UPDATE"
+
+        /** Debug builds: the glass to draw, see [ru.e1173.nookast.designsystem.GlassDebug]. */
+        const val EXTRA_DEBUG_GLASS = "nookast.glass"
         const val OPEN_NOW_PLAYING_REQUEST_CODE = 41
         private const val STATE_OPEN_NOW_PLAYING = "open_now_playing_request"
     }

@@ -26,6 +26,19 @@ class ControlJournalFormatTest {
     }
 
     @Test
+    fun playerErrorCarriesCodeStatusAndCausesButNoAddress() {
+        val cause = java.io.IOException(
+            "failed https://host.example/feed.mp3?api_key=secret",
+            java.net.UnknownHostException("host.example"),
+        )
+
+        val text = ControlJournalFormat.playerError(2001, null, "TRANSIENT", cause)
+
+        assertEquals("ERROR_CODE_IO_NETWORK_CONNECTION_FAILED(2001) http=- kind=TRANSIENT cause=IOException>UnknownHostException", text)
+        assertFalse(text, text.contains("host.example") || text.contains("secret"))
+    }
+
+    @Test
     fun printingKeysFromTheActivityAreRedacted() {
         val letter = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A)
 

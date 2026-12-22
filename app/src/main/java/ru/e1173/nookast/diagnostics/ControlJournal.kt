@@ -13,6 +13,7 @@ import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import ru.e1173.nookast.core.errors.bestEffort
 
 /**
  * Opt-in journal of everything that controls playback from outside the app: media keys, media
@@ -159,7 +160,7 @@ class ControlJournal internal constructor(
 
     private fun append(text: String) {
         synchronized(lock) {
-            runCatching {
+            bestEffort {
                 directory.mkdirs()
                 if (current.length() + text.length > maxBytes / 2) {
                     previous.delete()
@@ -198,6 +199,9 @@ class ControlJournal internal constructor(
         PLAYER("PLAYER"),
         AUDIO("AUDIO"),
         BROADCAST("BROADCAST"),
+
+        /** A synchronization error by place and class, never its message (docs/SYNC.md §8.2). */
+        SYNC("SYNC"),
         MARK("MARK"),
     }
 

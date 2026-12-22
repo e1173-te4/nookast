@@ -34,6 +34,8 @@ class TransferFormatTest {
                 "hide_played_playlist_ids" to setOf("3", "1"),
             ),
             "playback_preferences" to mapOf("ahead_cache_mb" to 64, "last_tick" to 5_000_000_000L, "gain" to 1.5f),
+            // DEC-083: a podcast's boost moves to the new phone; its skips come from the server.
+            "sound_settings" to mapOf("podcast.account.74.volume_db" to 6),
         ),
         deferredIntents = listOf(
             DeferredEpisodeIntentEntity(
@@ -83,7 +85,7 @@ class TransferFormatTest {
             TransferFormat.decode(TransferFormat.encode(bundle).replace("\"format\": 1", "\"format\": 99"))
         }
         val foreign = TransferFormat.encode(bundle).replace("\"playback_preferences\"", "\"encrypted_session\"")
-        assertEquals(setOf("display_preferences"), TransferFormat.decode(foreign).preferences.keys)
+        assertEquals(setOf("display_preferences", "sound_settings"), TransferFormat.decode(foreign).preferences.keys)
     }
 
     @Test
@@ -104,5 +106,26 @@ class TransferFormatTest {
         } catch (actual: TransferException) {
             assertEquals(error, actual.reason)
         }
+    }
+
+    /** DEC-083: an old value from a file would go back to the server over a newer one. */
+    @Test
+    fun `the skips of a podcast neither leave nor enter with a file`() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val file = context.getSharedPreferences("playback_preferences", android.content.Context.MODE_PRIVATE)
+        file.edit().putInt("podcast_skip.account.7.start", 60).putBoolean("podcast_skip.account.7.pending", true).putInt("ahead_cache_mb", 64).commit()
+        assertEquals(setOf("ahead_cache_mb"), TransferFormat.readPreferences(context).getValue("playback_preferences").keys)
+
+        TransferFormat.writePreferences(context, mapOf("playback_preferences" to mapOf("podcast_skip.account.7.start" to 30, "ahead_cache_mb" to 32)))
+        assertEquals(60, file.getInt("podcast_skip.account.7.start", 0))
+        assertEquals(32, file.getInt("ahead_cache_mb", 0))
+    }
+
+    /** An intent imported here waits below zero; Nookast before 1.2.8 refuses such a number. */
+    @Test
+    fun anExportNumbersTheIntentsFromOne() {
+        val below = bundle.deferredIntents.mapIndexed { index, intent -> intent.copy(sequence = index - 5L) }
+        assertEquals(listOf(1L, 2L), TransferFormat.renumbered(below).map { it.sequence })
+        assertEquals(below.map { it.kind }, TransferFormat.renumbered(below).map { it.kind })
     }
 }

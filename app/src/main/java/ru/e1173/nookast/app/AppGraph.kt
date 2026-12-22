@@ -1,7 +1,11 @@
 package ru.e1173.nookast.app
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.flow.Flow
 import ru.e1173.nookast.NookastApplication
+import ru.e1173.nookast.core.errors.StorageErrors
+import ru.e1173.nookast.core.errors.survivingStorageErrors
 import ru.e1173.nookast.core.session.SessionRepository
 import ru.e1173.nookast.core.session.SessionStore
 import ru.e1173.nookast.core.sync.PinePodsSyncApi
@@ -38,14 +42,43 @@ class AppGraph(context: Context) {
     /** Synchronization redesign (docs/SYNC.md): one repository, engine and scheduler per process. */
     val syncRepository: SyncRepository by lazy { SyncRepositories.of(database) }
 
+    /** Synchronization errors nothing else shows: to the control journal and the device report. */
+    val syncErrors: ru.e1173.nookast.core.sync.SyncErrorLog by lazy {
+        ru.e1173.nookast.core.sync.SyncErrorLog { controlJournal.record(ControlJournal.Category.SYNC, it) }
+    }
+
+    /** Storage errors of the player and the screens: recorded beside the synchronization errors (BL-055). */
+    val storageErrors: StorageErrors by lazy {
+        StorageErrors(
+            record = { place, error -> syncErrors.record(place, error) },
+            notifyLostAction = {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(appContext, ru.e1173.nookast.R.string.storage_error_action_lost, android.widget.Toast.LENGTH_LONG).show()
+                }
+            },
+        )
+    }
+
+    /** The one download manager: its lock protects the record only when everyone shares it (P-09). */
+    val downloads: ru.e1173.nookast.offline.EpisodeDownloadManager by lazy {
+        ru.e1173.nookast.offline.EpisodeDownloadManager(
+            appContext,
+            session = { session.load() },
+            isOnServer = { serverDownloads.isOnServer(it) },
+            cleanupState = { downloadCleanupState },
+            jobs = ru.e1173.nookast.offline.WorkManagerDownloadJobs(appContext),
+            onError = { place, error -> syncErrors.record(place, error) },
+        )
+    }
+
     val syncEngine: SyncEngine by lazy {
         SyncEngine(
             repository = syncRepository,
             api = PinePodsSyncApi(networkValidated = { syncScheduler.networkValidated() }),
             session = { session.load() },
             activeSession = PlaybackSessions::currentFor,
+            soundRun = { PlaybackSessions.soundRun },
             onEpisodeIdsMerged = { aliases ->
-                val downloads = ru.e1173.nookast.offline.EpisodeDownloadManager(appContext)
                 aliases.forEach { (old, new) ->
                     downloads.remapEpisodeId(old, new)
                     serverDownloads.remapEpisodeId(old, new)
@@ -53,9 +86,10 @@ class AppGraph(context: Context) {
                 }
             },
             deviceDownloadIds = {
-                ru.e1173.nookast.offline.EpisodeDownloadManager(appContext).completedEpisodes().map { it.episodeId }
+                downloads.completedEpisodes().map { it.episodeId }
             },
             marks = PreferenceSyncMarks(appContext),
+            onError = { place, error -> syncErrors.record(place, error) },
         )
     }
 
@@ -86,19 +120,18 @@ class AppGraph(context: Context) {
         val api = PinePodsSyncApi(networkValidated = { syncScheduler.networkValidated() })
         ru.e1173.nookast.offline.DownloadCleanupRunner(
             downloads = {
-                val manager = ru.e1173.nookast.offline.EpisodeDownloadManager(appContext)
-                val local = manager.completedEpisodes()
+                val local = downloads.completedEpisodes()
                 val cached = database.offlineCacheDao().episodesByPinePodsIds(local.map { it.episodeId }.filter { it > 0 })
                     .mapNotNull { row -> row.pinePodsEpisodeId?.let { it to row.podcastId } }.toMap()
                 local.map { download ->
                     // The download record first, then the episode cache; the server fills the rest.
-                    val podcastId = manager.podcastIdOf(download.episodeId) ?: cached[download.episodeId]?.takeIf { it > 0 }
+                    val podcastId = downloads.podcastIdOf(download.episodeId) ?: cached[download.episodeId]?.takeIf { it > 0 }
                     ru.e1173.nookast.offline.CleanupCandidate(download.episodeId, podcastId, download.completedAtEpochMs)
                 }
             },
-            deleteLocal = { episodeId -> ru.e1173.nookast.offline.EpisodeDownloadManager(appContext).remove(episodeId) },
+            deleteLocal = { episodeId -> downloads.remove(episodeId) },
             rememberPodcastId = { episodeId, podcastId ->
-                ru.e1173.nookast.offline.EpisodeDownloadManager(appContext).rememberPodcastId(episodeId, podcastId)
+                downloads.rememberPodcastId(episodeId, podcastId)
             },
             defaults = {
                 ru.e1173.nookast.offline.CleanupRules(preferences.deletePlayedDownloads, preferences.deleteDownloadsAfterDays)
@@ -135,8 +168,30 @@ class AppGraph(context: Context) {
         )
     }
 
+    /** Each podcast's skipped intro and ending (DEC-083): the player reads the store, the sync carries it. */
+    val podcastSkips: ru.e1173.nookast.player.PodcastSkipStore by lazy { ru.e1173.nookast.player.PodcastSkipStore(appContext) }
+
+    val podcastSkipSync: ru.e1173.nookast.player.PodcastSkipSync by lazy {
+        ru.e1173.nookast.player.PodcastSkipSync(podcastSkips, PinePodsSyncApi(networkValidated = { syncScheduler.networkValidated() }))
+    }
+
+    /** The skips of a podcast of the signed-in account; reads the session, so call it off the main thread at first. */
+    fun podcastSkipOf(podcastId: Int): ru.e1173.nookast.player.PodcastSkip =
+        session.load()?.let { podcastSkips.get(ru.e1173.nookast.core.sync.AccountIdentity.of(it).fingerprint, podcastId) }
+            ?: ru.e1173.nookast.player.PodcastSkip()
+
+    /** «Undo» for the last thing done in any list. */
+    val undoNotices = ru.e1173.nookast.ui.UndoNotices()
+
     val syncScheduler: SyncScheduler by lazy {
-        SyncScheduler(appContext, syncEngine, syncRepository) {
+        SyncScheduler(
+            appContext,
+            syncEngine,
+            syncRepository,
+            otherPending = { session.load()?.let(podcastSkipSync::hasPending) == true },
+            onError = { place, error -> syncErrors.record(place, error) },
+        ) {
+            session.load()?.let(podcastSkipSync::deliver)
             serverDownloads.refreshIfStale()
             serverDownloads.cleanupPlayed { episodeId, markCounter ->
                 val progress = database.syncV8Dao().progress(episodeId)
@@ -161,3 +216,18 @@ class AppGraph(context: Context) {
 
 val Context.appGraph: AppGraph
     get() = (applicationContext as? NookastApplication)?.graph ?: AppGraph.fallback(this)
+
+/**
+ * Background work of [place]. The graph is looked up only when an error comes, so a service may use
+ * this in a field, before it has a context.
+ */
+fun Context.storageErrorHandler(place: String): CoroutineExceptionHandler =
+    CoroutineExceptionHandler { context, error -> appGraph.storageErrors.handler(place).handleException(context, error) }
+
+/** The same for what the user asked for on a screen: they hear that it may be lost. */
+fun Context.actionErrorHandler(place: String): CoroutineExceptionHandler =
+    CoroutineExceptionHandler { context, error -> appGraph.storageErrors.actionHandler(place).handleException(context, error) }
+
+/** [survivingStorageErrors] with the error log of the app. */
+fun <T> Flow<T>.survivingStorageErrors(context: Context, place: String): Flow<T> =
+    survivingStorageErrors(context.appGraph.syncErrors::record, place)

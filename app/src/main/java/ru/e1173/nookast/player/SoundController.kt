@@ -14,7 +14,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * The service's side of the sound processing (audio rework З, DEC-060; volume boost only since
- * DEC-075): which podcast's boost applies, the output route and the limiter line of the popover.
+ * DEC-075): which podcast's boost applies, the output route and the limiter line of the boost.
  * Runs on the player's main thread; storage is read there too (SharedPreferences, small and cached)
  * and the podcast of an episode is looked up on IO.
  */
@@ -62,9 +62,7 @@ internal class SoundController(
             val podcastId = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { podcastIdOf(item) }.getOrNull() }
             val newSlot = account()?.let { SoundSlot(it, podcastId) }
             slot = newSlot
-            SoundSession.update {
-                it.copy(slot = newSlot, podcastTitle = item.mediaMetadata.artist?.toString().orEmpty())
-            }
+            SoundSession.update { it.copy(slot = newSlot) }
             apply()
         }
     }

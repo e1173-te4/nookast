@@ -126,3 +126,43 @@ fun rememberPowerSaveMode(): Boolean {
     }
     return state.value
 }
+
+/**
+ * Whether an endless animation may run: the screen is resumed and «remove animations» is off, and
+ * for decoration ([decorative]) the power saver too. Outside RESUMED (split screen, another app's
+ * window on top, the way to the background) it holds still (1.2.8 plan, section 2: the GPU hang of
+ * 9.12.2026 came while the window gave up its graphics).
+ */
+@Composable
+fun rememberEndlessMotion(decorative: Boolean = true): Boolean {
+    val reduced = rememberReducedMotion()
+    val powerSave = if (decorative) rememberPowerSaveMode() else false
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    return endlessMotionAllowed(reduced, powerSave, lifecycle)
+}
+
+internal fun endlessMotionAllowed(reduced: Boolean, powerSave: Boolean, lifecycle: Lifecycle.State): Boolean =
+    !reduced && !powerSave && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+
+/**
+ * A looping clock from 0 until [periodMs], in ms, that runs only while [running] and stands where it
+ * was otherwise, so a resumed loop goes on from the same frame. Read it in a draw block: then a tick
+ * redraws without recomposing.
+ */
+@Composable
+fun rememberLoopClock(running: Boolean, periodMs: Int): State<Float> {
+    val time = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(running, periodMs) {
+        if (!running) return@LaunchedEffect
+        var last = 0L
+        while (true) {
+            withFrameNanos { now ->
+                if (last != 0L) time.floatValue = (time.floatValue + (now - last) / NANOS_PER_MS) % periodMs
+                last = now
+            }
+        }
+    }
+    return time
+}
+
+private const val NANOS_PER_MS = 1_000_000f

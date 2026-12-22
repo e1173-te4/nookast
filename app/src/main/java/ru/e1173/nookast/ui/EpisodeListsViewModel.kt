@@ -11,8 +11,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
+import ru.e1173.nookast.app.actionErrorHandler
 import ru.e1173.nookast.app.appGraph
+import ru.e1173.nookast.core.errors.bestEffort
 import ru.e1173.nookast.data.local.QueueListEntry
 import ru.e1173.nookast.data.remote.FeedClient
 import ru.e1173.nookast.data.remote.PlaylistClient
@@ -40,6 +43,8 @@ internal fun feedCacheFile(context: Context) = java.io.File(context.noBackupFile
  * nothing here writes to the server, so the sync rules of the queue do not apply.
  */
 class EpisodeListsViewModel(application: Application) : AndroidViewModel(application) {
+    /** What a screen starts: a storage error is told to the user and does not close the app (BL-055). */
+    private val actionScope = viewModelScope + application.actionErrorHandler("lists")
     private val sessionStore = application.appGraph.session
     private val feedClient = FeedClient()
     private val playlistClient = PlaylistClient()
@@ -56,13 +61,13 @@ class EpisodeListsViewModel(application: Application) : AndroidViewModel(applica
     fun refreshFeed() {
         if (feedJob?.isActive == true) return
         val session = sessionStore.load() ?: return
-        feedJob = viewModelScope.launch {
+        feedJob = actionScope.launch {
             _state.update { it.copy(feedRefreshing = true, feedError = null) }
             val result = runCatching {
                 withContext(Dispatchers.IO) {
                     val json = feedClient.fetchJson(session)
                     val entries = parseFeedEpisodes(json)
-                    runCatching { feedCacheFile(getApplication()).writeText(json) }
+                    bestEffort { feedCacheFile(getApplication()).writeText(json) }
                     entries
                 }
             }
@@ -80,7 +85,7 @@ class EpisodeListsViewModel(application: Application) : AndroidViewModel(applica
     fun loadPlaylist(playlistId: Int) {
         val session = sessionStore.load() ?: return
         if (playlistId in _state.value.playlistLoading) return
-        viewModelScope.launch {
+        actionScope.launch {
             _state.update { it.copy(playlistLoading = it.playlistLoading + playlistId) }
             val result = runCatching {
                 withContext(Dispatchers.IO) { playlistClient.fetch(session, playlistId) }
@@ -105,7 +110,7 @@ class EpisodeListsViewModel(application: Application) : AndroidViewModel(applica
     }
 
     private fun loadCachedFeed() {
-        viewModelScope.launch {
+        actionScope.launch {
             val cached = withContext(Dispatchers.IO) {
                 runCatching { feedCacheFile(getApplication()).takeIf { it.isFile }?.readText() }.getOrNull()
                     ?.let { parseFeedEpisodes(it) }

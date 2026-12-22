@@ -2,8 +2,15 @@ package ru.e1173.nookast.core.sync
 
 import androidx.room.withTransaction
 import java.util.UUID
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import org.json.JSONArray
 import ru.e1173.nookast.data.local.AccountEntity
+import ru.e1173.nookast.data.local.DeferredEpisodeIntentKind
+import ru.e1173.nookast.data.local.HiddenEpisodeEntity
+import ru.e1173.nookast.data.local.HiddenLabelEntity
+import ru.e1173.nookast.data.local.LocalChoiceEntity
 import ru.e1173.nookast.data.local.PlaybackProgressEntity
 import ru.e1173.nookast.data.local.QueueIntentEntity
 import ru.e1173.nookast.data.local.QueueItemEntity
@@ -33,6 +40,9 @@ class SyncRepository(
     private val dao = database.syncV8Dao()
     private val queueDao = database.queueDao()
 
+    /** The inbox of PinePods 0.9.3 (§7.2). */
+    val inbox = InboxRepository(database, this)
+
     /** Counter of the last confirmed queue delivery; queue reads older than it are discarded. */
     @Volatile
     private var queueConfirmedCounter = 0L
@@ -43,8 +53,19 @@ class SyncRepository(
      * discarded as older than a delivery that no longer exists (review 3.6, finding 9).
      */
     fun onDatabaseCleared() {
+        onDatabaseClearing()
         queueConfirmedCounter = 0L
         quarantined = false
+    }
+
+    /** Grows when the data of an account goes: an answer asked for before that is not written after it. */
+    @Volatile
+    var databaseGeneration = 0
+        private set
+
+    /** Right before the database is cleared, so nothing gets in between that and [onDatabaseCleared]. */
+    fun onDatabaseClearing() {
+        databaseGeneration++
     }
 
     // --- Counter ---
@@ -57,6 +78,8 @@ class SyncRepository(
 
     /** Reserves an observation ticket before a read is sent (§4). */
     suspend fun reserveTicket(): Long = database.withTransaction { next() }
+
+    internal suspend fun currentCounter(): Long = dao.counter()
 
     /** A counter value for intents kept outside this repository (saved, deferred RSS intents). */
     suspend fun nextCounter(): Long = database.withTransaction { next() }
@@ -167,14 +190,26 @@ class SyncRepository(
 
     /**
      * Adds a queue intent and its local effect in one transaction (§6.1). A CLEAR records the queue
-     * the user saw. Returns false for a duplicate operation ID.
+     * the user saw. Returns false for a duplicate operation ID. [chosenHere] is false for an intent
+     * transferred from another install.
      */
-    suspend fun addQueueIntent(build: (counter: Long, operationId: String, localQueue: List<Int>) -> QueueIntent): Boolean =
+    suspend fun addQueueIntent(chosenHere: Boolean = true, build: (counter: Long, operationId: String, localQueue: List<Int>) -> QueueIntent): Boolean =
         database.withTransaction {
             if (quarantined) return@withTransaction false
             val local = localQueue()
             val intent = build(next(), UUID.randomUUID().toString(), local)
             if (dao.insertQueueIntent(intent.toEntity()) == -1L) return@withTransaction false
+            if (chosenHere) {
+                val episodes = when (intent) {
+                    is QueueIntent.Add -> setOf(intent.episodeId)
+                    is QueueIntent.Remove -> setOf(intent.episodeId)
+                    is QueueIntent.Move -> setOf(intent.episodeId)
+                    is QueueIntent.Clear -> intent.snapshot.orEmpty()
+                }
+                noteLocalChoice(episodes, DeferredEpisodeIntentKind.QUEUE, intent.counter)
+                // Queued again, so wanted again (§7.1).
+                if (intent is QueueIntent.Add) unhideEpisode(intent.episodeId)
+            }
             val state = queueDao.getQueueState()
             val effective = if (state == null || state.serverKnown) {
                 QueueRebase.rebase(dao.serverQueue().map { it.episodeId }, queueIntents())
@@ -189,9 +224,16 @@ class SyncRepository(
     /**
      * Completion (S31): COMPLETE and, if the episode is queued, a REMOVE that waits for it (§6.5),
      * in one transaction. [removeFromQueue] is false while the user is still on the episode
-     * (own auto-mark, §5.7): the REMOVE is added when they leave it.
+     * (own auto-mark, §5.7): the REMOVE is added when they leave it. [chosenHere] is false for a
+     * promoted intent: its own queue intent follows and must not lose to this one.
      */
-    suspend fun complete(episodeId: Int, durationMs: Long?, session: String?, removeFromQueue: Boolean = true) =
+    suspend fun complete(
+        episodeId: Int,
+        durationMs: Long?,
+        session: String?,
+        removeFromQueue: Boolean = true,
+        chosenHere: Boolean = true,
+    ) =
         database.withTransaction {
             if (quarantined) return@withTransaction
             val entity = dao.progress(episodeId)
@@ -199,6 +241,7 @@ class SyncRepository(
             val counter = next()
             val merged = ProgressIntentReducer.apply(current, ProgressIntent.Complete(durationMs, session), counter)
             if (merged != null) dao.upsertProgress(merged.toEntity(entity, clock.wallTimeMs()))
+            if (chosenHere) noteLocalChoice(setOf(episodeId), DeferredEpisodeIntentKind.QUEUE, counter)
             if (removeFromQueue && episodeId in localQueue()) {
                 val remove = QueueIntent.Remove(episodeId, next(), UUID.randomUUID().toString())
                 dao.insertQueueIntent(
@@ -210,6 +253,12 @@ class SyncRepository(
                 recomputeLocalQueue(remove)
             }
         }
+
+    /** Remembers a choice made on this install for longer than its outbox row (§11, BL-060). */
+    suspend fun noteLocalChoice(episodeIds: Collection<Int>, kind: DeferredEpisodeIntentKind, counter: Long) =
+        dao.upsertLocalChoices(episodeIds.map { LocalChoiceEntity(it, kind, counter) })
+
+    suspend fun localChoice(episodeId: Int, kind: DeferredEpisodeIntentKind): Long? = dao.localChoice(episodeId, kind)
 
     /** Effective queue after [added]; before the first observation only [added] applies (§12). */
     private suspend fun recomputeLocalQueue(added: QueueIntent) {
@@ -265,6 +314,10 @@ class SyncRepository(
     suspend fun confirmQueue(operationIds: List<String>, verified: List<Int>) = database.withTransaction {
         val counter = next()
         queueConfirmedCounter = counter
+        // Removed here before the server's queue was ever seen with it? Then only the intent names it.
+        val before = dao.serverQueue().mapTo(HashSet()) { it.episodeId } +
+            queueIntents().filter { it is QueueIntent.Remove && it.operationId in operationIds }.mapNotNull { (it as QueueIntent.Remove).episodeId }
+        inbox.onQueueLeft(before - verified.toSet(), counter)
         if (operationIds.isNotEmpty()) dao.deleteQueueIntents(operationIds)
         replaceServerQueue(verified, counter, ServerQueueCanon.fingerprint(verified))
         queueDao.replaceQueue(QueueRebase.rebase(verified, queueIntents()).toQueueItems(clock.wallTimeMs()))
@@ -408,6 +461,19 @@ class SyncRepository(
             dao.deleteProgress(old)
             if (keepPrevious) dao.upsertProgress(previous.copy(episodeId = new))
         }
+        map.forEach { (old, new) ->
+            DeferredEpisodeIntentKind.entries.forEach { kind ->
+                val moved = dao.localChoice(old, kind) ?: return@forEach
+                noteLocalChoice(listOf(new), kind, maxOf(moved, dao.localChoice(new, kind) ?: 0L))
+            }
+        }
+        map.forEach { (old, new) ->
+            val previous = hiddenDao.get(old) ?: return@forEach
+            hiddenDao.delete(old)
+            val current = hiddenDao.get(new)
+            if (current == null || previous.intentCounter > current.intentCounter) hiddenDao.upsert(previous.copy(episodeId = new))
+        }
+        inbox.remap(map)
         val state = queueDao.getQueueState()
         if (state == null || state.serverKnown) {
             queueDao.replaceQueue(QueueRebase.rebase(dao.serverQueue().map { it.episodeId }, queueIntents()).toQueueItems(clock.wallTimeMs()))
@@ -416,6 +482,10 @@ class SyncRepository(
     }
 
     /** Deletes intents compaction proved superseded (I2.2). */
+
+    /** Wall time of the engine's clock: for checks that must span minutes across process restarts. */
+    fun wallTimeMs(): Long = clock.wallTimeMs()
+
     suspend fun dropQueueIntents(intents: List<QueueIntent>) {
         if (intents.isEmpty()) return
         dao.deleteQueueIntents(intents.map { it.operationId })
@@ -463,8 +533,17 @@ class SyncRepository(
     suspend fun pendingSaved(limit: Int = 100): List<ru.e1173.nookast.data.local.SavedEpisodeOutboxEntity> =
         savedDao.getReady(Long.MAX_VALUE, limit)
 
-    suspend fun confirmSaved(episodeId: Int, sequence: Long): Boolean =
-        savedDao.confirmIfCurrent(episodeId, sequence) == 1
+    suspend fun confirmSaved(episodeId: Int, sequence: Long): Boolean = database.withTransaction {
+        val saved = savedDao.get(episodeId)?.desiredSaved
+        val confirmed = savedDao.confirmIfCurrent(episodeId, sequence) == 1
+        if (confirmed && saved != null) inbox.onSaveConfirmed(episodeId, saved, next())
+        confirmed
+    }
+
+    /** The server refused the choice for good; nothing changed there. */
+    suspend fun dropSaved(episodeId: Int, sequence: Long) {
+        savedDao.confirmIfCurrent(episodeId, sequence)
+    }
 
     suspend fun pendingPodcastRemovals(limit: Int = 100): List<ru.e1173.nookast.data.local.PodcastOutboxEntity> =
         podcastDao.getReadyOutbox(Long.MAX_VALUE, limit)
@@ -475,6 +554,7 @@ class SyncRepository(
      */
     suspend fun confirmPodcastRemoval(operationId: String, podcastId: Int) = database.withTransaction {
         podcastDao.confirmOperation(operationId)
+        inbox.onPodcastRemoved(podcastId, next())
         val episodes = database.offlineCacheDao().getEpisodes(podcastId).mapNotNull { it.pinePodsEpisodeId }.toSet()
         if (episodes.isEmpty()) return@withTransaction
         val counter = next()
@@ -489,7 +569,188 @@ class SyncRepository(
         }
         if (queueIntents.isNotEmpty()) dao.deleteQueueIntents(queueIntents.map { it.operationId })
         episodes.forEach { id -> savedDao.get(id)?.let { savedDao.confirmIfCurrent(id, it.sequence) } }
+        episodes.forEach { hiddenDao.delete(it) }
         log("podcast.extinguished", "podcast=$podcastId episodes=${episodes.size}")
+    }
+
+    // --- «Not listening» (§7.1) ---
+
+    private val hiddenDao = database.hiddenEpisodeDao()
+
+    fun observeHiddenEpisodes(): Flow<HiddenEpisodes> =
+        combine(hiddenDao.observeHiddenIds(), dao.observeServerVersion()) { ids, version ->
+            if (keepsHiddenEpisodes(version)) HiddenEpisodes(available = true, ids = ids.toSet()) else HiddenEpisodes()
+        }.distinctUntilChanged()
+
+    suspend fun hiddenIds(): Set<Int> = hiddenDao.all().filter { it.hidden }.mapTo(mutableSetOf()) { it.episodeId }
+
+    /**
+     * Hides the episode and takes it out of Up Next in one step; null when nothing changes. One that is
+     * marked and queued (another client queued it) is in sight, so it can be hidden again.
+     */
+    suspend fun hideEpisode(episodeId: Int): HiddenEpisodeUndo? = database.withTransaction {
+        require(episodeId > 0) { "RSS-only episodes have no label on the server" }
+        if (quarantined) return@withTransaction null
+        val index = localQueue().indexOf(episodeId).takeIf { it >= 0 }
+        if (index == null && hiddenDao.get(episodeId)?.hidden == true) return@withTransaction null
+        if (index != null) addQueueIntent { counter, operationId, _ -> QueueIntent.Remove(episodeId, counter, operationId) }
+        val dismissed = inbox.dismissedSince(episodeId, 0)
+        chooseHidden(episodeId, true)
+        HiddenEpisodeUndo(episodeId, index, dismissed)
+    }
+
+    /** Back to the lists; false when it was not hidden. */
+    suspend fun unhideEpisode(episodeId: Int): Boolean = database.withTransaction {
+        if (quarantined || hiddenDao.get(episodeId)?.hidden != true) return@withTransaction false
+        chooseHidden(episodeId, false)
+        true
+    }
+
+    /** «Undo» right after [hideEpisode]: back to the lists and to the same place in Up Next. */
+    suspend fun undoHide(undo: HiddenEpisodeUndo): Boolean = database.withTransaction {
+        if (quarantined) return@withTransaction false
+        unhideEpisode(undo.episodeId)
+        if (undo.dismissed) inbox.dismiss(listOf(undo.episodeId))
+        if (undo.queueIndex != null && undo.episodeId !in localQueue()) {
+            addQueueIntent { counter, operationId, local ->
+                QueueIntent.Add(undo.episodeId, anchorForIndex(local, undo.queueIndex), counter, operationId)
+            }
+        }
+        true
+    }
+
+    private suspend fun chooseHidden(episodeId: Int, hidden: Boolean) {
+        // The server drops or sets the dismissal together with the mark, so an earlier choice is settled.
+        inbox.forgetDismissal(episodeId)
+        val confirmed = hiddenDao.get(episodeId)?.confirmedCounter ?: 0
+        hiddenDao.upsert(HiddenEpisodeEntity(episodeId, hidden, dirty = true, intentCounter = next(), confirmedCounter = confirmed))
+    }
+
+    suspend fun hiddenChoice(episodeId: Int): HiddenEpisodeEntity? = hiddenDao.get(episodeId)
+
+    suspend fun pendingHidden(limit: Int = 100): List<HiddenEpisodeEntity> = hiddenDao.pending(limit)
+
+    /** Choices and a rename of the label that wait for the server. */
+    suspend fun pendingHiddenCount(): Int = hiddenDao.pendingCount() + if (hiddenDao.label()?.renameFrom != null) 1 else 0
+
+    /** Those of [pendingHiddenCount] this server can take: the rest must not keep a worker retrying. */
+    suspend fun deliverableHiddenCount(): Int = if (keepsHiddenEpisodes(serverVersion())) pendingHiddenCount() else 0
+
+    /** Counts only while our label is still the one the choice was sent to ([sentTo]). */
+    suspend fun confirmHidden(episodeId: Int, sentCounter: Long, sentTo: HiddenLabelEntity): Boolean = database.withTransaction {
+        sameLabel(hiddenDao.label(), sentTo) && hiddenDao.confirm(episodeId, sentCounter, next()) == 1
+    }
+
+    /** The list ticket moves on its own; a choice in the settings changes the rest. */
+    private fun sameLabel(a: HiddenLabelEntity?, b: HiddenLabelEntity?) = a?.copy(observedTicket = 0) == b?.copy(observedTicket = 0)
+
+    /** The server refused the choice for good: its own state counts, and the next read brings it. */
+    suspend fun dropHidden(episodeId: Int, sentCounter: Long) {
+        hiddenDao.deleteIfCurrent(episodeId, sentCounter)
+    }
+
+    /**
+     * Applies the episodes under our label as read with [ticket]. Choices made or delivered after the
+     * ticket stay as they are; a list older than the last one applied says nothing new.
+     */
+    suspend fun observeHidden(generation: Int, ticket: Long, serverIds: Set<Int>): Boolean = database.withTransaction {
+        val label = hiddenDao.label()
+        if (generation != databaseGeneration) return@withTransaction false
+        if (label != null && (ticket <= label.observedTicket || label.renameFrom != null)) return@withTransaction false
+        val rows = hiddenDao.all().associateBy { it.episodeId }
+        rows.values.forEach { row ->
+            // A return stays until the inbox is read after it: that list still knows nothing of the episode.
+            val newer = row.dirty || row.confirmedCounter > ticket || (!row.hidden && inbox.isOlderThan(row.confirmedCounter))
+            if (!newer && row.episodeId !in serverIds) hiddenDao.delete(row.episodeId)
+        }
+        serverIds.forEach { id ->
+            val row = rows[id]
+            if (row == null || (!row.dirty && !row.hidden && row.confirmedCounter <= ticket)) {
+                hiddenDao.upsert(HiddenEpisodeEntity(id, hidden = true, dirty = false, intentCounter = 0, confirmedCounter = ticket))
+            }
+        }
+        hiddenDao.upsertLabel((label ?: HiddenLabelEntity(labelId = null, observedTicket = 0)).copy(observedTicket = ticket))
+        true
+    }
+
+    suspend fun hiddenLabel(): HiddenLabelEntity? = hiddenDao.label()
+
+    /** The label for the settings; null while the server cannot keep one. */
+    fun observeHiddenLabel(): Flow<HiddenLabelChoice?> =
+        combine(hiddenDao.observeLabel(), observeHiddenEpisodes()) { label, hidden ->
+            HiddenLabelChoice(label?.name ?: defaultHiddenLabelName(), hidden.ids.size).takeIf { hidden.available }
+        }.distinctUntilChanged()
+
+    /**
+     * What the server has for the label read as [seen]: its id, and its name if it was renamed elsewhere.
+     * Null when a label was chosen here during the request: that one stays (DEC-092).
+     */
+    suspend fun rememberHiddenLabel(
+        generation: Int,
+        seen: HiddenLabelEntity?,
+        labelId: Int?,
+        name: String?,
+    ): HiddenLabelEntity? = database.withTransaction {
+        val label = hiddenDao.label()
+        if (generation != databaseGeneration || !sameLabel(label, seen) || label?.renameFrom != null) return@withTransaction null
+        val known = (label ?: HiddenLabelEntity(labelId = null, observedTicket = 0)).copy(labelId = labelId, name = name ?: label?.name)
+        if (known != label) hiddenDao.upsertLabel(known)
+        known
+    }
+
+    /**
+     * Another label text. With [renameOld] the label is renamed on the server and keeps its episodes.
+     * Without it they keep the old label and come back to the lists; only choices that still wait for
+     * delivery go to the new one. False when the text is unchanged or the server would refuse it.
+     */
+    suspend fun chooseHiddenLabel(text: String, renameOld: Boolean): Boolean = database.withTransaction {
+        val name = hiddenLabelName(text) ?: return@withTransaction false
+        val label = hiddenDao.label()
+        val current = label?.name ?: defaultHiddenLabelName()
+        if (quarantined || name == current) return@withTransaction false
+        val old = label?.renameFrom ?: label?.labelId
+        val base = label ?: HiddenLabelEntity(labelId = null, observedTicket = 0)
+        if (renameOld || name.equals(current, ignoreCase = true)) {
+            // Never looked at the server: another device may have made the usual label already.
+            val unseen = HIDDEN_LABEL_UNSEEN.takeIf { label?.name == null }
+            hiddenDao.upsertLabel(base.copy(name = name, renameFrom = old ?: unseen))
+        } else {
+            hiddenDao.all().forEach { row ->
+                when {
+                    // A return the inbox does not show yet stays (§7.2).
+                    !row.dirty -> if (row.hidden || !inbox.isOlderThan(row.confirmedCounter)) hiddenDao.delete(row.episodeId)
+                    // Sent to the old label a moment ago? Then it has to go again.
+                    else -> {
+                        val dismissedLater = !row.hidden && inbox.dismissedSince(row.episodeId, row.intentCounter)
+                        hiddenDao.upsert(row.copy(intentCounter = next()))
+                        // The order of the two choices stays: the return must not undo the dismissal.
+                        if (dismissedLater) inbox.dismiss(listOf(row.episodeId))
+                    }
+                }
+            }
+            // A list read before this moment is about the old label.
+            hiddenDao.upsertLabel(base.copy(labelId = null, observedTicket = next(), name = name, renameFrom = null))
+        }
+        log("hidden.label", "rename=${old != null && renameOld}")
+        true
+    }
+
+    /** The label of a rename that began before its id was known. Null when nothing is to be renamed any more. */
+    suspend fun foundHiddenRename(labelId: Int): HiddenLabelEntity? = database.withTransaction {
+        hiddenDao.label()?.takeIf { it.renameFrom == HIDDEN_LABEL_UNSEEN }?.copy(renameFrom = labelId)?.also { hiddenDao.upsertLabel(it) }
+    }
+
+    /**
+     * The rename to [name] reached the server, or was refused for good and [name] is what it has.
+     * [moved]: the episodes are now under [labelId], so a text chosen meanwhile renames that one.
+     */
+    suspend fun settleHiddenRename(sent: HiddenLabelEntity, labelId: Int?, name: String?, moved: Boolean = false) = database.withTransaction {
+        val label = hiddenDao.label()?.takeIf { it.renameFrom == sent.renameFrom } ?: return@withTransaction
+        if (label.name != sent.name) {
+            if (moved) hiddenDao.upsertLabel(label.copy(renameFrom = labelId))
+            return@withTransaction
+        }
+        hiddenDao.upsertLabel(label.copy(labelId = labelId, observedTicket = next(), name = name ?: label.name, renameFrom = null))
     }
 
     suspend fun dropPodcastRemoval(operationId: String) {
@@ -548,8 +809,11 @@ class SyncRepository(
         val saved: Int,
         val podcasts: Int,
         val deadLetters: Int,
+        val hidden: Int = 0,
+        /** Episodes dismissed or put back and podcasts kept out of the inbox. */
+        val inbox: Int = 0,
     ) {
-        val total: Int get() = progress + queue + saved + podcasts + deadLetters
+        val total: Int get() = progress + queue + saved + podcasts + deadLetters + hidden + inbox
     }
 
     suspend fun pendingSummary(): PendingSummary = PendingSummary(
@@ -558,6 +822,8 @@ class SyncRepository(
         saved = pendingSaved(Int.MAX_VALUE).size,
         podcasts = pendingPodcastRemovals(Int.MAX_VALUE).size,
         deadLetters = dao.deadLetterRowCount(),
+        hidden = pendingHiddenCount(),
+        inbox = inbox.pendingCount(),
     )
 
     /**

@@ -59,6 +59,9 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -167,6 +170,7 @@ fun NookPlayPauseButton(
     Box(
         modifier
             .size(size)
+            .playSpotlightSource(LocalPlaySpotlight.current)
             .scale(pressed)
             .drawBehind {
                 if (colors.isDark) {
@@ -310,29 +314,22 @@ fun PlayPauseGlyph(playing: Boolean, color: Color, disc: Dp) {
 private const val MORPH_CORNER = 2.4f
 
 private const val BUFFERING_GLYPH_ALPHA = 0.6f
+private const val THUMB_RING_TURN_MS = 2400
 private const val DISABLED_SEEK_ALPHA = 0.38f
 
 /** A 270° arc 3 dp wide, 4 dp inside the disc, turning once a second (5.3). */
 @Composable
 private fun BufferingArc(color: Color, disc: Dp, scale: Float) {
-    val reduced = rememberReducedMotion()
+    // Still with «remove animations» and outside RESUMED.
+    val reduced = !rememberEndlessMotion(decorative = false)
     // Read while drawing (review of audit 5): the arc turns without recomposing the button.
-    val turn = if (reduced) {
-        null
-    } else {
-        androidx.compose.animation.core.rememberInfiniteTransition(label = "bufferingArc").animateFloat(
-            0f,
-            360f,
-            androidx.compose.animation.core.infiniteRepeatable(tween(BUFFERING_TURN_MS, easing = androidx.compose.animation.core.LinearEasing)),
-            label = "bufferingTurn",
-        )
-    }
+    val clock = rememberLoopClock(!reduced, BUFFERING_TURN_MS)
     androidx.compose.foundation.Canvas(Modifier.size(disc)) {
         val stroke = 3.dp.toPx() * scale
         val inset = 4.dp.toPx() * scale + stroke / 2f
         drawArc(
             color,
-            startAngle = (turn?.value ?: 0f) - 90f,
+            startAngle = clock.value * 360f / BUFFERING_TURN_MS - 90f,
             sweepAngle = 270f,
             useCenter = false,
             topLeft = Offset(inset, inset),
@@ -783,15 +780,21 @@ fun NookActionDock(
     onPlayed: () -> Unit,
     modifier: Modifier = Modifier,
     scale: Float = 1f,
+    /** The size alone, for a room too narrow for the whole label. */
+    downloadShortLabel: String? = null,
+    boost: DockBoost? = null,
+    /** Where the dock stands in the window. */
+    onBoundsInWindow: (androidx.compose.ui.geometry.Rect) -> Unit = {},
 ) {
     val colors = nook
     // The weaker reflection of Play: it now dims with the pill on pause (design audit 4.5).
     val playLight = LocalPlayLight.current
     val dk = { playLight?.reflection(PlayLightDelay.DOCK) ?: 1f }
     val shape = RoundedCornerShape(16.dp * scale)
-    Row(
+    Box(
         modifier
             .fillMaxWidth()
+            .onGloballyPositioned { onBoundsInWindow(it.boundsInWindow()) }
             .drawBehind {
                 // Night reference: box-shadow 0 -2px 16px accent .12, 0 4px 16px black .35.
                 if (colors.isDark) {
@@ -833,46 +836,73 @@ fun NookActionDock(
             }
             .then(if (colors.isDark) Modifier else Modifier.border(1.dp, colors.surfaceOutline, shape))
             .padding(horizontal = 16.dp * scale, vertical = 10.dp * scale),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        DockButton(downloadLabel, downloadEnabled, onDownload, Modifier.weight(1f), scale) {
-            Box(Modifier.size(24.dp * scale).background(colors.tintContainer, CircleShape), contentAlignment = Alignment.Center) {
-                when (downloadState) {
-                    DockDownloadState.IDLE -> Icon(NookIcons.Download, null, tint = colors.accentText, modifier = Modifier.size(14.dp * scale))
-                    DockDownloadState.DOWNLOADING -> if (downloadProgress == null) {
-                        CircularProgressIndicator(color = colors.accentText, strokeWidth = 2.dp, modifier = Modifier.size(16.dp * scale))
-                    } else {
-                        CircularProgressIndicator(
-                            progress = { downloadProgress.coerceIn(0f, 1f) },
-                            color = colors.accentText,
-                            trackColor = colors.accent.copy(alpha = 0.25f),
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp * scale),
-                        )
-                    }
-                    DockDownloadState.DOWNLOADED -> Icon(NookIcons.Check, null, tint = colors.accentText, modifier = Modifier.size(14.dp * scale))
-                }
+        // The boost button gets the focus back from the panel it opened.
+        val boostFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+        var boostWasOpen by remember { androidx.compose.runtime.mutableStateOf(false) }
+        val focusGuided = rememberFocusGuided()
+        androidx.compose.runtime.LaunchedEffect(boost?.expanded) {
+            val closed = boostWasOpen && boost?.expanded == false
+            boostWasOpen = boost?.expanded == true
+            if (closed && focusGuided()) {
+                // The button is laid out a frame after the panel begins to leave.
+                androidx.compose.runtime.withFrameNanos { }
+                boostFocus.requestFocus()
             }
         }
-        Box(Modifier.width(1.dp).height(24.dp * scale).background(colors.divider))
-        val dockHaptics = rememberNookHaptics()
-        // Marking played is confirmed by touch (design audit 4.4).
-        DockButton(playedLabel, !played, { if (!played) dockHaptics.confirm(); onPlayed() }, Modifier.weight(1f), scale) {
-            Box(
-                Modifier
-                    .size(20.dp * scale)
-                    // Night reference: the confirmed check glows (0 0 8px accent .5).
-                    .drawBehind { if (colors.isDark && played) drawCssShadow(colors.listened.copy(alpha = 0.5f), 8.dp, this.size.minDimension / 2f) }
-                    .shadow(if (colors.isDark) 0.dp else 3.dp, CircleShape, spotColor = colors.listened.copy(alpha = 0.35f))
-                    .background(if (played) colors.listened else colors.listened.copy(alpha = 0.18f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    NookIcons.CheckBold,
-                    null,
-                    tint = if (played) colors.onAccent else colors.listened,
-                    modifier = Modifier.size(12.dp * scale),
-                )
+        // DEC-083: the dock turns into the boost and back in its own place, at its own height.
+        AnimatedContent(
+            targetState = boost?.expanded == true,
+            transitionSpec = { fadeIn(NookMotion.fast()) togetherWith fadeOut(NookMotion.fast()) },
+            label = "dock boost",
+        ) { boosting ->
+            if (boosting && boost != null) {
+                DockBoostPanel(boost, scale)
+                return@AnimatedContent
+            }
+            // Three buttons stand by their content with equal air between; two share the dock in halves.
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
+                DockButton(downloadLabel, downloadEnabled, onDownload, Modifier.weight(1f, fill = boost == null), scale, downloadShortLabel) {
+                    Box(Modifier.size(24.dp * scale).background(colors.tintContainer, CircleShape), contentAlignment = Alignment.Center) {
+                        when (downloadState) {
+                            DockDownloadState.IDLE -> Icon(NookIcons.Download, null, tint = colors.accentText, modifier = Modifier.size(14.dp * scale))
+                            DockDownloadState.DOWNLOADING -> if (downloadProgress == null) {
+                                CircularProgressIndicator(color = colors.accentText, strokeWidth = 2.dp, modifier = Modifier.size(16.dp * scale))
+                            } else {
+                                CircularProgressIndicator(
+                                    progress = { downloadProgress.coerceIn(0f, 1f) },
+                                    color = colors.accentText,
+                                    trackColor = colors.accent.copy(alpha = 0.25f),
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp * scale),
+                                )
+                            }
+                            DockDownloadState.DOWNLOADED -> Icon(NookIcons.Check, null, tint = colors.accentText, modifier = Modifier.size(14.dp * scale))
+                        }
+                    }
+                }
+                // The boost's own disc parts the two: lines beside it would only crowd its value.
+                if (boost != null) DockBoostButton(boost, scale, boostFocus) else Box(Modifier.width(1.dp).height(24.dp * scale).background(colors.divider))
+                val dockHaptics = rememberNookHaptics()
+                // Marking played is confirmed by touch (design audit 4.4).
+                DockButton(playedLabel, !played, { if (!played) dockHaptics.confirm(); onPlayed() }, Modifier.weight(1f, fill = boost == null), scale) {
+                    Box(
+                        Modifier
+                            .size(20.dp * scale)
+                            // Night reference: the confirmed check glows (0 0 8px accent .5).
+                            .drawBehind { if (colors.isDark && played) drawCssShadow(colors.listened.copy(alpha = 0.5f), 8.dp, this.size.minDimension / 2f) }
+                            .shadow(if (colors.isDark) 0.dp else 3.dp, CircleShape, spotColor = colors.listened.copy(alpha = 0.35f))
+                            .background(if (played) colors.listened else colors.listened.copy(alpha = 0.18f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            NookIcons.CheckBold,
+                            null,
+                            tint = if (played) colors.onAccent else colors.listened,
+                            modifier = Modifier.size(12.dp * scale),
+                        )
+                    }
+                }
             }
         }
     }
@@ -885,27 +915,44 @@ private fun DockButton(
     onClick: () -> Unit,
     modifier: Modifier,
     scale: Float,
+    shortLabel: String? = null,
     icon: @Composable () -> Unit,
 ) {
     val colors = nook
+    val labelStyle = TextStyle(fontFamily = Manrope, fontSize = 13.sp * scale, fontWeight = FontWeight(600), lineHeight = 19.5.sp * scale, color = colors.textPrimary)
+    val measurer = rememberTextMeasurer()
+    // Large type may shrink back to its plain size on the glass: the word stays whole.
+    val largeType = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
     Row(
         modifier
             .height(36.dp * scale)
             // The press shows in the button's own rounded shape, not as a box (user, 31.10.2026).
             .clip(RoundedCornerShape(12.dp * scale))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        horizontalArrangement = Arrangement.spacedBy(10.dp * scale, Alignment.CenterHorizontally),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .then(if (shortLabel == null) Modifier else Modifier.semantics { contentDescription = label })
+            // BL-010: a long «Download · 69 MB» shrinks before it reaches the divider instead of touching it.
+            .padding(horizontal = 4.dp * scale),
+        horizontalArrangement = Arrangement.spacedBy(8.dp * scale, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         icon()
         // A label with the file's size (DEC-069) shrinks to 10 sp before it takes an ellipsis.
-        androidx.compose.foundation.text.BasicText(
-            label,
-            style = TextStyle(fontFamily = Manrope, fontSize = 13.sp * scale, fontWeight = FontWeight(600), lineHeight = 19.5.sp * scale, color = colors.textPrimary),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp * scale, maxFontSize = 13.sp * scale, stepSize = .5.sp),
-        )
+        BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+            val shown = if (shortLabel != null && constraints.hasBoundedWidth &&
+                measurer.measure(label, labelStyle.copy(fontSize = 11.5.sp * scale), maxLines = 1, softWrap = false).size.width > constraints.maxWidth
+            ) {
+                shortLabel
+            } else {
+                label
+            }
+            androidx.compose.foundation.text.BasicText(
+                shown,
+                style = labelStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp * scale / largeType, maxFontSize = 13.sp * scale, stepSize = .5.sp),
+            )
+        }
     }
 }
 
@@ -1300,17 +1347,11 @@ private fun ThumbDisc(
     active: Boolean,
     content: @Composable () -> Unit,
 ) {
-    val turn = if (active) {
-        val spin = androidx.compose.animation.core.rememberInfiniteTransition(label = "thumbRing")
-        spin.animateFloat(
-            0f,
-            360f,
-            androidx.compose.animation.core.infiniteRepeatable(tween(2400, easing = androidx.compose.animation.core.LinearEasing)),
-            label = "thumbRingTurn",
-        ).value
-    } else {
-        0f
-    }
+    // The ring stops outside RESUMED.
+    val motion = rememberEndlessMotion(decorative = false)
+    // Keeps its angle through a pause, like the garland.
+    val clock = rememberLoopClock(active && motion, THUMB_RING_TURN_MS)
+    val turn = if (active) clock.value * 360f / THUMB_RING_TURN_MS else 0f
     val hairline = if (dark) ring.copy(alpha = 0.35f).compositeOver(Color.White.copy(alpha = 0.25f)) else Color.White.copy(alpha = 0.9f)
     Box(
         Modifier
@@ -1561,3 +1602,35 @@ private fun MiniRoundButton(label: String, onClick: () -> Unit, scale: Float, co
 }
 
 private const val MINI_LIGHT_ALPHA = 0.16f
+
+/**
+ * The screen dimmed behind a card that wants the eye (wish 11.12.2026: on dark Winter the source card
+ * melted into the scene and a newcomer could not tell where to look). Only while [visible]; a tap on
+ * it calls [onDismiss]. The card itself lives in its own window above, so it is never dimmed. Play and its
+ * light stay at full strength through [spotlight] (DEC-082); they take no touch there.
+ */
+@Composable
+fun NookFocusScrim(visible: Boolean, onDismiss: () -> Unit, modifier: Modifier = Modifier, spotlight: PlaySpotlight? = null) {
+    val colors = LocalNookastColors.current
+    val taps = remember { MutableInteractionSource() }
+    val shown by animateFloatAsState(if (visible) 1f else 0f, NookMotion.standard(), label = "focusScrim")
+    // In the composition, not in an effect: an effect's write reaches Play's own layer a frame late, so Play
+    // vanished for a frame when the dim went and glowed twice when it came back (review of afa48c9).
+    spotlight?.lit = shown > 0f
+    if (shown == 0f) return
+    val ink = focusInk(colors)
+    Box(
+        modifier
+            .fillMaxSize()
+            .drawBehind { drawRect(ink, alpha = shown) }
+            .then(
+                if (visible) {
+                    Modifier.clickable(interactionSource = taps, indication = null, onClick = onDismiss)
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        if (spotlight != null) PlayAboveDim(spotlight)
+    }
+}

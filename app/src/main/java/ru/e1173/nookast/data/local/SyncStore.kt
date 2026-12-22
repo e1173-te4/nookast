@@ -14,8 +14,8 @@ import ru.e1173.nookast.sync.QueueMutation
 /**
  * Entry point of UI and player writes. Since 3.5 every progress and queue intent goes to the
  * synchronization redesign ([SyncRepository], docs/SYNC.md); the signatures stay so callers keep
- * working. Sequences passed by callers are ignored for ordering: the v8 counter orders everything,
- * including deferred RSS and saved-episode intents, so all of them stay comparable.
+ * working. The v8 counter numbers and orders everything, deferred RSS and saved-episode intents
+ * included, so all of them stay comparable.
  */
 class SyncStore(private val database: SyncDatabase) {
     val progressDao: ProgressDao = database.progressDao()
@@ -66,7 +66,9 @@ class SyncStore(private val database: SyncDatabase) {
     suspend fun stageSavedEpisode(item: SavedEpisodeOutboxEntity): Boolean =
         database.withTransaction {
             if (v8.quarantined) return@withTransaction false
-            savedEpisodeDao.upsert(item.copy(sequence = v8.nextCounter()))
+            val counter = v8.nextCounter()
+            savedEpisodeDao.upsert(item.copy(sequence = counter))
+            v8.noteLocalChoice(listOf(item.episodeId), DeferredEpisodeIntentKind.SAVED, counter)
             true
         }
 
@@ -75,9 +77,8 @@ class SyncStore(private val database: SyncDatabase) {
         positionMs: Long,
         durationMs: Long?,
         cause: ProgressCause,
-        sequence: Long,
         createdAtEpochMs: Long,
-    ): Boolean = !v8.quarantined && deferredEpisodeIntentDao.stage(
+    ): Boolean = stageDeferred {
         DeferredEpisodeIntentEntity(
             episodeCacheKey = episodeCacheKey,
             kind = DeferredEpisodeIntentKind.PROGRESS,
@@ -86,16 +87,15 @@ class SyncStore(private val database: SyncDatabase) {
             progressCause = cause,
             sequence = v8.nextCounter(),
             createdAtEpochMs = createdAtEpochMs,
-        ),
-    )
+        )
+    }
 
     suspend fun stageDeferredQueue(
         episodeCacheKey: String,
         desiredQueued: Boolean,
         destinationIndex: Int?,
-        sequence: Long,
         createdAtEpochMs: Long,
-    ): Boolean = !v8.quarantined && deferredEpisodeIntentDao.stage(
+    ): Boolean = stageDeferred {
         DeferredEpisodeIntentEntity(
             episodeCacheKey = episodeCacheKey,
             kind = DeferredEpisodeIntentKind.QUEUE,
@@ -103,34 +103,46 @@ class SyncStore(private val database: SyncDatabase) {
             destinationIndex = destinationIndex,
             sequence = v8.nextCounter(),
             createdAtEpochMs = createdAtEpochMs,
-        ),
-    )
+        )
+    }
 
     suspend fun stageDeferredSaved(
         episodeCacheKey: String,
         desiredSaved: Boolean,
-        sequence: Long,
         createdAtEpochMs: Long,
-    ): Boolean = !v8.quarantined && deferredEpisodeIntentDao.stage(
+    ): Boolean = stageDeferred {
         DeferredEpisodeIntentEntity(
             episodeCacheKey = episodeCacheKey,
             kind = DeferredEpisodeIntentKind.SAVED,
             desiredState = desiredSaved,
             sequence = v8.nextCounter(),
             createdAtEpochMs = createdAtEpochMs,
-        ),
-    )
+        )
+    }
+
+    private suspend fun stageDeferred(intent: suspend () -> DeferredEpisodeIntentEntity): Boolean = database.withTransaction {
+        if (v8.quarantined) return@withTransaction false
+        val item = intent()
+        // The item holds the newest number of the counter.
+        deferredEpisodeIntentDao.demoteForeign(counter = item.sequence)
+        deferredEpisodeIntentDao.stage(item)
+    }
+
+    /** Intents from a transfer file; what is already here wins. Returns how many were added. */
+    suspend fun importDeferredIntents(items: List<DeferredEpisodeIntentEntity>): Int = database.withTransaction {
+        if (v8.quarantined) return@withTransaction 0
+        deferredEpisodeIntentDao.demoteForeign(v8.nextCounter())
+        deferredEpisodeIntentDao.importAll(items)
+    }
 
     suspend fun stageDeferredCompletionAndQueueRemoval(
         episodeCacheKey: String,
         positionMs: Long,
         durationMs: Long?,
-        progressSequence: Long,
-        queueSequence: Long,
         createdAtEpochMs: Long,
     ) = database.withTransaction {
-        stageDeferredProgress(episodeCacheKey, positionMs, durationMs, ProgressCause.COMPLETE, progressSequence, createdAtEpochMs)
-        stageDeferredQueue(episodeCacheKey, false, null, queueSequence, createdAtEpochMs)
+        stageDeferredProgress(episodeCacheKey, positionMs, durationMs, ProgressCause.COMPLETE, createdAtEpochMs)
+        stageDeferredQueue(episodeCacheKey, false, null, createdAtEpochMs)
     }
 
     /**
@@ -144,44 +156,76 @@ class SyncStore(private val database: SyncDatabase) {
     ): Int = database.withTransaction {
         if (v8.quarantined) return@withTransaction PROMOTION_REFUSED
         var promoted = 0
+        // A library refresh resolves every episode of a feed (about a thousand for a long podcast);
+        // asking for each one's intents when only a few or none wait cost a query per episode (BL-046).
+        val pending = deferredEpisodeIntentDao.pendingCacheKeys().toHashSet()
+        if (pending.isNotEmpty()) deferredEpisodeIntentDao.demoteForeign(v8.nextCounter())
         resolvedEpisodeIds.forEach { (cacheKey, episodeId) ->
             require(episodeId > 0)
+            if (cacheKey !in pending) return@forEach
+            var completionLost = false
             deferredEpisodeIntentDao.getForEpisode(cacheKey).sortedBy { it.sequence }.forEach intentLoop@{ intent ->
                 when (intent.kind) {
-                    DeferredEpisodeIntentKind.PROGRESS -> recordProgressV8(
-                        ProgressMutation(
-                            episodeId = episodeId,
-                            positionMs = requireNotNull(intent.positionMs),
-                            durationMs = intent.durationMs,
-                            cause = requireNotNull(intent.progressCause),
-                            sequence = intent.sequence,
-                            recordedAtEpochMs = intent.createdAtEpochMs,
-                        ),
-                    )
+                    // A transferred intent (below zero) is older than any listening on this install.
+                    DeferredEpisodeIntentKind.PROGRESS -> if (intent.sequence < 0 && listenedHere(episodeId)) {
+                        completionLost = intent.progressCause == ProgressCause.COMPLETE
+                    } else {
+                        recordProgressV8(
+                            ProgressMutation(
+                                episodeId = episodeId,
+                                positionMs = requireNotNull(intent.positionMs),
+                                durationMs = intent.durationMs,
+                                cause = requireNotNull(intent.progressCause),
+                                recordedAtEpochMs = intent.createdAtEpochMs,
+                            ),
+                            promoted = true,
+                        )
+                    }
                     DeferredEpisodeIntentKind.QUEUE -> {
-                        val superseded = v8.latestQueueIntentCounter(episodeId)?.let { it >= intent.sequence } ?: false
-                        if (!superseded) {
+                        val superseded = listOfNotNull(
+                            v8.latestQueueIntentCounter(episodeId),
+                            v8.localChoice(episodeId, DeferredEpisodeIntentKind.QUEUE),
+                        ).any { it >= intent.sequence }
+                        // The removal that came with a lost completion would take a replayed episode away.
+                        val orphaned = completionLost && intent.sequence < 0 && intent.desiredState == false
+                        if (!superseded && !orphaned) {
                             if (intent.desiredState == true) {
                                 val cached = database.offlineCacheDao().findEpisodeByPinePodsId(episodeId)
                                     ?: return@intentLoop
                                 queueDao.upsertEpisodeCache(listOf(cached.toQueueEpisodeEntity()))
+                                if (intent.sequence >= 0) {
+                                    v8.noteLocalChoice(listOf(episodeId), DeferredEpisodeIntentKind.QUEUE, intent.sequence)
+                                }
                                 if (episodeId !in v8.localQueue()) {
-                                    enqueueV8(QueueMutation.Add(episodeId, intent.destinationIndex, "", intent.sequence))
+                                    enqueueV8(
+                                        QueueMutation.Add(episodeId, intent.destinationIndex, ""),
+                                        chosenHere = intent.sequence >= 0,
+                                    )
                                 }
                             } else {
-                                enqueueV8(QueueMutation.Remove(episodeId, "", intent.sequence))
+                                enqueueV8(
+                                    QueueMutation.Remove(episodeId, ""),
+                                    chosenHere = intent.sequence >= 0,
+                                )
                             }
                         }
                     }
                     DeferredEpisodeIntentKind.SAVED -> {
                         // Keep the deferred intent's own counter: a newer addressable choice wins.
                         val current = savedEpisodeDao.get(episodeId)
-                        if (current == null || current.sequence < intent.sequence) {
+                        val chosen = v8.localChoice(episodeId, DeferredEpisodeIntentKind.SAVED)
+                        if ((current == null || current.sequence < intent.sequence) &&
+                            (chosen == null || chosen < intent.sequence)
+                        ) {
+                            if (intent.sequence >= 0) {
+                                v8.noteLocalChoice(listOf(episodeId), DeferredEpisodeIntentKind.SAVED, intent.sequence)
+                            }
                             savedEpisodeDao.upsert(
                                 SavedEpisodeOutboxEntity(
                                     episodeId = episodeId,
                                     desiredSaved = requireNotNull(intent.desiredState),
-                                    sequence = intent.sequence,
+                                    // The outbox takes no negative number; zero is still below every counter value.
+                                    sequence = intent.sequence.coerceAtLeast(0),
                                     createdAtEpochMs = intent.createdAtEpochMs,
                                 ),
                             )
@@ -195,6 +239,8 @@ class SyncStore(private val database: SyncDatabase) {
         }
         promoted
     }
+
+    private suspend fun listenedHere(episodeId: Int): Boolean = (v8.progress(episodeId)?.intentCounter ?: 0L) > 0L
 
     suspend fun enqueueQueueMutation(
         mutation: QueueMutation,
@@ -213,7 +259,11 @@ class SyncStore(private val database: SyncDatabase) {
     ): Boolean = database.withTransaction {
         require(episode.episodeId == mutation.episodeId)
         queueDao.upsertEpisodeCache(listOf(episode))
-        if (episode.episodeId in v8.localQueue()) return@withTransaction false
+        if (episode.episodeId in v8.localQueue()) {
+            v8.unhideEpisode(episode.episodeId) // another client may have queued a hidden one
+            if (!v8.quarantined) v8.noteLocalChoice(listOf(episode.episodeId), DeferredEpisodeIntentKind.QUEUE, v8.nextCounter())
+            return@withTransaction false
+        }
         enqueueV8(mutation)
     }
 
@@ -221,11 +271,11 @@ class SyncStore(private val database: SyncDatabase) {
     suspend fun recordReplay(episodeId: Int, positionMs: Long, durationMs: Long?): Boolean =
         v8.recordProgress(episodeId, ProgressIntent.Rewind(positionMs, durationMs, PlaybackSessions.current ?: DETACHED))
 
-    private suspend fun recordProgressV8(mutation: ProgressMutation): Boolean {
+    private suspend fun recordProgressV8(mutation: ProgressMutation, promoted: Boolean = false): Boolean {
         val session = PlaybackSessions.current
         val intent = when (mutation.cause) {
             ProgressCause.COMPLETE -> {
-                v8.complete(mutation.episodeId, mutation.durationMs, session, removeFromQueue = false)
+                v8.complete(mutation.episodeId, mutation.durationMs, session, removeFromQueue = false, chosenHere = !promoted)
                 return true
             }
             ProgressCause.UNCOMPLETE -> ProgressIntent.Uncomplete
@@ -234,7 +284,7 @@ class SyncStore(private val database: SyncDatabase) {
                 if (mutation.positionMs < current) {
                     ProgressIntent.Rewind(mutation.positionMs, mutation.durationMs, session ?: DETACHED)
                 } else {
-                    ProgressIntent.Passive(mutation.positionMs, mutation.durationMs, session ?: DETACHED)
+                    ProgressIntent.Passive(mutation.positionMs, mutation.durationMs, PlaybackSessions.forSeek() ?: DETACHED)
                 }
             }
             ProgressCause.PERIODIC, ProgressCause.PAUSE, ProgressCause.STOP ->
@@ -243,7 +293,7 @@ class SyncStore(private val database: SyncDatabase) {
         return v8.recordProgress(mutation.episodeId, intent)
     }
 
-    private suspend fun enqueueV8(mutation: QueueMutation): Boolean = v8.addQueueIntent { counter, operationId, local ->
+    private suspend fun enqueueV8(mutation: QueueMutation, chosenHere: Boolean = true): Boolean = v8.addQueueIntent(chosenHere) { counter, operationId, local ->
         when (mutation) {
             is QueueMutation.Add ->
                 QueueIntent.Add(mutation.episodeId, anchorForIndex(local - mutation.episodeId, mutation.destinationIndex), counter, operationId)

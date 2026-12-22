@@ -286,7 +286,7 @@ class DownloadCleanupTest {
             .putBoolean("completed_50", true)
             .putLong("completed_at_50", now)
             .commit()
-        val manager = EpisodeDownloadManager(context)
+        val manager = testDownloads(context)
         assertEquals(listOf(50), manager.completedEpisodes().map { it.episodeId })
 
         val api = PinePodsSyncApi()
@@ -326,7 +326,7 @@ class DownloadCleanupTest {
             .putLong("completed_at_60", now)
             .putInt("podcast_id_60", 7)
             .commit()
-        val manager = EpisodeDownloadManager(context)
+        val manager = testDownloads(context)
         assertTrue(manager.remapEpisodeId(60, 6))
         assertEquals(listOf(6), manager.completedEpisodes().map { it.episodeId })
         assertEquals(7, manager.podcastIdOf(6))

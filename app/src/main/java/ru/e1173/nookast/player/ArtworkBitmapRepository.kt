@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import ru.e1173.nookast.app.appGraph
+import ru.e1173.nookast.core.errors.bestEffort
 import ru.e1173.nookast.core.session.SessionRepository
 import ru.e1173.nookast.data.remote.ArtworkUrlResolver
 
@@ -137,7 +138,7 @@ class ArtworkBitmapRepository private constructor(context: Context) {
     }
 
     private fun writeCacheAtomically(destination: File, bytes: ByteArray) {
-        runCatching {
+        bestEffort {
             if (!cacheDirectory.exists() && !cacheDirectory.mkdirs()) return
             val temporary = File(cacheDirectory, "${destination.name}.part")
             temporary.outputStream().use { stream ->

@@ -12,22 +12,20 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35], application = Application::class)
 class ServerSettingsClientTest {
     @Test
-    fun parsesTheThreeServerAnswers() {
+    fun parsesTheTwoServerAnswers() {
         val settings = parseServerSettings(
-            JSONObject("""{"playback_speed":1.3}"""),
             JSONObject("""{"auto_complete_seconds":60}"""),
             JSONObject("""{"timezone":"Europe/Moscow","hour_pref":12,"date_format":"DMY"}"""),
         )
-        assertEquals(ServerSettings(1.3, 60, "Europe/Moscow", 12, "DMY"), settings)
+        assertEquals(ServerSettings(60, "Europe/Moscow", 12, "DMY"), settings)
     }
 
     @Test
     fun missingOrBrokenValuesFallBackToPinePodsDefaults() {
         val settings = parseServerSettings(
-            JSONObject("""{"playback_speed":0}"""),
             JSONObject("""{"auto_complete_seconds":-5}"""),
             JSONObject("{}"),
         )
-        assertEquals(ServerSettings(1.0, 0, "UTC", 24, "ISO"), settings)
+        assertEquals(ServerSettings(0, "UTC", 24, "ISO"), settings)
     }
 }

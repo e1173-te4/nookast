@@ -43,16 +43,18 @@ val gitDirty = gitOutput("status", "--porcelain", "--untracked-files=no").isNotB
 
 android {
     namespace = "ru.e1173.nookast"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "ru.e1173.nookast"
         minSdk = 26
         targetSdk = 37
-        versionCode = 72
-        versionName = "1.2.7"
+        versionCode = 73
+        versionName = "1.2.8"
         // The APK name the user sees in chat (APK-3.12); shown in Settings → About.
-        buildConfigField("String", "DELIVERY", "\"1.2.7\"")
+        buildConfigField("String", "DELIVERY", "\"1.2.8\"")
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
         buildConfigField("boolean", "GIT_DIRTY", gitDirty.toString())
         // Over-the-air updates from the public releases (user, 2.11.2026): release builds only. A local
@@ -145,6 +147,15 @@ android {
     // Robolectric uses the debug APK's AssetManager. Keep exported Room schemas in
     // debug only so migration validation can run without shipping them in release.
     sourceSets.getByName("debug").assets.directories.add("$projectDir/schemas")
+}
+
+// PinePodsContractTest reads a description kept outside the sources (absent in the public repository):
+// without this a changed description would leave the test up to date.
+tasks.withType<Test>().configureEach {
+    inputs.files(rootProject.layout.projectDirectory.file("docs/pinepods-openapi.snapshot.json")).optional()
+        .withPathSensitivity(PathSensitivity.NONE).withPropertyName("pinePodsDescription")
+    inputs.files(providers.environmentVariable("NOOKAST_OPENAPI_SPEC").map(::listOf).orElse(emptyList())).optional()
+        .withPropertyName("pinePodsDescriptionOverride")
 }
 
 // Licences of the release dependencies (DEC-053): any licence not allowed here fails the build, and

@@ -10,7 +10,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 /*
  * The connection scheme is built like the colour themes (DEC-069): one engine and stories that only
  * draw their own world. A new story is one Kotlin file, an entry in [ConnectionStories] and its RU/EN
- * strings.
+ * strings; the steps and the rules of its drawings are in docs/design/catalog/components/connection/r1/BEHAVIOR.md,
+ * "Adding a story".
  */
 
 /** How a node of the scheme answered its last check. */
@@ -176,6 +177,12 @@ interface ConnectionStory {
 
     /** The pill's glyph in a 20 × 20 box; [fetch] is the server's share while it downloads. */
     fun DrawScope.glyph(kind: GlyphKind, fetch: Float, color: Color)
+
+    /** Where [serverOut] stands in the glyph's 20 × 20 box; the glyph gives way 3 around it. */
+    val serverOutAt: Offset
+
+    /** The server gone out, in the story's own words, beside the glyph of a sound that still plays. */
+    fun DrawScope.serverOut(color: Color)
 
     /** «бандероль», «172 семени»: what the episode's size is in this story. */
     fun sizeNote(resources: Resources, mb: Float): String

@@ -54,7 +54,7 @@ data class ServerSettingsEntity(
     val observedCounter: Long,
 )
 
-/** Backoff and pause per aggregate (`progress:<id>`, `queue`, `saved:<id>`, `podcast:<id>`). */
+/** Backoff and pause per aggregate (`progress:<id>`, `queue`, `saved:<id>`, `podcast:<id>`, `hidden:<id>`). */
 @Entity(tableName = "sync_backoff")
 data class SyncBackoffEntity(
     @PrimaryKey

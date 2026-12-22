@@ -68,6 +68,8 @@ data class DisplayPreferencesState(
     val hidePlayedPlaylistIds: Set<Int> = emptySet(),
     /** How many of the newest episodes the Feed shows (user: 23 by default). */
     val feedEpisodeCount: Int = ru.e1173.nookast.data.remote.DEFAULT_FEED_EPISODE_COUNT,
+    /** The Feed's «Inbox | All» on PinePods 0.9.3 (BL-070); older servers have only «All». */
+    val feedShowsAll: Boolean = false,
     /** Smart playlists the user hid from the Dashboard (Settings, user 27.10.2026). */
     val hiddenDashboardPlaylists: Set<Int> = emptySet(),
     /** Rows or tiles for the Feed and smart playlists (user, 27.10.2026). */
@@ -195,6 +197,7 @@ private class AppDisplayPreferences(context: Context) {
             feedEpisodeCount = preferences
                 .getInt(KEY_FEED_EPISODE_COUNT, ru.e1173.nookast.data.remote.DEFAULT_FEED_EPISODE_COUNT)
                 .coerceIn(ru.e1173.nookast.data.remote.MIN_FEED_EPISODE_COUNT, ru.e1173.nookast.data.remote.MAX_FEED_EPISODE_COUNT),
+            feedShowsAll = preferences.getBoolean(KEY_FEED_SHOWS_ALL, false),
             hiddenDashboardPlaylists = preferences
                 .getStringSet(KEY_HIDDEN_DASHBOARD_PLAYLISTS, emptySet())
                 .let(::parsePodcastIdSet),
@@ -341,6 +344,8 @@ private class AppDisplayPreferences(context: Context) {
         preferences.edit { putStringSet(KEY_HIDE_PLAYED_PLAYLIST_IDS, values.map(Int::toString).toSet()) }
     }
 
+    fun setFeedShowsAll(all: Boolean) = preferences.edit { putBoolean(KEY_FEED_SHOWS_ALL, all) }
+
     fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
         preferences.registerOnSharedPreferenceChangeListener(listener)
     }
@@ -354,6 +359,7 @@ private class AppDisplayPreferences(context: Context) {
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_PALETTE = "theme_palette"
         const val KEY_FEED_EPISODE_COUNT = "feed_episode_count"
+        const val KEY_FEED_SHOWS_ALL = "feed_shows_all"
         const val KEY_HIDDEN_DASHBOARD_PLAYLISTS = "hidden_dashboard_playlists"
         const val KEY_PODCAST_SORT_MODE = "podcast_sort_mode"
         const val KEY_PODCAST_VIEW_MODE = "podcast_view_mode"
@@ -473,6 +479,11 @@ class AppPreferencesViewModel(application: Application) : AndroidViewModel(appli
 
     fun setPodcastHidePlayed(podcastId: Int, hidePlayed: Boolean) {
         preferences.setPodcastHidePlayed(podcastId, hidePlayed)
+        _state.value = preferences.state
+    }
+
+    fun setFeedShowsAll(all: Boolean) {
+        preferences.setFeedShowsAll(all)
         _state.value = preferences.state
     }
 

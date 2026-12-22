@@ -9,7 +9,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
+import ru.e1173.nookast.app.actionErrorHandler
 import ru.e1173.nookast.app.appGraph
 import ru.e1173.nookast.auth.AuthSession
 import ru.e1173.nookast.data.remote.ServerSettings
@@ -28,6 +30,8 @@ data class ServerSettingsUiState(
  * refuses it, so the panel never claims a value the server does not hold.
  */
 class ServerSettingsViewModel(application: Application) : AndroidViewModel(application) {
+    /** What a screen starts: a storage error is told to the user and does not close the app (BL-055). */
+    private val actionScope = viewModelScope + application.actionErrorHandler("server settings")
     private val sessionStore = application.appGraph.session
     private val client = ServerSettingsClient()
     private val mutableState = MutableStateFlow(ServerSettingsUiState())
@@ -36,7 +40,7 @@ class ServerSettingsViewModel(application: Application) : AndroidViewModel(appli
     fun load() {
         if (mutableState.value.loading) return
         mutableState.update { it.copy(loading = true) }
-        viewModelScope.launch {
+        actionScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 val session = sessionStore.load() ?: return@withContext null
                 runCatching { client.fetch(session) }.getOrNull()
@@ -46,8 +50,6 @@ class ServerSettingsViewModel(application: Application) : AndroidViewModel(appli
             }
         }
     }
-
-    fun setPlaybackSpeed(speed: Double) = change({ copy(playbackSpeed = speed) }) { client.setPlaybackSpeed(it, speed) }
 
     fun setAutoCompleteSeconds(seconds: Int) =
         change({ copy(autoCompleteSeconds = seconds) }) { client.setAutoCompleteSeconds(it, seconds) }
@@ -61,7 +63,7 @@ class ServerSettingsViewModel(application: Application) : AndroidViewModel(appli
     private fun change(apply: ServerSettings.() -> ServerSettings, send: (AuthSession) -> Unit) {
         val before = mutableState.value.settings ?: return
         mutableState.update { it.copy(settings = before.apply(), saving = true) }
-        viewModelScope.launch {
+        actionScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 val session = sessionStore.load() ?: return@withContext false
                 runCatching { send(session) }.isSuccess

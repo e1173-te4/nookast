@@ -1,6 +1,7 @@
 package ru.e1173.nookast.ui
 
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import ru.e1173.nookast.app.appGraph
 import ru.e1173.nookast.designsystem.drawBackdropGrain
 import ru.e1173.nookast.designsystem.driftedCenter
 import ru.e1173.nookast.designsystem.playerDismissDrag
@@ -8,6 +9,7 @@ import ru.e1173.nookast.designsystem.sharedCover
 import ru.e1173.nookast.designsystem.nookCard
 import ru.e1173.nookast.designsystem.NookButton
 import ru.e1173.nookast.designsystem.NookButtonVariant
+import ru.e1173.nookast.designsystem.NookType.scaled
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.text.format.Formatter
 import androidx.compose.foundation.Canvas
@@ -20,11 +22,12 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.border
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -142,6 +145,8 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import kotlin.math.ceil
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -181,6 +186,9 @@ import ru.e1173.nookast.offline.EpisodeDownloadState
 import ru.e1173.nookast.offline.ServerDownloadProgress
 import ru.e1173.nookast.player.PlaybackUiState
 import ru.e1173.nookast.player.StreamReachability
+import ru.e1173.nookast.designsystem.NookSwipeAction
+import ru.e1173.nookast.designsystem.NookSwipeRow
+import ru.e1173.nookast.designsystem.NookSwipeTone
 import ru.e1173.nookast.player.QueueSwipeAction
 
 internal enum class NowPlayingTab {
@@ -191,7 +199,6 @@ internal enum class NowPlayingTab {
 // Theme colours from the design tokens (DEC-017): these used to be fixed Lavender values.
 private val DownloadGreen: Color
     @Composable @ReadOnlyComposable get() = LocalNookastColors.current.success
-private val WarningCoral = ru.e1173.nookast.designsystem.NookFixedColors.WarningCoral
 private val PlayerControlPurple: Color
     @Composable @ReadOnlyComposable get() = LocalNookastColors.current.accent
 private const val PREVIEW_ARTWORK_PREFIX = "preview://"
@@ -320,8 +327,6 @@ internal fun NowPlayingScreen(
     val activeState = activePlayback.state.collectAsStateWithLifecycle()
     // Only a change of playing/paused recomposes the screen, not every position tick.
     val elsewherePlaying by remember(activeState) { androidx.compose.runtime.derivedStateOf { activeState.value.isPlaying } }
-    // DP-4.2: Back in a preview first returns to what plays, as the chip does; the next Back closes the player.
-    androidx.activity.compose.BackHandler(enabled = playingElsewhere != null) { onReturnToPlaying() }
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
     // Phone: the two tabs are pages that follow the finger (design audit 4.3).
     val tabPager = androidx.compose.foundation.pager.rememberPagerState(initialPage = selectedTab.ordinal) { NowPlayingTab.entries.size }
@@ -335,7 +340,14 @@ internal fun NowPlayingScreen(
     var sourceStatusExpanded by remember(sourceStatusInitiallyExpanded) {
         mutableStateOf(sourceStatusInitiallyExpanded)
     }
-    var equalizerExpanded by remember { mutableStateOf(false) }
+    // DEC-083: the dock turns into the podcast's boost; another episode brings the dock back.
+    var boostExpanded by remember(playbackState.currentEpisodeId) { mutableStateOf(false) }
+    // The podcast the boost in the dock belongs to, not one found by a name two feeds may share.
+    val currentPodcastId = ru.e1173.nookast.player.SoundSession.state.collectAsStateWithLifecycle().value.slot?.podcastId?.takeIf { it > 0 }
+    var podcastSettingsOpen by remember(currentPodcastId) { mutableStateOf(false) }
+    if (podcastSettingsOpen && currentPodcastId != null) {
+        PodcastSettingsCard(currentPodcastId, playbackState.podcastName, pane = null, largeControls, actions = null) { podcastSettingsOpen = false }
+    }
     val resources = LocalResources.current
     val episodeDescription = currentEntry.descriptionOrCached(podcastDetails)
     // Chapters of the feed (Podcasting 2.0) or the stream, else a timestamp list of the
@@ -362,11 +374,41 @@ internal fun NowPlayingScreen(
         effectiveDownloadState == EpisodeDownloadState.FAILED ||
         effectiveDownloadState == EpisodeDownloadState.DOWNLOADED
     val screenBackground = MaterialTheme.colorScheme.background
+    // The card has the same slider: the dock does not stay open behind it.
+    val openPodcastSettings = if (currentPodcastId == null) {
+        null
+    } else {
+        {
+            boostExpanded = false
+            podcastSettingsOpen = true
+        }
+    }
+    // DEC-083: a press anywhere but the dock brings its buttons back, and still does what it pressed.
+    var dockBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    var windowOrigin by remember { mutableStateOf(Offset.Zero) }
+    androidx.activity.compose.BackHandler(boostExpanded) { boostExpanded = false }
     var screenOrigin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    val playSpotlight = ru.e1173.nookast.designsystem.rememberPlaySpotlight()
+    androidx.compose.runtime.CompositionLocalProvider(ru.e1173.nookast.designsystem.LocalPlaySpotlight provides playSpotlight) {
     Box(
         Modifier
             .fillMaxSize()
-            .onGloballyPositioned { screenOrigin = it.positionInRoot() },
+            .onGloballyPositioned {
+                screenOrigin = it.positionInRoot()
+                windowOrigin = it.positionInWindow()
+            }
+            .then(
+                if (!boostExpanded) {
+                    Modifier
+                } else {
+                    Modifier.pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            if (!dockBounds.contains(down.position + windowOrigin)) boostExpanded = false
+                        }
+                    }
+                },
+            ),
     ) {
     // The screen and its cover light lie in the header glass's source, so the glass keeps their colour.
     val nowPlayingHaze = dev.chrisbanes.haze.rememberHazeState()
@@ -414,7 +456,9 @@ internal fun NowPlayingScreen(
                 val detailsWeight = 1f - playerWeight
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
+                        // Weighted, so the error line under the panes keeps its height (it had none: 14.12.2026).
+                        .weight(1f)
+                        .fillMaxWidth()
                         .padding(
                             // The right panel's list insets its rows by 12 dp (20 in the car):
                             // the end padding is less by that, so both outer edges match.
@@ -451,8 +495,12 @@ internal fun NowPlayingScreen(
                         sourceStatusExpanded = sourceStatusExpanded,
                         onSourceStatusExpandedChange = {
                             sourceStatusExpanded = it
-                            if (it) equalizerExpanded = false
+                            if (it) boostExpanded = false
                         },
+                        boostExpanded = boostExpanded,
+                        onBoostExpandedChange = { boostExpanded = it },
+                        onPodcastSettings = openPodcastSettings,
+                        onDockBounds = { dockBounds = it },
                         onRunDiagnostics = onRunDiagnostics,
                         onDownloadToServer = onDownloadToServer,
                         playingElsewhere = playingElsewhere,
@@ -483,6 +531,7 @@ internal fun NowPlayingScreen(
                                 downloadStates = queueState.downloadStates,
                                 downloadProgress = queueState.downloadProgress,
                                 currentEpisodeId = playingEpisodeId ?: playbackState.currentEpisodeId,
+                                followingEpisodeId = playbackState.followingEpisodeId,
                                 compact = true,
                                 alignWithDescription = true,
                                 // Its list adds 12 dp above the first row: that row then starts level with the cover.
@@ -502,6 +551,7 @@ internal fun NowPlayingScreen(
                         } else {
                             DescriptionPane(
                                 currentEntry = currentEntry,
+                                fallbackTitle = playbackState.title,
                                 mediaSizeBytes = playbackState.mediaSizeBytes,
                                 bitrateKbps = playbackState.bitrateKbps,
                                 podcastDetails = podcastDetails,
@@ -524,7 +574,7 @@ internal fun NowPlayingScreen(
                     }
                 }
             } else {
-                androidx.compose.foundation.pager.HorizontalPager(tabPager, Modifier.fillMaxSize(), beyondViewportPageCount = 0) { page ->
+                androidx.compose.foundation.pager.HorizontalPager(tabPager, Modifier.weight(1f).fillMaxWidth(), beyondViewportPageCount = 0) { page ->
                     if (page == NowPlayingTab.PLAYBACK.ordinal) {
                         PlayerPane(
                                 state = playbackState,
@@ -550,8 +600,12 @@ internal fun NowPlayingScreen(
                                 sourceStatusExpanded = sourceStatusExpanded,
                                 onSourceStatusExpandedChange = {
                                     sourceStatusExpanded = it
-                                    if (it) equalizerExpanded = false
+                                    if (it) boostExpanded = false
                                 },
+                                boostExpanded = boostExpanded,
+                                onBoostExpandedChange = { boostExpanded = it },
+                                onPodcastSettings = openPodcastSettings,
+                                onDockBounds = { dockBounds = it },
                                 onRunDiagnostics = onRunDiagnostics,
                                 onDownloadToServer = onDownloadToServer,
                                 playingElsewhere = playingElsewhere,
@@ -565,6 +619,7 @@ internal fun NowPlayingScreen(
                     } else {
                         DescriptionPane(
                                 currentEntry = currentEntry,
+                                fallbackTitle = playbackState.title,
                                 mediaSizeBytes = playbackState.mediaSizeBytes,
                                 bitrateKbps = playbackState.bitrateKbps,
                                 podcastDetails = podcastDetails,
@@ -584,13 +639,33 @@ internal fun NowPlayingScreen(
                     }
                 }
             }
-            playbackState.error?.let { error ->
-                Text(
-                    stringResource(error.stringResource()),
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+            // BL-035: the line keeps its room even when empty, so «Нет связи» or an error coming and going
+            // moves neither the cover nor the controls (it shrank the panes by its height before).
+            val statusLine = R.string.player_no_connection.takeIf { playbackState.waitingForNetwork } ?: playbackState.error?.stringResource()
+            val statusStyle = MaterialTheme.typography.bodySmall
+            val statusLineHeight = with(LocalDensity.current) { statusStyle.lineHeight.toDp() }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = statusLineHeight + 8.dp)
+                    // On the wide screen the line starts where the panes do.
+                    .padding(
+                        start = if (!wide) 20.dp else if (largeControls) 33.33.dp else 28.dp,
+                        end = 20.dp,
+                        top = 4.dp,
+                        bottom = 4.dp,
+                    ),
+            ) {
+                statusLine?.let { message ->
+                    Text(
+                        stringResource(message),
+                        color = MaterialTheme.colorScheme.error,
+                        style = statusStyle,
+                        // One line, so a long Russian message cannot take a second and move the panes after all.
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
             TopGlassHeader(nowPlayingHaze, contentScrolled, Modifier.align(Alignment.TopCenter), tint = screenBackground) {
@@ -603,10 +678,6 @@ internal fun NowPlayingScreen(
                     selectedTab = it
                     sourceStatusExpanded = false
                 },
-                onShowEqualizer = {
-                    equalizerExpanded = true
-                    sourceStatusExpanded = false
-                },
                 onCollapse = onCollapse,
                 onOpenUpNext = onOpenUpNext,
                 isSaved = isSaved,
@@ -614,34 +685,6 @@ internal fun NowPlayingScreen(
                 modifier = Modifier.padding(top = statusInset),
             )
             }
-        if (equalizerExpanded) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .zIndex(30f)
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { equalizerExpanded = false },
-            )
-            // Within the window: on the car profile the two columns ran off the right edge (13.11.2026).
-            val popoverX = if (wide) { if (largeControls) 162.67.dp else 86.dp } else 0.dp
-            val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
-            val windowDp = with(LocalDensity.current) { windowInfo.containerSize.width.toDp() to windowInfo.containerSize.height.toDp() }
-            SoundPopover(
-                largeControls = largeControls,
-                maxWidth = windowDp.first - popoverX - 16.dp,
-                maxHeight = windowDp.second - statusInset - 96.dp,
-                modifier = Modifier
-                    .align(if (wide) Alignment.TopStart else Alignment.TopCenter)
-                    .offset(
-                        x = popoverX,
-                        y = statusInset + if (largeControls) 66.67.dp else 64.dp,
-                    )
-                    .zIndex(31f),
-            )
-        }
         }
     }
     // New Year (DEC-018): the garland hangs over the cover above everything (the player column
@@ -654,25 +697,29 @@ internal fun NowPlayingScreen(
             )
         }
     }
+    // The open source card dims everything under it, the garland and the snow included, and only while it
+    // is open (wish 11.12.2026). Only Play and its glow stay bright (DEC-082). The card is a popup in its own
+    // window above this.
+    ru.e1173.nookast.designsystem.NookFocusScrim(
+        visible = sourceStatusExpanded,
+        onDismiss = { sourceStatusExpanded = false },
+        modifier = Modifier.matchParentSize(),
+        spotlight = playSpotlight,
+    )
+    }
     }
 }
 
 /** Three bars rising and falling out of step: something is playing. Still bars: it is paused. */
 @Composable
 private fun PlayingBars(modifier: Modifier = Modifier, moving: Boolean = true) {
-    val phase = if (moving) {
-        val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "playing-bars")
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-                tween(PLAYING_BARS_CYCLE_MS, easing = androidx.compose.animation.core.LinearEasing),
-            ),
-            label = "phase",
-        ).value
-    } else {
-        PAUSED_BARS_PHASE
-    }
+    // The bars stop outside RESUMED.
+    val motion = ru.e1173.nookast.designsystem.rememberEndlessMotion(decorative = false)
+    // Outside RESUMED the bars hold their pose and go on from it.
+    val clock = ru.e1173.nookast.designsystem.rememberLoopClock(moving && motion, PLAYING_BARS_CYCLE_MS)
+    // "Remove animations" keeps the still pose, as before.
+    val reduced = ru.e1173.nookast.designsystem.rememberReducedMotion()
+    val phase = if (moving && !reduced) clock.value / PLAYING_BARS_CYCLE_MS else PAUSED_BARS_PHASE
     val color = PlayerControlPurple
     androidx.compose.foundation.Canvas(modifier) {
         val gap = size.width / 7f
@@ -741,6 +788,12 @@ internal fun UpNextScreen(
                         .background(LocalNookastColors.current.artworkPlaceholder, CircleShape)
                         .padding(horizontal = 8.dp, vertical = 2.dp),
                 )
+                if (LocalOffline.current) {
+                    OfflineLabel(
+                        MaterialTheme.typography.labelSmall.merge(ru.e1173.nookast.designsystem.NookPlayerType.queueCount),
+                        Modifier.weight(1f, fill = false).padding(start = 8.dp),
+                    )
+                }
             }
             },
         ) { topPadding ->
@@ -749,6 +802,7 @@ internal fun UpNextScreen(
                 downloadStates = queueState.downloadStates,
                 downloadProgress = queueState.downloadProgress,
                 currentEpisodeId = playbackState.currentEpisodeId,
+                followingEpisodeId = playbackState.followingEpisodeId,
                 compact = largeControls,
                 largeControls = largeControls,
                 showTitle = false,
@@ -769,14 +823,13 @@ internal fun UpNextScreen(
 }
 
 @Composable
-private fun PlayerHeader(
+internal fun PlayerHeader(
     wide: Boolean,
     largeControls: Boolean,
     selectedTab: NowPlayingTab,
     /** Phone: the pager position, 0 on Playback and 1 on Description; the underlines follow it (4.3). */
     pageFraction: (() -> Float)? = null,
     onTabSelected: (NowPlayingTab) -> Unit,
-    onShowEqualizer: () -> Unit,
     onCollapse: () -> Unit,
     onOpenUpNext: () -> Unit,
     isSaved: Boolean,
@@ -831,8 +884,9 @@ private fun PlayerHeader(
                     } else {
                         // Phone: centred in the room between the collapse arrow and the action
                         // capsule, so neither covers a tab in either language (user, 29.10.2026).
+                        // The end keeps 8 dp of air past the capsule (8 + 81 + 4 dp), BL-036.
                         Modifier.align(Alignment.Center)
-                            .padding(start = 46.dp, end = 92.dp)
+                            .padding(start = 46.dp, end = 100.dp)
                             .offset(y = contentOffsetY + 3.75.dp)
                     },
                 )
@@ -842,25 +896,30 @@ private fun PlayerHeader(
             horizontalArrangement = Arrangement.spacedBy(if (largeControls) 24.dp else 0.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val playbackLabel = stringResource(R.string.playback_tab)
+            val descriptionLabel = stringResource(R.string.description_tab)
             PlayerTab(
-                text = stringResource(R.string.playback_tab),
+                text = playbackLabel,
                 selected = selectedTab == NowPlayingTab.PLAYBACK,
                 selection = pageFraction?.let { f -> { 1f - f() } } ?: { if (selectedTab == NowPlayingTab.PLAYBACK) 1f else 0f },
                 playbackTab = true,
                 wide = wide,
                 largeControls = largeControls,
                 onClick = { onTabSelected(NowPlayingTab.PLAYBACK) },
-                onLongClick = onShowEqualizer,
+                // Phone: the labels share the room by their length, so on a narrow screen both shrink alike
+                // instead of the first pushing the second off (BL-036).
+                modifier = if (wide || largeControls) Modifier else Modifier.weight(playbackLabel.length.coerceAtLeast(1).toFloat(), fill = false),
             )
             if (!largeControls) Spacer(Modifier.width(if (wide) 11.dp else 5.5.dp))
             PlayerTab(
-                text = stringResource(R.string.description_tab),
+                text = descriptionLabel,
                 selected = selectedTab == NowPlayingTab.DESCRIPTION,
                 selection = pageFraction ?: { if (selectedTab == NowPlayingTab.DESCRIPTION) 1f else 0f },
                 playbackTab = false,
                 wide = wide,
                 largeControls = largeControls,
                 onClick = { onTabSelected(NowPlayingTab.DESCRIPTION) },
+                modifier = if (wide || largeControls) Modifier else Modifier.weight(descriptionLabel.length.coerceAtLeast(1).toFloat(), fill = false),
             )
         }
         // Saved and the queue share one capsule at the end of the header, as Apple groups its
@@ -933,7 +992,6 @@ private fun PlayerTab(
     wide: Boolean,
     largeControls: Boolean,
     onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val underlineGlow = LocalNookastColors.current.let { if (it.isDark) it.accent.copy(alpha = 0.7f) else Color.Transparent }
@@ -947,12 +1005,7 @@ private fun PlayerTab(
                     Modifier.height(48.dp)
                 },
             )
-            .combinedClickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .then(if (largeControls) Modifier else Modifier.padding(horizontal = 5.dp)),
         contentAlignment = if (largeControls) Alignment.CenterStart else Alignment.Center,
     ) {
@@ -1037,7 +1090,6 @@ private fun SourceStatusPopover(
     onIntroSeen: () -> Unit,
     onRunDiagnostics: () -> Unit,
     onDownloadToServer: () -> Unit = {},
-    onAlwaysViaServer: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
     pointerAtBottomStart: Boolean = false,
 ) {
@@ -1045,7 +1097,7 @@ private fun SourceStatusPopover(
     // The connection card (DEC-069): one height in every state; the scheme of the chosen story moves
     // only while the card is open and sound plays.
     val colors = LocalNookastColors.current
-    val reach = rememberSettledReachability(state.streamReachability, waiting = state.isPlaying)
+    val reach = rememberSettledReachability(state.streamReachability, waiting = state.isPlaying, episode = state.currentEpisodeId)
     val sourceNow = sourceState(state, reach)
     var focus by remember { mutableStateOf<ru.e1173.nookast.designsystem.connection.SceneFocus?>(null) }
     // The first look at the card checks the connection when the last check is old (2 min) or missing.
@@ -1062,21 +1114,33 @@ private fun SourceStatusPopover(
         }
     }
     // Sound moved to the server's copy: one flash of the story (a falling star, seeds, bubbles, packets).
-    val flash = remember { androidx.compose.animation.core.Animatable(0f) }
-    var lastState by remember { mutableStateOf(sourceNow) }
-    LaunchedEffect(sourceNow) {
-        if (sourceNow == SourceState.SERVER_COPY && lastState == SourceState.DOWNLOADING) {
+    // Kept per episode: one episode's transfer must not flash over the next one's copy.
+    val episode = state.currentEpisodeId
+    val flash = remember(episode) { androidx.compose.animation.core.Animatable(0f) }
+    var lastState by remember(episode) { mutableStateOf(sourceNow) }
+    // The server's Ready can land before the player switches to its copy, so a state may pass in between
+    // (BL-010): a switch soon after the transfer still flashes.
+    var downloadingAt by remember(episode) { androidx.compose.runtime.mutableLongStateOf(0L) }
+    LaunchedEffect(episode, sourceNow) {
+        val previous = lastState
+        lastState = sourceNow
+        // A state that changes mid-flash cancels it; nothing of it may stay on the card.
+        flash.snapTo(0f)
+        if (previous == SourceState.DOWNLOADING) downloadingAt = elapsedNow()
+        val afterTransfer = previous == SourceState.DOWNLOADING ||
+            (downloadingAt != 0L && elapsedNow() - downloadingAt < FLASH_AFTER_TRANSFER_MS)
+        if (sourceNow == SourceState.SERVER_COPY && afterTransfer) {
+            downloadingAt = 0L
             flash.snapTo(1f)
             flash.animateTo(0f, ru.e1173.nookast.designsystem.NookMotion.slow())
         }
-        lastState = sourceNow
     }
     val res = resources()
     val model = remember(state, sourceNow, focus, introSeen, now, story, res.configuration) {
         res.cardModel(state, sourceNow, story, focus, introSeen, elapsedNow())
     }
     val card = palette.card
-    val border = colors.divider
+    val border = palette.edge
     val tone = when (sourceNow) {
         SourceState.BLOCKED, SourceState.OFFLINE -> palette.scene.bad
         SourceState.LOCAL, SourceState.CACHED, SourceState.OK, SourceState.SERVER_COPY, SourceState.RESCUE -> palette.scene.ok
@@ -1099,9 +1163,13 @@ private fun SourceStatusPopover(
                 pointerCenterFromEnd = if (pointerAtBottomStart) null else (if (largeControls) 42.dp else 34.dp) + 11.dp,
             )
         }
+        // Never taller than the screen (BL-037): in landscape or at a large font the card scrolls inside.
+        val screenHeight = with(LocalDensity.current) { androidx.compose.ui.platform.LocalContext.current.resources.displayMetrics.heightPixels.toDp() }
+        val cardScroll = rememberScrollState()
         Box(
             Modifier
                 .fillMaxWidth()
+                .heightIn(max = sourceCardMaxHeight(screenHeight))
                 .drawBehind {
                     val r = 22.dp.toPx()
                     val p = pointerHeight.toPx()
@@ -1116,6 +1184,7 @@ private fun SourceStatusPopover(
                 .clip(popover)
                 .background(card)
                 .border(1.dp, border, popover)
+                .verticalScroll(cardScroll)
                 .padding(
                     start = 16.dp,
                     end = 16.dp,
@@ -1129,7 +1198,6 @@ private fun SourceStatusPopover(
                 palette = palette,
                 onCheck = onRunDiagnostics,
                 onSceneTap = { tapped -> focus = if (focus == tapped) null else tapped },
-                onAlways = onAlwaysViaServer,
                 onDownload = onDownloadToServer,
                 onCloseIntro = onIntroSeen,
                 live = state.isPlaying,
@@ -1141,6 +1209,15 @@ private fun SourceStatusPopover(
 
 /** The card checks again on opening when its last check is older than this. */
 private const val CARD_RECHECK_MS = 120_000L
+
+/** The source card's room on a screen [screenHeight] tall: the status bar, the shadow and the pill's edge stay clear (BL-037). */
+internal fun sourceCardMaxHeight(screenHeight: Dp): Dp = (screenHeight - SOURCE_CARD_SCREEN_MARGIN).coerceAtLeast(SOURCE_CARD_MIN_HEIGHT)
+
+private val SOURCE_CARD_SCREEN_MARGIN = 72.dp
+private val SOURCE_CARD_MIN_HEIGHT = 160.dp
+
+/** How long after the transfer ends its switch to the server's copy still counts as one (BL-010). */
+private const val FLASH_AFTER_TRANSFER_MS = 3_000L
 
 @Composable
 private fun PlayerPane(
@@ -1163,6 +1240,10 @@ private fun PlayerPane(
     onMarkPlayed: () -> Unit,
     sourceStatusExpanded: Boolean,
     onSourceStatusExpandedChange: (Boolean) -> Unit,
+    boostExpanded: Boolean,
+    onBoostExpandedChange: (Boolean) -> Unit,
+    onPodcastSettings: (() -> Unit)?,
+    onDockBounds: (androidx.compose.ui.geometry.Rect) -> Unit,
     onRunDiagnostics: () -> Unit,
     onDownloadToServer: () -> Unit = {},
     // The title of what plays while this pane previews another episode (user, 5.11.2026): the source
@@ -1384,7 +1465,7 @@ private fun PlayerPane(
                 scale = componentScale,
                 centerFitted = { pillRoom ->
                     // DEC-029, DEC-069: the source pill lives under the timeline, centred between the times.
-                    val reach = rememberSettledReachability(state.streamReachability, waiting = state.isPlaying)
+                    val reach = rememberSettledReachability(state.streamReachability, waiting = state.isPlaying, episode = state.currentEpisodeId)
                     if (playingElsewhere != null) {
                         // DP-4.2, X-2: an action that leads back to what plays; Play below starts this one.
                         NookReturnChip(
@@ -1406,6 +1487,11 @@ private fun PlayerPane(
                         var closedAt by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
                         val sourceActions = LocalSourceActions.current
                         val sourceNow = sourceState(state, reach)
+                        // What the pill told the listener, next to the player's own events (CYCLE-1.2.8 §1.1).
+                        val journalContext = androidx.compose.ui.platform.LocalContext.current
+                        LaunchedEffect(sourceNow) {
+                            journalContext.appGraph.controlJournal.record(ru.e1173.nookast.diagnostics.ControlJournal.Category.PLAYER) { "pill $sourceNow" }
+                        }
                         val res = resources()
                         NookSourcePill(
                             model = remember(state, sourceNow, res) { res.pillModel(state, sourceNow, state.quickCheck) },
@@ -1479,7 +1565,6 @@ private fun PlayerPane(
                                         onRunDiagnostics = onRunDiagnostics,
                                         onDownloadToServer = onDownloadToServer,
                                         pointerAtBottomStart = true,
-                                        onAlwaysViaServer = { on -> sourceActions?.setAlwaysViaServer?.invoke(on) },
                                         modifier = Modifier.onSizeChanged { cardSize = it },
                                     )
                                     }
@@ -1568,6 +1653,7 @@ private fun PlayerPane(
                         downloadLabelWithSize(context, res, state)
                     }
                 },
+                downloadShortLabel = if (downloadState == EpisodeDownloadState.DOWNLOADED) null else downloadShortLabel(resources(), state),
                 downloadEnabled = downloadActionEnabled || downloadState == EpisodeDownloadState.DOWNLOADED,
                 playedLabel = stringResource(if (state.isMarkedPlayed) R.string.played else R.string.mark_played),
                 played = state.isMarkedPlayed,
@@ -1583,6 +1669,9 @@ private fun PlayerPane(
                     },
                 ),
                 scale = componentScale,
+                // The boost is the playing podcast's: none on the page of another episode.
+                boost = if (preview) null else dockBoost(boostExpanded, onBoostExpandedChange, onPodcastSettings),
+                onBoundsInWindow = onDockBounds,
             )
         }
     }
@@ -1634,6 +1723,8 @@ private fun descriptionLinesHeight(style: androidx.compose.ui.text.TextStyle, li
 @Composable
 private fun DescriptionPane(
     currentEntry: QueueListEntry?,
+    // BL-024: what the player knows of the episode, for a cold start whose episode already left the queue.
+    fallbackTitle: String,
     mediaSizeBytes: Long?,
     bitrateKbps: Int?,
     podcastDetails: PodcastDetails?,
@@ -1746,7 +1837,7 @@ private fun DescriptionPane(
                 compactBottomPadding = if (largeControls) 14.dp else 13.dp,
             ) {
                 // The whole title, however long: the one place it can always be read (user, 29.10.2026).
-                currentEntry?.episodeTitle?.takeIf(String::isNotBlank)?.let { title ->
+                (currentEntry?.episodeTitle?.takeIf(String::isNotBlank) ?: fallbackTitle.takeIf(String::isNotBlank))?.let { title ->
                     Text(
                         cleanEpisodeTitle(title),
                         style = (if (largeControls) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium).merge(ru.e1173.nookast.designsystem.NookPlayerType.bold),
@@ -1772,7 +1863,7 @@ private fun DescriptionPane(
                 )
                 if (metadata.isNotEmpty()) {
                     Text(
-                        metadata.joinToString(" • "),
+                        metadata.joinToString(META_SEPARATOR),
                         style = if (largeControls) MaterialTheme.typography.bodyMedium
                         else MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2107,11 +2198,12 @@ internal fun queueDragTargetIndex(
 }
 
 @Composable
-private fun UpNextPanel(
+internal fun UpNextPanel(
     entries: List<QueueListEntry>,
     downloadStates: Map<Int, EpisodeDownloadState>,
     downloadProgress: Map<Int, Float?>,
     currentEpisodeId: Int?,
+    followingEpisodeId: Int?,
     compact: Boolean,
     largeControls: Boolean,
     modifier: Modifier = Modifier,
@@ -2171,17 +2263,26 @@ private fun UpNextPanel(
 
     // X-3: the row that plays after the current one, by the rule the player itself follows (DEC-078):
     // played rows are skipped and the bottom wraps to the top. While a row is dragged it follows the
-    // order on screen. Unmarked when the current episode is not in the list: then the playlist decides.
-    val nextEpisodeIdShown by remember(currentEpisodeId) {
+    // order on screen. When the current episode is not in the list, the player's playlist decides
+    // (DP-4.4): it may hold the slot the episode had, so the top row is not always the next one.
+    // A drag then changes the marker only once the player has taken the new order.
+    val nextEpisodeIdShown by remember(currentEpisodeId, followingEpisodeId) {
         androidx.compose.runtime.derivedStateOf {
             val current = currentEpisodeId ?: return@derivedStateOf null
             val ids = visualEntries.map(QueueListEntry::episodeId)
-            if (current !in ids) return@derivedStateOf null
+            if (current !in ids) return@derivedStateOf followingEpisodeId
             val completed = visualEntries.filter { it.completed == true }.map(QueueListEntry::episodeId).toSet()
             ru.e1173.nookast.player.nextEpisodeId(current, ru.e1173.nookast.player.queueIdsForPlayback(current, ids, completed))
         }
     }
 
+    // Not beside the open player: there the rows start level with the cover (user, 29.10.2026). Judged by the
+    // rows on screen, so it cannot appear under a row that is being dragged.
+    val playingOutside = !alignWithDescription && currentEpisodeId != null && visualEntries.isNotEmpty() && visualEntries.none { it.episodeId == currentEpisodeId }
+    LaunchedEffect(playingOutside) {
+        // The list holds its first row in place by key: the note would appear above the edge.
+        if (playingOutside && listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) listState.requestScrollToItem(0)
+    }
     LaunchedEffect(entries, draggedEpisodeId) {
         if (draggedEpisodeId == null && visualEntries != entries) {
             visualEntries.clear()
@@ -2246,6 +2347,16 @@ private fun UpNextPanel(
                         top = if (alignWithDescription) 0.dp else 3.dp,
                         bottom = if (largeControls) 7.dp else 3.dp,
                     ),
+                )
+            }
+        }
+        if (playingOutside) {
+            item(key = "playing-outside") {
+                Text(
+                    stringResource(R.string.queue_playing_outside),
+                    style = ru.e1173.nookast.designsystem.NookType.meta.scaled(if (largeControls) 1.1f else 1f),
+                    color = LocalNookastColors.current.textSecondary,
+                    modifier = Modifier.animateItem().padding(start = if (largeControls) 9.dp else 4.dp, end = 4.dp),
                 )
             }
         }
@@ -2362,11 +2473,8 @@ private fun UpNextRow(
     modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    var swipeOffset by remember(entry.episodeId) { mutableFloatStateOf(0f) }
-    val swipeHaptics = ru.e1173.nookast.designsystem.rememberNookHaptics()
     val hapticFeedback = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val revealPx = with(density) { 88.dp.toPx() }
     val reorderHandleSize = if (compact) 44.dp else 48.dp
     val reorderHandleCenterPx = with(density) { reorderHandleSize.toPx() / 2f }
     val reorderDescription = stringResource(R.string.reorder_episode)
@@ -2394,71 +2502,19 @@ private fun UpNextRow(
         }
     }
     val rowShape = RoundedCornerShape(if (largeControls) ru.e1173.nookast.designsystem.NookShapes.xlRadius else ru.e1173.nookast.designsystem.NookShapes.lRadius)
-    fun confirmSwipeAction(action: QueueSwipeAction) {
+
+    @Composable
+    fun swipe(action: QueueSwipeAction) = queueSwipeAction(action, downloadState) {
         when (action) {
             QueueSwipeAction.NONE -> Unit
-            QueueSwipeAction.DOWNLOAD_OR_DELETE -> when (downloadState) {
-                EpisodeDownloadState.DOWNLOADED -> onDeleteDownload()
-                EpisodeDownloadState.QUEUED,
-                EpisodeDownloadState.DOWNLOADING,
-                -> Unit
-                else -> onDownload()
-            }
+            QueueSwipeAction.DOWNLOAD_OR_DELETE -> if (downloadState == EpisodeDownloadState.DOWNLOADED) onDeleteDownload() else onDownload()
             QueueSwipeAction.MARK_PLAYED -> onMarkPlayed()
             QueueSwipeAction.REMOVE_FROM_QUEUE -> onRemove()
         }
-        swipeOffset = 0f
     }
-    Box(modifier.fillMaxWidth().heightIn(min = rowHeight).height(IntrinsicSize.Min).clip(rowShape)) {
-        Box(Modifier.fillMaxSize()) {
-            if (swipeStartAction != QueueSwipeAction.NONE) {
-                QueueSwipeActionButton(
-                    action = swipeStartAction,
-                    downloadState = downloadState,
-                    onClick = { confirmSwipeAction(swipeStartAction) },
-                    modifier = Modifier.align(Alignment.CenterStart).fillMaxHeight().width(88.dp),
-                )
-            }
-            if (swipeEndAction != QueueSwipeAction.NONE) {
-                QueueSwipeActionButton(
-                    action = swipeEndAction,
-                    downloadState = downloadState,
-                    onClick = { confirmSwipeAction(swipeEndAction) },
-                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(88.dp),
-                )
-            }
-        }
+    NookSwipeRow(entry.episodeId, swipe(swipeStartAction), swipe(swipeEndAction), rowShape, modifier) {
         Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight()
-                .offset { IntOffset(swipeOffset.roundToInt(), 0) }
-                .pointerInput(entry.episodeId, swipeStartAction, swipeEndAction) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            swipeOffset = when {
-                                swipeOffset > revealPx * 0.42f &&
-                                    swipeStartAction != QueueSwipeAction.NONE -> revealPx
-                                swipeOffset < -revealPx * 0.42f &&
-                                    swipeEndAction != QueueSwipeAction.NONE -> -revealPx
-                                else -> 0f
-                            }
-                        },
-                        onDragCancel = { swipeOffset = 0f },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            val candidate = (swipeOffset + dragAmount).coerceIn(-revealPx, revealPx)
-                            val previous = swipeOffset
-                            swipeOffset = when {
-                                candidate > 0f && swipeStartAction == QueueSwipeAction.NONE -> 0f
-                                candidate < 0f && swipeEndAction == QueueSwipeAction.NONE -> 0f
-                                else -> candidate
-                            }
-                            // Crossing the point where letting go acts (design audit 4.4).
-                            if ((kotlin.math.abs(previous) > revealPx * 0.42f) != (kotlin.math.abs(swipeOffset) > revealPx * 0.42f)) swipeHaptics.threshold()
-                        },
-                    )
-                },
+            modifier = Modifier.fillMaxWidth().heightIn(min = rowHeight),
             shape = rowShape,
             color = when {
                 dragging -> MaterialTheme.colorScheme.surface
@@ -2469,7 +2525,7 @@ private fun UpNextRow(
             Row(
                 modifier = Modifier
                 .fillMaxWidth()
-                .clickable { if (abs(swipeOffset) < 1f) onPlay() }
+                .clickable(onClick = onPlay)
                 .padding(
                     start = if (largeControls) 9.dp else 4.dp,
                     end = 0.dp,
@@ -2578,56 +2634,48 @@ private fun UpNextRow(
     }
 }
 
+/**
+ * What a swipe in Up Next does (DEC-093): at once where «Undo» or a second swipe takes it back, through a
+ * button where nothing does — a deleted file and a finished episode. Null: this side does nothing.
+ */
 @Composable
-private fun QueueSwipeActionButton(
-    action: QueueSwipeAction,
-    downloadState: EpisodeDownloadState,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val destructive = action == QueueSwipeAction.REMOVE_FROM_QUEUE ||
-        (action == QueueSwipeAction.DOWNLOAD_OR_DELETE &&
-            downloadState == EpisodeDownloadState.DOWNLOADED)
-    val background = if (destructive) MaterialTheme.colorScheme.errorContainer
-    else MaterialTheme.colorScheme.primaryContainer
-    val content = if (destructive) MaterialTheme.colorScheme.onErrorContainer
-    else MaterialTheme.colorScheme.onPrimaryContainer
-    val label = when (action) {
-        QueueSwipeAction.NONE -> ""
-        QueueSwipeAction.DOWNLOAD_OR_DELETE -> if (downloadState == EpisodeDownloadState.DOWNLOADED) {
-            stringResource(R.string.delete_download)
-        } else {
-            stringResource(R.string.download_episode)
-        }
-        QueueSwipeAction.MARK_PLAYED -> stringResource(R.string.mark_played)
-        QueueSwipeAction.REMOVE_FROM_QUEUE -> stringResource(R.string.remove_from_queue)
-    }
-    Box(
-        modifier = modifier.background(background).clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            when (action) {
-                QueueSwipeAction.DOWNLOAD_OR_DELETE -> if (
-                    downloadState == EpisodeDownloadState.DOWNLOADED
-                ) {
-                    DeleteDownloadGlyph(Modifier.size(20.dp), color = content)
-                } else {
-                    DownloadGlyph(Modifier.size(20.dp), color = content)
-                }
-                QueueSwipeAction.MARK_PLAYED -> CheckGlyph(Modifier.size(20.dp), color = content)
-                QueueSwipeAction.REMOVE_FROM_QUEUE -> RemoveGlyph(Modifier.size(20.dp), color = content)
-                QueueSwipeAction.NONE -> Unit
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                label,
-                style = MaterialTheme.typography.labelSmall,
-                color = content,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
+internal fun queueSwipeAction(action: QueueSwipeAction, downloadState: EpisodeDownloadState, onAction: () -> Unit): NookSwipeAction? {
+    val downloaded = downloadState == EpisodeDownloadState.DOWNLOADED
+    return when (action) {
+        QueueSwipeAction.NONE -> null
+        QueueSwipeAction.DOWNLOAD_OR_DELETE -> when {
+            downloaded -> NookSwipeAction(
+                stringResource(R.string.delete_download),
+                NookSwipeTone.DESTRUCTIVE,
+                { modifier, color -> DeleteDownloadGlyph(modifier, color = color) },
+                immediate = false,
+                onAction = onAction,
+            )
+            // On its way already.
+            downloadState == EpisodeDownloadState.QUEUED || downloadState == EpisodeDownloadState.DOWNLOADING -> null
+            else -> NookSwipeAction(
+                stringResource(R.string.download_episode),
+                NookSwipeTone.ACCENT,
+                { modifier, color -> DownloadGlyph(modifier, color = color) },
+                immediate = true,
+                onAction = onAction,
             )
         }
+        QueueSwipeAction.MARK_PLAYED -> NookSwipeAction(
+            stringResource(R.string.mark_played),
+            NookSwipeTone.ACCENT,
+            { modifier, color -> CheckGlyph(modifier, color = color) },
+            immediate = false,
+            onAction = onAction,
+        )
+        QueueSwipeAction.REMOVE_FROM_QUEUE -> NookSwipeAction(
+            stringResource(R.string.remove_from_queue),
+            NookSwipeTone.DESTRUCTIVE,
+            { modifier, color -> RemoveGlyph(modifier, color = color) },
+            immediate = true,
+            leaves = true,
+            onAction = onAction,
+        )
     }
 }
 
@@ -2941,14 +2989,29 @@ internal fun rememberArtworkBitmap(
     val bitmap by produceState(initialValue = memoryBitmap ?: interimBitmap, sources, reloadKey, maxPx) {
         // produceState keeps its value across key changes: without this reset the previous
         // episode's cover stayed on screen when the new one failed to load (APK-2).
+        val previous = value
         value = memoryBitmap ?: interimBitmap
         if (memoryBitmap != null) return@produceState
         // Artwork is decoration: a failure here must never take the screen down. A dead episode
         // cover falls back to the podcast cover (P-16).
-        ru.e1173.nookast.player.ArtworkImages.loadFirst(context, sources, maxPx)?.let { value = it.asImageBitmap() }
+        val load = async { ru.e1173.nookast.player.ArtworkImages.loadFirst(context, sources, maxPx) }
+        if (value == null && previous != null) {
+            // BL-025: where a cover is already shown (the player, the mini player), a new one that arrives
+            // within a moment replaces it directly, without a grey frame between them. A slow one leaves the podcast's cover from memory until the
+            // episode's own comes (R-06: never instead of it), never another episode's cover.
+            value = previous
+            if (withTimeoutOrNull(ARTWORK_HOLD_MS) { load.join() } == null) {
+                value = ru.e1173.nookast.player.ArtworkImages.peekInterim(context, sources, maxPx)?.asImageBitmap()
+            }
+        }
+        val loaded = load.await()
+        if (loaded != null) value = loaded.asImageBitmap() else if (previous != null && value === previous) value = null
     }
     return bitmap
 }
+
+/** How long the previous cover stays while the next one loads (BL-025). */
+private const val ARTWORK_HOLD_MS = 600L
 
 @Composable
 private fun ArtworkInitialPlaceholder(
@@ -3057,9 +3120,10 @@ private fun ListGlyph(modifier: Modifier = Modifier) {
  * (user, 27.10.2026: no flashing at every micro-load).
  */
 @Composable
-private fun rememberSettledReachability(value: StreamReachability, waiting: Boolean): StreamReachability {
-    var shown by remember { mutableStateOf(if (value == StreamReachability.CHECKING) StreamReachability.AVAILABLE else value) }
-    LaunchedEffect(value, waiting) {
+private fun rememberSettledReachability(value: StreamReachability, waiting: Boolean, episode: Int?): StreamReachability {
+    // A new episode starts clean: the last one's blocked host must not stand for 1.5 s over it (BL-010).
+    var shown by remember(episode) { mutableStateOf(if (value == StreamReachability.CHECKING) StreamReachability.AVAILABLE else value) }
+    LaunchedEffect(episode, value, waiting) {
         // Paused, nothing waits for the network: a pending check keeps the last known state.
         if (value == StreamReachability.CHECKING && !waiting) return@LaunchedEffect
         if (value == StreamReachability.CHECKING) kotlinx.coroutines.delay(CHECKING_REVEAL_MS)
@@ -3226,7 +3290,7 @@ internal fun QueueBar(
     NookMiniPlayer(
         title = stringResource(R.string.queue_title),
         podcastName = pluralStringResource(R.plurals.queue_episode_count, entries.size, entries.size) +
-            " · " + cleanEpisodeTitle(next.episodeTitle.orEmpty()),
+            META_SEPARATOR + cleanEpisodeTitle(next.episodeTitle.orEmpty()),
         progress = 0f,
         playing = false,
         buffering = false,

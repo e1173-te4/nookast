@@ -326,7 +326,7 @@ private fun <T> rememberStableOrder(items: List<T>, key: (T) -> Any): List<T> {
 }
 
 @Composable
-private fun DashboardHeader(
+internal fun DashboardHeader(
     refreshing: Boolean,
     pending: Boolean,
     failed: Boolean,
@@ -346,6 +346,8 @@ private fun DashboardHeader(
         // button did nothing visible (APK-3.6 review); a tap on the status retries the sync.
         val status = when {
             refreshing -> R.string.dashboard_status_refreshing
+            // Nothing to retry without internet: the plain words, and the line goes back by itself (BL-029).
+            LocalOffline.current -> R.string.src_pill_offline
             failed -> R.string.dashboard_status_offline
             pending -> R.string.dashboard_status_pending
             else -> null
@@ -370,14 +372,16 @@ private fun DashboardHeader(
                     Row(
                         Modifier
                             .clip(ru.e1173.nookast.designsystem.NookShapes.xs)
-                            .clickable(enabled = !refreshing, role = Role.Button, onClick = onRefresh),
+                            .then(
+                                if (shown == R.string.src_pill_offline) Modifier else Modifier.clickable(enabled = !refreshing, role = Role.Button, onClick = onRefresh),
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (shown == R.string.dashboard_status_refreshing) {
                             CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp, color = colors.textSecondary)
                         } else {
-                            Box(Modifier.size(7.dp).background(if (failed) ru.e1173.nookast.designsystem.NookFixedColors.alertCoral(false) else ru.e1173.nookast.designsystem.NookFixedColors.Amber, CircleShape))
+                            Box(Modifier.size(7.dp).background(if (shown != R.string.dashboard_status_pending) ru.e1173.nookast.designsystem.NookFixedColors.alertCoral(false) else ru.e1173.nookast.designsystem.NookFixedColors.Amber, CircleShape))
                         }
                         Text(
                             stringResource(shown),
@@ -488,7 +492,11 @@ private fun DashboardPlaylistCard(
                     playlist.episodeCount?.let { pluralStringResource(R.plurals.dashboard_episode_count, it, it) } ?: playlist.summary(),
                     style = countStyle,
                     color = colors.textSecondary,
+                    // A narrow tile wrapped «1000 выпусков» and showed the number alone (BL-042).
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = countStyle.fontSize, stepSize = 0.5.sp),
                 )
             }
         }

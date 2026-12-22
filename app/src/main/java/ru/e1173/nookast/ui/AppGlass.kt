@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeProgressive
 import dev.chrisbanes.haze.HazeState
@@ -78,7 +79,11 @@ internal fun Modifier.appGlass(
     val veilColor = background.copy(alpha = if (colors.isDark || veil == 0f) veil else veil + 0.1f)
     // Android 11 and older: Haze's RenderScript blur runs a frame or more behind the content and
     // flickered under scrolled lists on a wide screen (user, 7.12.2026); this blur stays in the frame.
-    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) {
+    val debugMode = if (ru.e1173.nookast.designsystem.GlassDebug.enabled) ru.e1173.nookast.designsystem.GlassDebug.mode else null
+    if (debugMode == "veil") {
+        return drawBehind { drawRect(background.copy(alpha = 0.86f * alpha)) }
+    }
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S || debugMode == "legacy") {
         return legacyGlass(state, background, veilColor, blurRadius, mask, alpha)
     }
     return hazeEffect(
@@ -98,6 +103,7 @@ internal fun Modifier.appGlass(
         this.alpha = alpha
         // The blur reads the content at full resolution (user, 2.11.2026: covers and bold titles
         // shimmered under the glass while scrolling, as a downscaled input steps from pixel to pixel).
+        @OptIn(ExperimentalHazeApi::class)
         inputScale = HazeInputScale.None
         // Always a real blur: without one (1.2.4) a header over a scrolled list turned into a dark slab
         // and text showed through the bars (user, 11.11.2026).
@@ -129,23 +135,27 @@ internal fun Modifier.topGlass(
     // One blur strength everywhere (user, 2.11.2026: "just remove the blurs of different strength";
     // on Android 12 a progressive blur is stacked layers whose steps shimmered under scrolled text).
     // The edge is soft by the glass's opacity alone, eased out over [fade] below [solidHeight].
-    val end = (solidHeight + fade).coerceAtLeast(1f)
-    val hold = solidHeight / end
-    val stops = buildList {
-        add(0f to Color.Black)
-        add(hold to Color.Black)
-        for (step in 1..EDGE_STEPS) {
-            val t = step.toFloat() / EDGE_STEPS
-            val alpha = 1f - androidx.compose.animation.core.FastOutSlowInEasing.transform(t)
-            add(hold + (1f - hold) * t to Color.Black.copy(alpha = alpha))
+    // Built once per geometry: the fade recomposes this on every frame.
+    val mask = androidx.compose.runtime.remember(solidHeight, fade) {
+        val end = (solidHeight + fade).coerceAtLeast(1f)
+        val hold = solidHeight / end
+        val stops = buildList {
+            add(0f to Color.Black)
+            add(hold to Color.Black)
+            for (step in 1..EDGE_STEPS) {
+                val t = step.toFloat() / EDGE_STEPS
+                val alpha = 1f - androidx.compose.animation.core.FastOutSlowInEasing.transform(t)
+                add(hold + (1f - hold) * t to Color.Black.copy(alpha = alpha))
+            }
         }
+        Brush.verticalGradient(*stops.toTypedArray(), startY = 0f, endY = end)
     }
     return appGlass(
         state,
         veil = TOP_GLASS_VEIL,
         tint = tint,
         blurRadius = TopGlassBlur,
-        mask = Brush.verticalGradient(*stops.toTypedArray(), startY = 0f, endY = end),
+        mask = mask,
         alpha = shown,
     )
 }

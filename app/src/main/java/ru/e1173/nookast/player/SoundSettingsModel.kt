@@ -10,13 +10,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 
-/** What the sound popover shows (З13). */
+/** What the boost controls show (З13). */
 data class SoundUi(
     val podcast: PodcastSound = PodcastSound(),
     val session: SoundSessionState = SoundSessionState(),
 )
 
-/** The sound popover's state and changes; the service applies them through the same storage. */
+/** The boost controls' state and changes; the service applies them through the same storage. */
 class SoundSettingsModel(application: Application) : AndroidViewModel(application) {
     private val store = SoundSettingsStore.open(application)
     private val preferences = SoundSettingsStore.preferences(application)

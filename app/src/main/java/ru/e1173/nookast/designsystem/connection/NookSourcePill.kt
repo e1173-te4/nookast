@@ -47,13 +47,16 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -109,8 +112,8 @@ data class PillModel(
     /** 0…1 of the 60 s line while the runway shows; null otherwise. */
     val runway: Float?,
     val runwayCritical: Boolean,
-    /** The server does not answer, but sound plays. */
-    val serverDot: Boolean,
+    /** The server does not answer or cannot save, but sound plays: the story draws it gone out. */
+    val serverOut: Boolean,
     val description: String,
     /** The whole episode is in the disk cache: every story's glyph gets the same mark. */
     val cached: Boolean = false,
@@ -336,7 +339,8 @@ fun QualityBadge(tier: QualityTier, palette: ConnectionPalette, style: TextStyle
 
 /**
  * The story's glyph. A ring appears only at the buffer line (amber, coral) and while checking (a
- * running arc); a small coral dot at the top right: the server does not answer, but sound plays.
+ * running arc). The story's own small "server gone out" comes beside a calm glyph: the server does not
+ * answer or cannot save, but sound plays; the buffer line and a check speak before it.
  */
 @Composable
 fun PillGlyph(model: PillModel, story: ConnectionStory, palette: ConnectionPalette, color: Color, modifier: Modifier = Modifier) {
@@ -348,8 +352,10 @@ fun PillGlyph(model: PillModel, story: ConnectionStory, palette: ConnectionPalet
         null
     }
     val runway by animateFloatAsState(model.runway ?: 0f, tween(900, easing = LinearEasing), label = "pillRunway")
+    val out by animateFloatAsState(if (model.serverOut) 1f else 0f, tween(if (reduced) 0 else if (model.serverOut) 300 else 200), label = "pillServerOut")
     val tint = if (model.glyph == GlyphKind.LOCAL || model.cached) palette.scene.ok else color
-    Canvas(modifier) {
+    // The mark clears its own place in the glyph, so the pill shows through in every theme: that needs a layer.
+    Canvas(if (out > 0f) modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen) else modifier) {
         val k = size.width / 20f
         scale(k, k, Offset.Zero) {
             val ringed = model.checking || model.runway != null
@@ -371,9 +377,10 @@ fun PillGlyph(model: PillModel, story: ConnectionStory, palette: ConnectionPalet
             } else {
                 with(story) { glyph(model.glyph, model.fetch, tint) }
             }
-            if (model.serverDot) {
-                drawCircle(palette.card, 3f, Offset(17f, 3.4f))
-                drawCircle(palette.scene.bad, 2.4f, Offset(17f, 3.4f))
+            if (out > 0f && !ringed) with(story) {
+                val at = serverOutAt
+                drawCircle(Color.Black, 3f * out, at, blendMode = BlendMode.Clear)
+                scale(.8f + .2f * out, .8f + .2f * out, at) { serverOut(palette.copper.copy(alpha = out)) }
             }
             if (model.cached) cachedMark(Offset(15.6f, 15.6f), 4.6f, palette.scene.ok, palette.card, layers = 1)
         }

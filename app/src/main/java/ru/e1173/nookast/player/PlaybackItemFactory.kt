@@ -10,7 +10,6 @@ import ru.e1173.nookast.data.local.CurrentPlaybackContextEntity
 import ru.e1173.nookast.data.local.PodcastEpisodeCacheEntity
 import ru.e1173.nookast.data.local.QueueListEntry
 import ru.e1173.nookast.data.local.SyncDatabase
-import ru.e1173.nookast.data.local.rssLocalPlaybackId
 import ru.e1173.nookast.data.remote.ArtworkUrlResolver
 import ru.e1173.nookast.data.remote.MediaSourceCandidates
 import ru.e1173.nookast.data.remote.MediaSourceResolver
@@ -44,7 +43,22 @@ internal class PlaybackItemFactory(
     private val isOnServer: (Int) -> Boolean = { false },
     /** Whether the host of a URL failed recently ([UnreachableHosts]): then the item starts on the fallback. */
     private val isHostUnreachable: (String) -> Boolean = { false },
+    /** The podcast's skips: an episode never starts inside its skipped intro (DEC-083). */
+    private val skipOf: (podcastId: Int) -> PodcastSkip = { PodcastSkip() },
 ) {
+    /**
+     * Where [entry] starts: [resumeMs] or the end of its skipped intro. Items keep the plain resume point, and
+     * the service adds the intro when the playlist reaches them: the skip may change until then.
+     */
+    suspend fun startPositionMs(entry: QueueListEntry, resumeMs: Long): Long {
+        val dao = database.offlineCacheDao()
+        val episode = entry.episodeId.takeIf { it > 0 }?.let { dao.findEpisodeByPinePodsId(it) }
+            ?: entry.mediaUrl?.takeIf(String::isNotBlank)?.let { dao.findEpisodeByMediaUrl(it) }
+            ?: return resumeMs
+        val podcastId = episode.podcastId ?: return resumeMs
+        return skipOf(podcastId).startPosition(resumeMs, entry.durationSeconds?.let { it * 1_000L })
+    }
+
     /** Resume point (docs/SYNC.md §5.9): newest local intent, otherwise the accepted server state. */
     suspend fun resumePositionMs(entry: QueueListEntry): Long {
         if (entry.episodeId < 0) {
@@ -170,7 +184,7 @@ internal class PlaybackItemFactory(
         val episode = if (playbackId > 0) {
             dao.findEpisodeByPinePodsId(playbackId)
         } else {
-            dao.getRssOnlyEpisodes().firstOrNull { rssLocalPlaybackId(it.cacheKey) == playbackId }
+            dao.findRssOnlyEpisode(playbackId)
         }
         return episode?.toEntry(playbackId)
     }

@@ -19,6 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -28,14 +29,17 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import ru.e1173.nookast.R
+import ru.e1173.nookast.app.actionErrorHandler
 import ru.e1173.nookast.app.appGraph
+import ru.e1173.nookast.app.survivingStorageErrors
 import ru.e1173.nookast.core.session.SessionRepository
 import ru.e1173.nookast.data.local.QueueListEntry
 import ru.e1173.nookast.data.podcastFreshnessOf
@@ -66,11 +70,14 @@ import ru.e1173.nookast.data.remote.PodcastFeedClient
 import ru.e1173.nookast.data.remote.FeedChangeRefused
 import ru.e1173.nookast.data.remote.ServerFeedError
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import ru.e1173.nookast.core.errors.bestEffort
 import ru.e1173.nookast.data.remote.QueueLoadError
 import ru.e1173.nookast.data.remote.QueueLoadException
 import ru.e1173.nookast.data.remote.SyncErrorCategory
+import ru.e1173.nookast.core.sync.HiddenEpisodes
 import ru.e1173.nookast.core.sync.SyncFailure
-import ru.e1173.nookast.offline.EpisodeDownloadManager
+import ru.e1173.nookast.core.sync.SyncRepository
+import ru.e1173.nookast.core.sync.reporting
 import ru.e1173.nookast.offline.EpisodeDownloadState
 import ru.e1173.nookast.offline.LocalDownloadedEpisode
 import ru.e1173.nookast.player.PlaybackPreferences
@@ -81,7 +88,6 @@ import ru.e1173.nookast.player.ArtworkBitmapRepository
 import ru.e1173.nookast.sync.ProgressCause
 import ru.e1173.nookast.sync.ProgressMutation
 import ru.e1173.nookast.sync.QueueMutation
-import ru.e1173.nookast.sync.LocalSequenceGenerator
 import ru.e1173.nookast.sync.SyncWorkScheduler
 
 data class QueueUiState(
@@ -114,6 +120,8 @@ data class QueueUiState(
     val pendingPodcastCount: Int = 0,
     val pendingSavedEpisodeCount: Int = 0,
     val savedEpisodeOverrides: Map<Int, Boolean> = emptyMap(),
+    /** «Not listening» (BL-071) as Room has it. */
+    val hiddenEpisodes: HiddenEpisodes = HiddenEpisodes(),
     val podcastDetailsById: Map<Int, PodcastDetails> = emptyMap(),
     val podcastDetailsByIdLoading: Set<Int> = emptySet(),
     val podcastActionsInProgress: Set<Int> = emptySet(),
@@ -130,12 +138,20 @@ data class QueueUiState(
     /** The Dashboard has read its disk cache, continue list and downloads: until then it stays
      *  hidden instead of showing empty sections that then jump (user, 29.10.2026). */
     val dashboardLocalReady: Boolean = false,
-)
+) {
+    val hasRunningDownloads: Boolean
+        get() = downloadStates.values.any { it == EpisodeDownloadState.QUEUED || it == EpisodeDownloadState.DOWNLOADING }
+
+    /** The last pass left something undelivered, could not read the queue, or failed inside the app. */
+    val syncNeedsAttention: Boolean get() = syncError != null || error != null
+}
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class QueueViewModel(
     application: Application,
 ) : AndroidViewModel(application) {
+    /** What a screen starts: a storage error is told to the user and does not close the app (BL-055). */
+    private val actionScope = viewModelScope + application.actionErrorHandler("library")
     private val clock: Clock = Clock.systemUTC()
 
     // What the Dashboard waits for before it shows (see QueueUiState.dashboardLocalReady).
@@ -150,17 +166,17 @@ class QueueViewModel(
         promoteDeferredIntents = syncStore::promoteDeferredEpisodeIntents,
     )
     private val sessionStore = application.appGraph.session
+    private val notices = application.appGraph.undoNotices
     private val podcastDetailsClient = PodcastDetailsClient()
     private val publicRssFeedClient = PublicRssFeedClient()
     private val podcastFeedClient = PodcastFeedClient()
     private val libraryRefresher = application.appGraph.libraryRefresher
     private val dashboardClient = DashboardClient()
-    private val downloadManager = EpisodeDownloadManager(application)
+    private val downloadManager = application.appGraph.downloads
     private val playbackPreferences = PlaybackPreferences(application)
     private val playbackStorage = PlaybackStorage(application)
     private val artworkRepository = ArtworkBitmapRepository.get(application)
     private var refreshJob: Job? = null
-    private var autoSyncJob: Job? = null
     private val podcastDetailsJobs = mutableMapOf<Int, Job>()
     private val podcastDetailsByIdJobs = mutableMapOf<Int, Job>()
     private val focusedPodcastIds = MutableStateFlow<List<Int>>(emptyList())
@@ -169,7 +185,6 @@ class QueueViewModel(
     private var dashboardJob: Job? = null
     private var downloadStatesRefreshJob: Job? = null
     private val syncMutex = Mutex()
-    private val sequence = LocalSequenceGenerator(application)
     private val connectivityManager = application.getSystemService(
         Context.CONNECTIVITY_SERVICE,
     ) as ConnectivityManager
@@ -184,7 +199,18 @@ class QueueViewModel(
     val state: StateFlow<QueueUiState> = _state.asStateFlow()
 
     init {
-        viewModelScope.launch {
+        actionScope.launch {
+            // Most passes run without this screen: its errors appear and go away with them.
+            application.appGraph.syncScheduler.status.collect { status ->
+                _state.update {
+                    it.copy(
+                        error = loadErrorAfterPass(it.error, status),
+                        syncError = it.syncError.takeUnless { status.succeeded },
+                    )
+                }
+            }
+        }
+        actionScope.launch {
             combine(
                 syncStore.queueDao.observeQueueEntries(),
                 syncStore.queueDao.observeQueueState(),
@@ -192,7 +218,7 @@ class QueueViewModel(
                 database.syncV8Dao().observeQueueIntentCount(),
             ) { entries, queueState, pendingProgress, pendingQueue ->
                 QueueSnapshot(entries, queueState?.fetchedAtEpochMs, pendingProgress, pendingQueue)
-            }.collect { snapshot ->
+            }.survivingStorageErrors(application, "library").collect { snapshot ->
                 _state.update {
                     it.copy(
                         entries = snapshot.entries,
@@ -204,8 +230,12 @@ class QueueViewModel(
                 refreshDownloadStates(snapshot.entries)
             }
         }
-        viewModelScope.launch {
-            database.syncV8Dao().observeDirtyProgress().collect { pending ->
+        actionScope.launch {
+            application.appGraph.syncRepository.observeHiddenEpisodes().survivingStorageErrors(application, "library")
+                .collect { hidden -> _state.update { it.copy(hiddenEpisodes = hidden) } }
+        }
+        actionScope.launch {
+            database.syncV8Dao().observeDirtyProgress().survivingStorageErrors(application, "library").collect { pending ->
                 _state.update {
                     it.copy(
                         pendingPodcastEpisodeProgress = pending.associate { row ->
@@ -223,7 +253,7 @@ class QueueViewModel(
                 }
             }
         }
-        viewModelScope.launch {
+        actionScope.launch {
             // Every playback tick writes a row; reading two columns, off the main thread and at most
             // once a second keeps that from rebuilding the UI state every 5 s (N-07).
             syncStore.progressDao.observeProgressUpdateTimes()
@@ -231,25 +261,27 @@ class QueueViewModel(
                 .map { rows -> rows.associate { it.episodeId to it.updatedAtEpochMs } }
                 .distinctUntilChanged()
                 .flowOn(Dispatchers.Default)
+                .survivingStorageErrors(application, "library")
                 .collect { times ->
                     _state.update { it.copy(podcastEpisodeProgressUpdatedAt = times) }
                 }
         }
-        viewModelScope.launch {
+        actionScope.launch {
             combine(
                 syncStore.podcastDao.observeSubscriptions(),
                 database.offlineCacheDao().observeLatestPublished(),
                 database.offlineCacheDao().observeRssRefreshStates(),
             ) { podcasts, latest, states -> podcastFreshnessOf(podcasts, latest, states) to feedsReadLately(states) }
-                .flowOn(kotlinx.coroutines.Dispatchers.Default).collect { (freshness, readByPhone) ->
+                .flowOn(kotlinx.coroutines.Dispatchers.Default).survivingStorageErrors(application, "library").collect { (freshness, readByPhone) ->
                 _state.update { it.copy(podcastFreshness = freshness, feedsReadByPhone = readByPhone) }
             }
         }
-        viewModelScope.launch {
+        actionScope.launch {
             combine(
                 syncStore.podcastDao.observeSubscriptions(),
                 syncStore.podcastDao.observePendingCount(),
             ) { podcasts, pendingCount -> podcasts to pendingCount }
+                .survivingStorageErrors(application, "library")
                 .collect { (podcasts, pendingCount) ->
                     _state.update {
                         it.copy(
@@ -263,7 +295,7 @@ class QueueViewModel(
                     }
                 }
         }
-        viewModelScope.launch {
+        actionScope.launch {
             // Podcast covers are fetched to the disk cache in the background, so scrolling the
             // podcast list only decodes local files instead of waiting for each cover's network
             // request as it comes into view (APK-2.1). Bounds-only: nothing is held in memory.
@@ -271,18 +303,19 @@ class QueueViewModel(
                 .map { podcasts -> podcasts.map(PodcastSubscriptionEntity::artworkUrl).filter(String::isNotBlank).toSet() }
                 .distinctUntilChanged()
                 .debounce(ARTWORK_PREFETCH_DEBOUNCE_MS)
+                .survivingStorageErrors(application, "library")
                 .collect { urls ->
                     withContext(Dispatchers.IO) {
                         val permits = Semaphore(ARTWORK_PREFETCH_CONCURRENCY)
                         coroutineScope {
                             urls.forEach { url ->
-                                launch { permits.withPermit { runCatching { artworkRepository.isUsable(url) } } }
+                                launch { permits.withPermit { bestEffort { artworkRepository.isUsable(url) } } }
                             }
                         }
                     }
                 }
         }
-        viewModelScope.launch {
+        actionScope.launch {
             // Only podcasts the UI is showing: the selected one and those of focused episodes
             // (current and pending). Catalog refreshes write podcast after podcast; debounce
             // coalesces those bursts instead of rebuilding state on every write.
@@ -311,6 +344,7 @@ class QueueViewModel(
                 // seconds on every catalog write (ANR, APK-2.1).
                 .distinctUntilChanged { old, new -> old.byPodcastId == new.byPodcastId }
                 .flowOn(Dispatchers.Default)
+                .survivingStorageErrors(application, "library")
                 .collect { snapshot ->
                 _state.update { current ->
                     current.copy(
@@ -320,8 +354,8 @@ class QueueViewModel(
                 }
             }
         }
-        viewModelScope.launch {
-            syncStore.dashboardDao.observe().collect { cached ->
+        actionScope.launch {
+            syncStore.dashboardDao.observe().survivingStorageErrors(application, "library").collect { cached ->
                 val dashboard = withContext(Dispatchers.Default) {
                     cached?.payloadJson?.let(::dashboardSnapshotFromCacheJson)
                 }
@@ -335,15 +369,15 @@ class QueueViewModel(
                 markDashboardReady()
             }
         }
-        viewModelScope.launch {
-            syncStore.dashboardDao.observeContinueEntries().collect { entries ->
+        actionScope.launch {
+            syncStore.dashboardDao.observeContinueEntries().survivingStorageErrors(application, "library").collect { entries ->
                 dashboardContinueRead = true
                 _state.update { it.copy(dashboardContinueEntries = entries) }
                 markDashboardReady()
             }
         }
-        viewModelScope.launch {
-            syncStore.savedEpisodeDao.observeAll().collect { pending ->
+        actionScope.launch {
+            syncStore.savedEpisodeDao.observeAll().survivingStorageErrors(application, "library").collect { pending ->
                 _state.update { current ->
                     current.copy(
                         pendingSavedEpisodeCount = pending.size,
@@ -355,16 +389,12 @@ class QueueViewModel(
         }
         connectivityManager.registerDefaultNetworkCallback(networkCallback)
         refreshStorageStats()
-        viewModelScope.launch {
-            while (isActive) {
-                delay(750)
-                val current = _state.value
-                if (current.downloadStates.values.any {
-                        it == EpisodeDownloadState.QUEUED ||
-                            it == EpisodeDownloadState.DOWNLOADING
-                    }
-                ) {
-                    refreshDownloadStates(current.entries)
+        actionScope.launch {
+            // Asks only while something is on its way, not for the whole life of the screen.
+            _state.map { it.hasRunningDownloads }.distinctUntilChanged().collectLatest { running ->
+                while (running) {
+                    delay(750)
+                    refreshDownloadStates(_state.value.entries)
                 }
             }
         }
@@ -373,21 +403,41 @@ class QueueViewModel(
     fun refresh() {
         if (refreshJob?.isActive == true) return
         val session = sessionStore.load() ?: return
-        startAutoSync()
-        refreshJob = viewModelScope.launch {
+        refreshJob = actionScope.launch {
             synchronizeAndRefresh(showSpinner = true)
         }
     }
 
     fun removeFromQueue(episodeId: Int) {
+        val index = _state.value.entries.indexOfFirst { it.episodeId == episodeId }
         enqueueQueueMutation(
             QueueMutation.Remove(
                 episodeId = episodeId,
                 operationId = UUID.randomUUID().toString(),
-                sequence = nextSequence(),
             ),
-        )
+        ) {
+            if (index >= 0) notices.show(R.string.queue_removed) { returnToQueue(episodeId, index) }
+        }
     }
+
+    /** «Undo» of a removal: back to the place it had. */
+    private fun returnToQueue(episodeId: Int, index: Int) {
+        actionScope.launch {
+            // Queued again meanwhile: that place is the newer choice.
+            if (episodeId in withContext(Dispatchers.IO) { localQueue() }) return@launch
+            enqueueQueueMutation(QueueMutation.Add(episodeId, destinationIndex = index, operationId = UUID.randomUUID().toString()))
+        }
+    }
+
+    /** «Undo» of a swipe into the queue; what has started to play since stays there. */
+    private fun takeBackFromQueue(episodeId: Int) {
+        actionScope.launch {
+            val current = withContext(Dispatchers.IO) { database.offlineCacheDao().getCurrentPlaybackContext()?.pinePodsEpisodeId }
+            if (current != episodeId) enqueueQueueMutation(QueueMutation.Remove(episodeId, UUID.randomUUID().toString()))
+        }
+    }
+
+    private suspend fun localQueue(): List<Int> = getApplication<Application>().appGraph.syncRepository.localQueue()
 
     fun moveInQueue(episodeId: Int, delta: Int) {
         val currentIndex = _state.value.entries.indexOfFirst { it.episodeId == episodeId }
@@ -406,7 +456,6 @@ class QueueViewModel(
                 episodeId = episodeId,
                 destinationIndex = destination,
                 operationId = UUID.randomUUID().toString(),
-                sequence = nextSequence(),
             ),
         )
     }
@@ -421,6 +470,13 @@ class QueueViewModel(
         enqueueEpisodeIfMissing(entry, playbackPreferences.manualQueuePosition)
     }
 
+    /** By a swipe in the inbox, where the row leaves the list and a slip of the thumb is easy. */
+    fun addEpisodeToQueueUndoable(entry: QueueListEntry) {
+        enqueueEpisodeIfMissing(entry, playbackPreferences.manualQueuePosition) {
+            notices.show(R.string.queue_added) { takeBackFromQueue(entry.episodeId) }
+        }
+    }
+
     fun addEpisodesToQueue(
         entries: List<QueueListEntry>,
         onLocalCommit: (Boolean) -> Unit,
@@ -430,7 +486,7 @@ class QueueViewModel(
             onLocalCommit(true)
             return
         }
-        viewModelScope.launch {
+        actionScope.launch {
             val position = playbackPreferences.manualQueuePosition
             val ordered = if (position == QueueInsertionPosition.FIRST) {
                 unique.asReversed()
@@ -455,7 +511,6 @@ class QueueViewModel(
                                     episodeId = entry.episodeId,
                                     destinationIndex = destination,
                                     operationId = UUID.randomUUID().toString(),
-                                    sequence = nextSequence(),
                                 ),
                                 createdAtEpochMs = now,
                             )
@@ -467,7 +522,6 @@ class QueueViewModel(
                                 episodeCacheKey = cacheKey,
                                 desiredQueued = true,
                                 destinationIndex = destination,
-                                sequence = nextSequence(),
                                 createdAtEpochMs = now,
                             )
                         }
@@ -486,7 +540,7 @@ class QueueViewModel(
     }
 
     fun downloadEpisode(entry: QueueListEntry) {
-        viewModelScope.launch {
+        actionScope.launch {
             val state = withContext(Dispatchers.IO) {
                 val podcastId = entry.episodeId.takeIf { it > 0 }
                     ?.let { id -> offlinePodcastCache.episodesByPinePodsIds(listOf(id))[id]?.podcastId }
@@ -510,7 +564,7 @@ class QueueViewModel(
      */
     fun followDownload(episodeId: Int) {
         if (episodeId <= 0) return
-        viewModelScope.launch {
+        actionScope.launch {
             var progress = withContext(Dispatchers.IO) { downloadManager.progress(episodeId) }
             var tries = 1
             while (progress.state !in FOLLOWED_DOWNLOAD_STATES && tries < FOLLOW_DOWNLOAD_TRIES) {
@@ -528,7 +582,7 @@ class QueueViewModel(
     }
 
     fun removeEpisodeDownload(episodeId: Int) {
-        viewModelScope.launch {
+        actionScope.launch {
             withContext(Dispatchers.IO) { downloadManager.remove(episodeId) }
             _state.update {
                 it.copy(
@@ -544,7 +598,7 @@ class QueueViewModel(
     fun markEpisodePlayed(entry: QueueListEntry) {
         val durationMs = (entry.durationSeconds ?: 0).toLong().coerceAtLeast(0L) * 1_000L
         val now = clock.millis()
-        viewModelScope.launch {
+        actionScope.launch {
             withContext(Dispatchers.IO) {
                 if (entry.episodeId > 0) {
                     syncStore.recordCompletionAndRemoveFromQueue(
@@ -553,13 +607,11 @@ class QueueViewModel(
                             positionMs = durationMs,
                             durationMs = durationMs.takeIf { it > 0L },
                             cause = ProgressCause.COMPLETE,
-                            sequence = sequence.next(now),
                             recordedAtEpochMs = now,
                         ),
                         removal = QueueMutation.Remove(
                             episodeId = entry.episodeId,
                             operationId = UUID.randomUUID().toString(),
-                            sequence = sequence.next(now),
                         ),
                         createdAtEpochMs = now,
                     )
@@ -570,8 +622,6 @@ class QueueViewModel(
                         episodeCacheKey = cacheKey,
                         positionMs = durationMs,
                         durationMs = durationMs.takeIf { it > 0L },
-                        progressSequence = sequence.next(now),
-                        queueSequence = sequence.next(now),
                         createdAtEpochMs = now,
                     )
                 }
@@ -591,7 +641,7 @@ class QueueViewModel(
         }
         val queuedIds = _state.value.entries.mapTo(hashSetOf(), QueueListEntry::episodeId)
         val now = clock.millis()
-        viewModelScope.launch {
+        actionScope.launch {
             val committed = try {
                 withContext(Dispatchers.IO) {
                     unique.forEach { entry ->
@@ -606,8 +656,6 @@ class QueueViewModel(
                                 episodeCacheKey = cacheKey,
                                 positionMs = durationMs,
                                 durationMs = durationMs.takeIf { it > 0L },
-                                progressSequence = sequence.next(now),
-                                queueSequence = sequence.next(now),
                                 createdAtEpochMs = now,
                             )
                         } else if (entry.episodeId in queuedIds) {
@@ -617,13 +665,11 @@ class QueueViewModel(
                                     positionMs = durationMs,
                                     durationMs = durationMs.takeIf { it > 0L },
                                     cause = ProgressCause.COMPLETE,
-                                    sequence = sequence.next(now),
                                     recordedAtEpochMs = now,
                                 ),
                                 removal = QueueMutation.Remove(
                                     episodeId = entry.episodeId,
                                     operationId = UUID.randomUUID().toString(),
-                                    sequence = sequence.next(now),
                                 ),
                                 createdAtEpochMs = now,
                             )
@@ -634,7 +680,6 @@ class QueueViewModel(
                                     positionMs = durationMs,
                                     durationMs = durationMs.takeIf { it > 0L },
                                     cause = ProgressCause.COMPLETE,
-                                    sequence = sequence.next(now),
                                     recordedAtEpochMs = now,
                                 ),
                             )
@@ -664,8 +709,7 @@ class QueueViewModel(
             return
         }
         val now = clock.millis()
-        viewModelScope.launch {
-            val sequences = sequence.nextBatch(unique.size, now).iterator()
+        actionScope.launch {
             val committed = try {
                 withContext(Dispatchers.IO) {
                     unique.forEach { entry ->
@@ -680,7 +724,6 @@ class QueueViewModel(
                                     positionMs = 0,
                                     durationMs = durationMs,
                                     cause = ProgressCause.UNCOMPLETE,
-                                    sequence = sequences.nextLong(),
                                     recordedAtEpochMs = now,
                                 ),
                             )
@@ -693,7 +736,6 @@ class QueueViewModel(
                                 positionMs = 0,
                                 durationMs = durationMs,
                                 cause = ProgressCause.UNCOMPLETE,
-                                sequence = sequences.nextLong(),
                                 createdAtEpochMs = now,
                             )
                         }
@@ -712,6 +754,22 @@ class QueueViewModel(
         }
     }
 
+    fun hideEpisode(episodeId: Int) = changeHidden {
+        val undo = hideEpisode(episodeId)
+        undo?.also { notices.show(R.string.episode_hidden_message) { changeHidden { undoHide(it) } } } != null
+    }
+
+    fun unhideEpisode(episodeId: Int) = changeHidden { unhideEpisode(episodeId) }
+
+    private fun changeHidden(change: suspend SyncRepository.() -> Boolean) {
+        actionScope.launch {
+            val repository = getApplication<Application>().appGraph.syncRepository
+            if (!withContext(Dispatchers.IO) { repository.change() }) return@launch
+            SyncWorkScheduler.enqueueImmediate(getApplication())
+            synchronizeAndRefresh(showSpinner = false, refreshRemote = false)
+        }
+    }
+
     fun toggleSavedEpisode(episodeId: Int, currentlySaved: Boolean) {
         val desiredSaved = !currentlySaved
         val now = clock.millis()
@@ -721,14 +779,14 @@ class QueueViewModel(
                     (episodeId to desiredSaved),
             )
         }
-        viewModelScope.launch {
+        actionScope.launch {
             withContext(Dispatchers.IO) {
                 if (episodeId > 0) {
                     syncStore.stageSavedEpisode(
                         SavedEpisodeOutboxEntity(
                             episodeId = episodeId,
                             desiredSaved = desiredSaved,
-                            sequence = sequence.next(now),
+                            sequence = 0, // SyncStore gives the real number
                             createdAtEpochMs = now,
                         ),
                     )
@@ -738,7 +796,6 @@ class QueueViewModel(
                     syncStore.stageDeferredSaved(
                         episodeCacheKey = cacheKey,
                         desiredSaved = desiredSaved,
-                        sequence = sequence.next(now),
                         createdAtEpochMs = now,
                     )
                 }
@@ -755,7 +812,7 @@ class QueueViewModel(
         if (episodeId <= 0) return
         if (podcastDetailsJobs[episodeId]?.isActive == true) return
         val session = sessionStore.load() ?: return
-        podcastDetailsJobs[episodeId] = viewModelScope.launch {
+        podcastDetailsJobs[episodeId] = actionScope.launch {
             val shouldRefresh = withContext(Dispatchers.IO) {
                 offlinePodcastCache.isEpisodePodcastRefreshDue(episodeId, clock.millis())
             }
@@ -764,7 +821,7 @@ class QueueViewModel(
                 return@launch
             }
             _state.update { it.copy(podcastDetailsLoading = it.podcastDetailsLoading + episodeId) }
-            runCatching {
+            bestEffort {
                 withContext(Dispatchers.IO) {
                     podcastDetailsClient.fetch(session, episodeId).also { fetched ->
                         offlinePodcastCache.upsertPinePodsDetails(fetched, clock.millis())
@@ -780,6 +837,11 @@ class QueueViewModel(
 
     fun refreshPodcastCatalog() {
         startPodcastCatalogRefresh(forceRss = true)
+    }
+
+    /** The refresh that failed without internet, again: without re-reading every feed, as a pull does. */
+    fun retryPodcastCatalog() {
+        startPodcastCatalogRefresh(forceRss = false)
     }
 
     /**
@@ -798,7 +860,7 @@ class QueueViewModel(
             onResult(FeedUrlChangeResult.Offline)
             return
         }
-        viewModelScope.launch {
+        actionScope.launch {
             val result = withContext(Dispatchers.IO) {
                 val feed = try {
                     when (val fetched = publicRssFeedClient.fetch(url, RssFeedValidators(null, null))) {
@@ -839,7 +901,7 @@ class QueueViewModel(
 
     fun refreshPodcastCatalogIfStale() {
         if (podcastCatalogJob?.isActive == true) return
-        viewModelScope.launch {
+        actionScope.launch {
             val shouldRefresh = withContext(Dispatchers.IO) {
                 offlinePodcastCache.isCatalogRefreshDue(clock.millis())
             }
@@ -850,7 +912,7 @@ class QueueViewModel(
     private fun startPodcastCatalogRefresh(forceRss: Boolean) {
         if (podcastCatalogJob?.isActive == true) return
         val session = sessionStore.load() ?: return
-        podcastCatalogJob = viewModelScope.launch {
+        podcastCatalogJob = actionScope.launch {
             _state.update { it.copy(podcastsRefreshing = true, podcastsError = null) }
             // One refresh shared with the background worker (N-04); the catalog rows land in Room
             // first and the list updates from there while per-podcast details follow.
@@ -878,9 +940,10 @@ class QueueViewModel(
     fun refreshDashboard(force: Boolean = false) {
         if (dashboardJob?.isActive == true) return
         val shown = _state.value.dashboard
-        if (!force && shown != null && clock.millis() - shown.refreshedAtEpochMs < DASHBOARD_FRESH_MS) return
+        // After a failure the data is not fresh, however recent: the retry on the status line has to work.
+        if (!force && shown != null && _state.value.dashboardError == null && clock.millis() - shown.refreshedAtEpochMs < DASHBOARD_FRESH_MS) return
         val session = sessionStore.load() ?: return
-        dashboardJob = viewModelScope.launch {
+        dashboardJob = actionScope.launch {
             _state.update { it.copy(dashboardRefreshing = force || it.dashboard == null, dashboardError = null) }
             val previous = _state.value.dashboard
             val result = runCatching {
@@ -904,8 +967,7 @@ class QueueViewModel(
                 }
             }
             _state.update { current ->
-                val savedIds = enrichedDashboard?.savedEpisodes
-                    ?.mapTo(hashSetOf()) { it.episodeId }
+                val savedIds = enrichedDashboard?.savedEpisodeIds
                 val reconciledOverrides = if (savedIds == null) {
                     current.savedEpisodeOverrides
                 } else {
@@ -932,7 +994,7 @@ class QueueViewModel(
         val session = sessionStore.load()
         val subscription = _state.value.podcasts.firstOrNull { it.podcastId == podcastId }
             ?: return
-        podcastDetailsByIdJobs[podcastId] = viewModelScope.launch {
+        podcastDetailsByIdJobs[podcastId] = actionScope.launch {
             val (shouldRefreshPinePods, shouldRefreshRss) = withContext(Dispatchers.IO) {
                 offlinePodcastCache.isPodcastRefreshDue(podcastId, clock.millis()) to
                     offlinePodcastCache.isRssRefreshDue(podcastId, clock.millis())
@@ -944,7 +1006,7 @@ class QueueViewModel(
             _state.update {
                 it.copy(podcastDetailsByIdLoading = it.podcastDetailsByIdLoading + podcastId)
             }
-            runCatching {
+            bestEffort {
                 withContext(Dispatchers.IO) {
                     if (shouldRefreshPinePods && session != null) {
                         runCatching {
@@ -988,7 +1050,7 @@ class QueueViewModel(
                 podcastFeedRefreshFailed = it.podcastFeedRefreshFailed - podcastId,
             )
         }
-        viewModelScope.launch {
+        actionScope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
                     val problem = if (full) {
@@ -1027,7 +1089,7 @@ class QueueViewModel(
                 podcastActionErrors = it.podcastActionErrors - podcastId,
             )
         }
-        viewModelScope.launch {
+        actionScope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
                     val now = clock.millis()
@@ -1036,7 +1098,7 @@ class QueueViewModel(
                             operationId = UUID.randomUUID().toString(),
                             kind = PodcastMutationKind.REMOVE,
                             podcastId = podcastId,
-                            sequence = nextSequence(),
+                            sequence = 0, // SyncStore gives the real number
                             createdAtEpochMs = now,
                         ),
                     )
@@ -1067,7 +1129,7 @@ class QueueViewModel(
                 podcastActionErrors = it.podcastActionErrors - podcastId,
             )
         }
-        viewModelScope.launch {
+        actionScope.launch {
             val result = runCatching {
                 val episodes = withContext(Dispatchers.IO) {
                     podcastDetailsClient.fetchAllEpisodes(session, podcastId)
@@ -1075,12 +1137,6 @@ class QueueViewModel(
                 val now = clock.millis()
                 val queuedIds = _state.value.entries.mapTo(mutableSetOf()) { it.episodeId }
                 val queuedEpisodes = episodes.filter { it.episodeId in queuedIds }
-                val mutationCount = episodes.size + queuedEpisodes.size
-                val sequences = if (mutationCount > 0) {
-                    sequence.nextBatch(count = mutationCount, nowEpochMs = now).iterator()
-                } else {
-                    LongRange.EMPTY.iterator()
-                }
                 val progress = episodes.map { episode ->
                     val durationMs = episode.durationSeconds.toLong() * 1_000L
                     ProgressMutation(
@@ -1088,7 +1144,6 @@ class QueueViewModel(
                         positionMs = durationMs,
                         durationMs = durationMs,
                         cause = ProgressCause.COMPLETE,
-                        sequence = sequences.nextLong(),
                         recordedAtEpochMs = now,
                     )
                 }
@@ -1097,7 +1152,6 @@ class QueueViewModel(
                         QueueMutation.Remove(
                             episodeId = episode.episodeId,
                             operationId = UUID.randomUUID().toString(),
-                            sequence = sequences.nextLong(),
                         )
                     }
                     .toList()
@@ -1149,7 +1203,7 @@ class QueueViewModel(
     }
 
     fun refreshStorageStats() {
-        viewModelScope.launch {
+        actionScope.launch {
             var swept = emptyList<Int>()
             val (snapshot, localDownloads) = withContext(Dispatchers.IO) {
                 var downloads = downloadManager.completedEpisodes()
@@ -1187,7 +1241,7 @@ class QueueViewModel(
     }
 
     private fun refreshPodcastDownloadStates(podcastId: Int) {
-        viewModelScope.launch {
+        actionScope.launch {
             val episodeIds = withContext(Dispatchers.IO) {
                 offlinePodcastCache.episodeIds(podcastId)
             }
@@ -1200,7 +1254,7 @@ class QueueViewModel(
         additionalEpisodeIds: Collection<Int> = emptyList(),
     ) {
         downloadStatesRefreshJob?.cancel()
-        downloadStatesRefreshJob = viewModelScope.launch {
+        downloadStatesRefreshJob = actionScope.launch {
             val ids = withContext(Dispatchers.Default) {
                 buildSet {
                     addAll(entries.map(QueueListEntry::episodeId))
@@ -1221,11 +1275,12 @@ class QueueViewModel(
         }
     }
 
-    private fun enqueueQueueMutation(mutation: QueueMutation) {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
+    private fun enqueueQueueMutation(mutation: QueueMutation, onWritten: () -> Unit = {}) {
+        actionScope.launch {
+            val written = withContext(Dispatchers.IO) {
                 syncStore.enqueueQueueMutation(mutation, clock.millis())
             }
+            if (written) onWritten()
             SyncWorkScheduler.enqueueImmediate(getApplication())
             synchronizeAndRefresh(showSpinner = false, refreshRemote = false)
         }
@@ -1240,10 +1295,11 @@ class QueueViewModel(
     private fun enqueueEpisodeIfMissing(
         entry: QueueListEntry,
         position: QueueInsertionPosition,
+        onWritten: () -> Unit = {},
     ) {
         // Public-RSS-only episodes are playable/downloadable immediately, but a queue mutation
         // must never masquerade as a PinePods operation before the real server ID is known.
-        viewModelScope.launch {
+        actionScope.launch {
             val now = clock.millis()
             val destination = when (position) {
                 QueueInsertionPosition.AFTER_CURRENT -> withContext(Dispatchers.IO) { afterCurrentIndex() }
@@ -1258,7 +1314,6 @@ class QueueViewModel(
                             episodeId = entry.episodeId,
                             destinationIndex = destination,
                             operationId = UUID.randomUUID().toString(),
-                            sequence = nextSequence(),
                         ),
                         createdAtEpochMs = now,
                     )
@@ -1269,12 +1324,12 @@ class QueueViewModel(
                         episodeCacheKey = cacheKey,
                         desiredQueued = true,
                         destinationIndex = destination,
-                        sequence = nextSequence(),
                         createdAtEpochMs = now,
                     )
                 }
             }
             if (!inserted) return@launch
+            onWritten()
             if (entry.episodeId > 0) {
                 SyncWorkScheduler.enqueueImmediate(getApplication())
                 synchronizeAndRefresh(showSpinner = false, refreshRemote = false)
@@ -1293,35 +1348,23 @@ class QueueViewModel(
             return@withLock
         }
         if (showSpinner) _state.update { it.copy(isRefreshing = true, error = null) }
-        val report = try {
-            getApplication<Application>().appGraph.syncEngine.syncNow()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        }
+        val graph = getApplication<Application>().appGraph
+        val report = reporting("refresh", graph.syncErrors::record) { graph.syncEngine.syncNow() }
         _state.update { current ->
             current.copy(
                 isRefreshing = false,
-                error = when {
-                    report == null -> QueueLoadError.NETWORK
-                    report.stoppedBy == SyncFailure.AUTH -> QueueLoadError.AUTHENTICATION
-                    else -> null
-                },
-                syncError = report?.let(::legacySyncCategory),
+                error = syncLoadError(report),
+                // A change waiting for its next attempt keeps its error.
+                syncError = report?.let(::legacySyncCategory) ?: current.syncError.takeIf { report?.held == true },
             )
         }
         refreshStorageStats()
     }
 
-    /** Polling belongs to the process [ru.e1173.nookast.core.sync.SyncScheduler] (I7). */
-    private fun startAutoSync() = Unit
-
-    private fun nextSequence(): Long = sequence.next(clock.millis())
-
     fun clearLocalState(onFinished: () -> Unit) {
         refreshJob?.cancel()
-        autoSyncJob?.cancel()
+        // «Undo» would write the old account's episode into the next one's queue.
+        notices.clear()
         podcastDetailsJobs.values.forEach { it.cancel() }
         podcastDetailsJobs.clear()
         podcastDetailsByIdJobs.values.forEach { it.cancel() }
@@ -1331,11 +1374,13 @@ class QueueViewModel(
         dashboardJob?.cancel()
         SyncWorkScheduler.cancelAll(getApplication())
         getApplication<Application>().appGraph.serverDownloads.clear()
-        viewModelScope.launch {
+        actionScope.launch {
             try {
                 withContext(Dispatchers.IO) {
+                    val repository = getApplication<Application>().appGraph.syncRepository
+                    repository.onDatabaseClearing()
                     database.clearAllTables()
-                    getApplication<Application>().appGraph.syncRepository.onDatabaseCleared()
+                    repository.onDatabaseCleared()
                     // The feed cache belongs to the account being cleared.
                     feedCacheFile(getApplication()).delete()
                     downloadManager.clearAll()
@@ -1349,10 +1394,12 @@ class QueueViewModel(
     }
 
     override fun onCleared() {
+        // The app was closed: «Undo» of an old action would only surprise when it is opened again.
+        notices.clear()
         podcastDetailsJobs.values.forEach { it.cancel() }
         podcastDetailsByIdJobs.values.forEach { it.cancel() }
         dashboardJob?.cancel()
-        runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
+        bestEffort { connectivityManager.unregisterNetworkCallback(networkCallback) }
     }
 }
 
@@ -1482,13 +1529,42 @@ internal fun Throwable?.toQueueLoadError(): QueueLoadError? = when (this) {
     else -> QueueLoadError.INVALID_RESPONSE
 }
 
+/** No report means the pass threw: every network failure is inside a report, so this one is the app's. */
+internal fun syncLoadError(report: ru.e1173.nookast.core.sync.SyncReport?): QueueLoadError? = when {
+    report == null -> QueueLoadError.APP
+    report.stoppedBy == SyncFailure.AUTH -> QueueLoadError.AUTHENTICATION
+    else -> report.queueFailure?.toLoadError()
+}
+
+internal fun SyncFailure.toLoadError(): QueueLoadError = when (this) {
+    SyncFailure.AUTH, SyncFailure.AUTH_SUSPECT -> QueueLoadError.AUTHENTICATION
+    SyncFailure.TRANSIENT, SyncFailure.NETWORK_LOGIN -> QueueLoadError.NETWORK
+    SyncFailure.PERMANENT -> QueueLoadError.SERVER
+    SyncFailure.PROTOCOL -> QueueLoadError.INVALID_RESPONSE
+    SyncFailure.INTERNAL -> QueueLoadError.APP
+}
+
+/** An error lasts until a pass ends differently. */
+internal fun loadErrorAfterPass(current: QueueLoadError?, status: ru.e1173.nookast.core.sync.SyncStatus): QueueLoadError? = when {
+    status.running -> current
+    status.lastFailure == SyncFailure.INTERNAL -> QueueLoadError.APP
+    status.queueFailure != null -> status.queueFailure.toLoadError()
+    status.lastFailure == SyncFailure.AUTH -> QueueLoadError.AUTHENTICATION
+    status.held -> null
+    // The scheduler has not finished a pass yet, so it knows nothing about the last refresh.
+    status.lastFailure == null && !status.succeeded -> current
+    else -> null
+}
+
 /** The settings screen still shows the v7 categories; the engine's taxonomy maps onto them. */
 private fun legacySyncCategory(report: ru.e1173.nookast.core.sync.SyncReport): SyncErrorCategory? {
-    val failure = report.stoppedBy ?: report.failures.values.firstOrNull() ?: return null
+    val failure = report.stoppedBy ?: report.troubles.values.firstOrNull() ?: return null
     return when (failure) {
         SyncFailure.AUTH, SyncFailure.AUTH_SUSPECT -> SyncErrorCategory.AUTHENTICATION
         SyncFailure.TRANSIENT, SyncFailure.NETWORK_LOGIN -> SyncErrorCategory.NETWORK
         SyncFailure.PERMANENT, SyncFailure.PROTOCOL -> SyncErrorCategory.SERVER
+        // Never in a report: a pass that failed inside the app has none, see [syncLoadError].
+        SyncFailure.INTERNAL -> null
     }
 }
 

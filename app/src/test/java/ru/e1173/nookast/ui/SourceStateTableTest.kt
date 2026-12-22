@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import androidx.compose.ui.graphics.Color
+import ru.e1173.nookast.core.network.ServerHealth
 import ru.e1173.nookast.designsystem.connection.LinkState
 import ru.e1173.nookast.designsystem.connection.SceneColors
 import ru.e1173.nookast.designsystem.connection.SceneEnv
@@ -143,5 +144,47 @@ class SourceStateTableTest {
         val s = playing.copy(isUsingPinePodsFallback = false, isServerCopySource = false, sourceAnswered = true, probes = ConnectionProbes(internet = ok, origin = ok))
         assertEquals(SourceState.OK, state(s))
         assertFalse(sceneModel(s, SourceState.OK, null).fromServer)
+    }
+
+    @Test
+    fun aSickServerIsTheLastThingToSay() {
+        // PP-04: sound from the host goes on; sync waits for the database.
+        fun sick(health: ServerHealth) = playing.copy(sourceAnswered = true, probes = ConnectionProbes(internet = ok, server = ok.copy(health = health), origin = ok))
+        listOf(ServerHealth.DATABASE_DOWN, ServerHealth.STUCK).forEach { health ->
+            assertEquals(SourceState.SERVER_SICK, state(sick(health)))
+            val scene = sceneModel(sick(health), SourceState.SERVER_SICK, null)
+            assertEquals(LinkState.FAIL, scene.server)
+            assertEquals(LinkState.OK, scene.host)
+            assertTrue(scene.flow > 0f)
+        }
+        listOf(ServerHealth.HEALTHY, ServerHealth.CACHE_DOWN, ServerHealth.UNKNOWN).forEach { assertEquals(SourceState.OK, state(sick(it))) }
+        // What plays, or what stops the sound, is said first.
+        val s = sick(ServerHealth.DATABASE_DOWN)
+        assertEquals(SourceState.RESCUE, state(s.copy(isUsingPinePodsFallback = true)))
+        assertEquals(LinkState.OK, sceneModel(s.copy(isUsingPinePodsFallback = true), SourceState.RESCUE, null).server)
+        val blocked = s.copy(originStalled = true, bufferedAheadMs = 0)
+        assertEquals(SourceState.BLOCKED, state(blocked))
+        // The way out stays: the offer to download to the server needs it alive on the scheme.
+        assertEquals(LinkState.OK, sceneModel(blocked, SourceState.BLOCKED, null).server)
+        assertEquals(LinkState.OK, sceneModel(s, SourceState.DOWNLOADING, null).server)
+        assertEquals(SourceState.OFFLINE, state(s.copy(probes = s.probes.copy(internet = fail))))
+    }
+
+    @Test
+    fun aSilentServerStaysOutWhileItIsAskedAgain() {
+        val silent = NodeProbe().answered(false, 0)
+        val s = playing.copy(sourceAnswered = true, probes = ConnectionProbes(internet = ok.answered(true, 20).running(), server = silent.running(), origin = ok))
+        assertEquals(SourceState.SERVER_DOWN, state(s))
+        assertEquals(LinkState.RUNNING, sceneModel(s, SourceState.SERVER_DOWN, null).server)
+        assertEquals(SourceState.OK, state(s.copy(probes = s.probes.copy(server = silent.answered(true, 30)))))
+        // It failed together with the internet: that says nothing of the server.
+        assertEquals(SourceState.OK, state(s.copy(probes = s.probes.copy(internet = silent.running()))))
+    }
+
+    @Test
+    fun healthLastsUntilTheServerStopsAnswering() {
+        val sick = ok.copy(health = ServerHealth.DATABASE_DOWN)
+        assertEquals(ServerHealth.DATABASE_DOWN, sick.answered(true, 30).health)
+        assertEquals(ServerHealth.UNKNOWN, sick.answered(false, 30).health)
     }
 }

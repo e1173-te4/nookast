@@ -29,7 +29,8 @@ internal class ArtworkFallbacks(
 
     /**
      * What may stand in while the primary loads, for callers whose fallback is the picture already
-     * on screen (a chapter image over the episode cover), never for an episode over its podcast.
+     * on screen (a chapter image over the episode cover). For an episode over its podcast only where
+     * another cover was just shown and the load is slow; the load goes on, so the own cover wins (R-06, BL-025).
      */
     fun <T : Any> interim(sources: List<String>, peek: (String) -> T?): T? =
         sources.asSequence().drop(1).firstNotNullOfOrNull(peek)

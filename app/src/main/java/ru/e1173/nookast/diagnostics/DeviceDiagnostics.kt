@@ -16,6 +16,7 @@ import java.io.File
 import java.util.Locale
 import ru.e1173.nookast.BuildConfig
 import ru.e1173.nookast.app.appGraph
+import ru.e1173.nookast.core.errors.bestEffort
 import ru.e1173.nookast.data.local.SyncDatabase
 
 /**
@@ -55,8 +56,9 @@ internal object DeviceDiagnostics {
         "android ${Build.VERSION.RELEASE} sdk=${Build.VERSION.SDK_INT}",
         "device ${Build.MANUFACTURER} ${Build.MODEL}",
         "locale ${Locale.getDefault().toLanguageTag()}",
-        // Which glass the device gets: blur from Android 12, a tinted veil before.
-        "glass ${if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "blur" else "veil"}",
+        // Which glass the device gets: Haze's RenderEffect blur from Android 12, our in-frame blur
+        // (designsystem/LegacyGlassBlur.kt) before.
+        "glass ${if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "blur" else "legacy-blur"}",
     )
 
     private fun screen(context: Context, window: Window?): List<String> {
@@ -191,7 +193,7 @@ internal object DeviceDiagnostics {
         val newest = count("SELECT COALESCE(MAX(last_success_at_epoch_ms), 0) FROM podcast_refresh_state")
         val oldest = count("SELECT COALESCE(MIN(last_success_at_epoch_ms), 0) FROM podcast_refresh_state WHERE last_success_at_epoch_ms IS NOT NULL")
         lines += "feeds refreshed=$refreshed failing=$failing newest=${age(newest)} oldest=${age(oldest)}"
-        runCatching {
+        bestEffort {
             database.query(
                 "SELECT last_error_category, COUNT(*) FROM podcast_refresh_state " +
                     "WHERE last_error_category IS NOT NULL GROUP BY last_error_category",
@@ -200,11 +202,64 @@ internal object DeviceDiagnostics {
                 if (errors.isNotEmpty()) lines += "feed errors ${errors.joinToString(" ")}"
             }
         }
+        // Which feeds fail, by the server's podcast id: never the feed's address (CYCLE-1.2.8 §1.2).
+        bestEffort {
+            database.query(
+                "SELECT podcast_id, last_error_category, last_success_at_epoch_ms FROM podcast_refresh_state " +
+                    "WHERE last_error_category IS NOT NULL ORDER BY last_success_at_epoch_ms LIMIT $LISTED_ROWS",
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    lines += failingFeedLine(
+                        podcastId = if (cursor.isNull(0)) null else cursor.getInt(0),
+                        category = cursor.getString(1),
+                        lastSuccessEpochMs = if (cursor.isNull(2)) null else cursor.getLong(2),
+                        nowMs = nowMs,
+                    )
+                }
+            }
+        }
         lines += "pending progress=${count("SELECT COUNT(*) FROM playback_progress WHERE dirty = 1")} " +
             "queue=${count("SELECT COUNT(*) FROM queue_intents")} deadLetters=${count("SELECT COUNT(*) FROM dead_letter")}"
+        // What the server refused for good, by kind and code: the excerpt may quote the server, so it stays out.
+        bestEffort {
+            database.query(
+                "SELECT aggregate, aggregate_key, category, reason_code, attempts, payload_json FROM dead_letter ORDER BY id DESC LIMIT $LISTED_ROWS",
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    lines += deadLetterLine(cursor.getString(0), cursor.getString(1), cursor.getString(2), cursor.getString(3), cursor.getInt(4), cursor.getString(5))
+                }
+            }
+        }
         val status = context.appGraph.syncScheduler.status.value
         lines += "sync last=${age(status.lastSuccessWallMs ?: 0L)} failure=${status.lastFailure ?: "none"} " +
             "running=${status.running} needsSignIn=${status.needsSignIn}"
+        // Kept apart from the journal, which the user may never have switched on.
+        val errors = context.appGraph.syncErrors
+        errors.latestInternal?.let { lines += "sync internal $it ${age(errors.latestInternalAtMs)}" }
         return lines
+    }
+
+    private const val LISTED_ROWS = 10
+    private val EPISODE_IN_PAYLOAD = Regex("episodeId=(\\d+)")
+    private val REASON_CODE = Regex("[A-Za-z][A-Za-z0-9_]{0,31}")
+
+    /** A failing feed: the server's podcast id, the kind of failure and when it last refreshed. */
+    fun failingFeedLine(podcastId: Int?, category: String, lastSuccessEpochMs: Long?, nowMs: Long): String {
+        val ok = lastSuccessEpochMs?.let { "${(nowMs - it) / 86_400_000L}d ago" } ?: "never"
+        return "feed podcast=${podcastId ?: "-"} error=$category ok=$ok"
+    }
+
+    /**
+     * A dead letter: what kind of action (progress, queue…), the episode or podcast id it is about,
+     * and the server's verdict as a code. Keys are numeric ids; anything else is not printed.
+     */
+    fun deadLetterLine(aggregate: String, aggregateKey: String, category: String, reasonCode: String, attempts: Int, payloadJson: String? = null): String {
+        // A queue intent is keyed by its operation; the episode it names is in its payload.
+        val key = aggregateKey.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+            ?: payloadJson?.let { EPISODE_IN_PAYLOAD.find(it)?.groupValues?.get(1) }
+            ?: "-"
+        // The reason may hold an excerpt of the server's answer (a proxy page, a path): only a code is printed.
+        val reason = reasonCode.takeIf(REASON_CODE::matches) ?: "other"
+        return "dead letter $aggregate id=$key $category $reason attempts=$attempts"
     }
 }

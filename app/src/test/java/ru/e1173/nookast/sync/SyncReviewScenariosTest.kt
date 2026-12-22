@@ -23,9 +23,12 @@ import ru.e1173.nookast.testing.SyncDevice
 /** Scenarios added by the adversarial review 3.3 (docs/SYNC.md §15, S29–S80). */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
-class SyncReviewScenariosTest {
+open class SyncReviewScenariosTest {
     @get:Rule
     val knownDefects = KnownDefectRule()
+
+    /** [Scenarios on 0.9.3][SyncScenarios093Test] run the same tests against its progress rules. */
+    protected open val serverVersion: String get() = "0.9.0"
 
     private lateinit var server: FakePinePodsServer
     private val devices = mutableListOf<SyncDevice>()
@@ -33,6 +36,7 @@ class SyncReviewScenariosTest {
     @Before
     fun setUp() {
         server = FakePinePodsServer().start()
+        server.version = serverVersion
         (1..9).forEach { server.addEpisode(it) }
     }
 
@@ -109,6 +113,10 @@ class SyncReviewScenariosTest {
         phone.add(6)
         server.deleteEpisode(5)
 
+        phone.sync()
+        // One pass is not proof (CYCLE-1.2.8 §1.6): the deletion is confirmed on the next one.
+        assertEquals(0, phone.repository.deadLetterCount())
+        phone.wallMs += 6 * 60_000L
         phone.sync()
 
         assertEquals(listOf(6), server.queueIds())

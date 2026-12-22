@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -74,8 +75,15 @@ interface SyncV8Dao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertQueueIntent(entity: QueueIntentEntity): Long
 
+    /** At most [SQL_VARIABLES_CHUNK] ids; call [deleteQueueIntents]. */
     @Query("DELETE FROM queue_intents WHERE operation_id IN (:operationIds)")
-    suspend fun deleteQueueIntents(operationIds: List<String>)
+    suspend fun deleteQueueIntentsChunk(operationIds: List<String>)
+
+    /** All or nothing for any number of ids: "select all" in a podcast has no limit (BL-051). */
+    @Transaction
+    suspend fun deleteQueueIntents(operationIds: List<String>) {
+        operationIds.chunked(SQL_VARIABLES_CHUNK).forEach { deleteQueueIntentsChunk(it) }
+    }
 
     @androidx.room.Update
     suspend fun updateQueueIntent(entity: QueueIntentEntity)
@@ -94,6 +102,14 @@ interface SyncV8Dao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertServerQueue(rows: List<ServerQueueEntity>)
+
+    // --- Choices made here (§11) ---
+
+    @Upsert
+    suspend fun upsertLocalChoices(choices: List<LocalChoiceEntity>)
+
+    @Query("SELECT counter FROM local_choices WHERE episode_id = :episodeId AND kind = :kind")
+    suspend fun localChoice(episodeId: Int, kind: DeferredEpisodeIntentKind): Long?
 
     // --- Backoff, dead letter, log (§8, §14) ---
 
@@ -157,6 +173,9 @@ interface SyncV8Dao {
 
     @Query("SELECT * FROM server_settings WHERE singleton_id = 1")
     suspend fun serverSettings(): ServerSettingsEntity?
+
+    @Query("SELECT server_version FROM server_settings WHERE singleton_id = 1")
+    fun observeServerVersion(): Flow<String?>
 
     @Upsert
     suspend fun upsertServerSettings(entity: ServerSettingsEntity)

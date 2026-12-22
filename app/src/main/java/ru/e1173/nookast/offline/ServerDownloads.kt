@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import ru.e1173.nookast.app.storageErrorHandler
 import ru.e1173.nookast.auth.AuthSession
 import ru.e1173.nookast.data.remote.ServerDownloadStart
 import ru.e1173.nookast.data.remote.ServerDownloadsClient
@@ -43,7 +44,7 @@ class ServerDownloads(
     private val client: ServerDownloadsClient = ServerDownloadsClient(),
 ) {
     private val preferences = context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + context.storageErrorHandler("server downloads"))
     private val jobs = mutableMapOf<Int, Job>()
 
     private val _onServer = MutableStateFlow<Set<Int>>(emptySet())

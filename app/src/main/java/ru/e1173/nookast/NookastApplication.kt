@@ -3,7 +3,6 @@ package ru.e1173.nookast
 import android.app.Application
 import android.content.Context
 import android.os.Build
-import android.os.StrictMode
 import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
@@ -11,23 +10,34 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import ru.e1173.nookast.app.AppGraph
+import ru.e1173.nookast.app.storageErrorHandler
+import ru.e1173.nookast.core.errors.bestEffort
 import ru.e1173.nookast.core.sync.SyncRepositories
 import ru.e1173.nookast.sync.SyncWorkScheduler
 import ru.e1173.nookast.sync.ReadCacheWorkScheduler
 
 class NookastApplication : Application() {
-    private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + storageErrorHandler("start"))
 
     val graph: AppGraph by lazy { AppGraph(this) }
 
     override fun onCreate() {
         super.onCreate()
         SyncRepositories.install(this)
-        if (BuildConfig.DEBUG) enableStrictModeLogging()
         CrashReportStore(this).install()
+        // BL-023: a media button with an empty package must not crash the app, from a cold start on.
+        ru.e1173.nookast.player.EmptyPackageButtonGuard.install {
+            startupScope.launch(Dispatchers.IO) {
+                graph.controlJournal.record(ru.e1173.nookast.diagnostics.ControlJournal.Category.MEDIA_KEY) {
+                    "media button with an empty package dropped (BL-023)"
+                }
+            }
+        }
         // Decrypt the session once, off the main thread, before any screen or service needs it.
         startupScope.launch(Dispatchers.IO) {
             graph.session.warmUp()
+            // Before anything can ask for a download: what the last process left unfinished.
+            graph.downloads.settleInterrupted()
             // Read their flags from disk; the first key event must not do that on Main.
             graph.controlJournal
             graph.legacyMetadataBroadcast
@@ -39,7 +49,7 @@ class NookastApplication : Application() {
             androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
                 object : androidx.lifecycle.DefaultLifecycleObserver {
                     override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
-                        startupScope.launch(Dispatchers.IO) { runCatching { graph.downloadCleanup.run() } }
+                        startupScope.launch(Dispatchers.IO) { bestEffort { graph.downloadCleanup.run() } }
                     }
                 },
             )
@@ -55,28 +65,6 @@ class NookastApplication : Application() {
             }
         }
     }
-}
-
-/**
- * Debug builds log (never crash on) main-thread disk/network access and leaked closables, so
- * regressions of the local-first startup path (PERF-01) show up in logcat during development.
- */
-private fun enableStrictModeLogging() {
-    StrictMode.setThreadPolicy(
-        StrictMode.ThreadPolicy.Builder()
-            .detectDiskReads()
-            .detectDiskWrites()
-            .detectNetwork()
-            .penaltyLog()
-            .build(),
-    )
-    StrictMode.setVmPolicy(
-        StrictMode.VmPolicy.Builder()
-            .detectLeakedClosableObjects()
-            .detectLeakedSqlLiteObjects()
-            .penaltyLog()
-            .build(),
-    )
 }
 
 class CrashReportStore(context: Context) {
@@ -117,7 +105,7 @@ class CrashReportStore(context: Context) {
                 reportFile.writeText(report, Charsets.UTF_8)
             }.onFailure {
                 // Out of memory the full report may not fit: the error's name still says what happened.
-                runCatching { reportFile.writeText("Nookast ${BuildConfig.VERSION_NAME}\n${error.javaClass.name}\n", Charsets.UTF_8) }
+                bestEffort { reportFile.writeText("Nookast ${BuildConfig.VERSION_NAME}\n${error.javaClass.name}\n", Charsets.UTF_8) }
             }
             previous?.uncaughtException(thread, error)
                 ?: android.os.Process.killProcess(android.os.Process.myPid())

@@ -19,7 +19,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import ru.e1173.nookast.offline.EpisodeDownloadManager
+import ru.e1173.nookast.app.appGraph
+import ru.e1173.nookast.core.errors.bestEffort
 import ru.e1173.nookast.offline.EpisodeDownloadWorker
 
 /**
@@ -68,7 +69,7 @@ internal class EpisodeStreamCache(
      */
     fun fill(episodeId: Int, uri: Uri, cacheKey: String?, title: String, podcast: String, artworkUrl: String) {
         if (episodeId <= 0 || jobs[episodeId]?.isActive == true) return
-        val downloads = EpisodeDownloadManager(context)
+        val downloads = context.appGraph.downloads
         if (downloads.localUriIfReady(episodeId) != null) return
         if (isMetered()) return
         val destination = downloads.beginCacheFill(episodeId, uri, title, podcast, artworkUrl) ?: return
@@ -177,7 +178,7 @@ internal class EpisodeStreamCache(
                 val preferences = PlaybackPreferences(app)
                 if (preferences.aheadCacheClearRequested) {
                     // «Clear streaming cache» or an account reset while the cache was closed.
-                    runCatching { SimpleCache.delete(directory, database) }
+                    bestEffort { SimpleCache.delete(directory, database) }
                     preferences.aheadCacheClearRequested = false
                 }
                 SimpleCache(directory, LeastRecentlyUsedCacheEvictor(MAX_BYTES), database).also {

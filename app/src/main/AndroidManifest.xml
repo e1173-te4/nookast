@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- The night sky follows the sun where the user is, only after they allow it (user, 2.11.2026). -->
@@ -97,13 +98,11 @@
             </intent-filter>
         </receiver>
 
-        <receiver
-            android:name=".offline.EpisodeDownloadCompleteReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.DOWNLOAD_COMPLETE" />
-            </intent-filter>
-        </receiver>
+        <!-- WorkManager's own service, for a server download longer than ten minutes (BL-054). -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
         <!-- Over-the-air updates (user, 2.11.2026): the result of an install session, and the
              app's own replacement, after which «Updated to X» is shown once. -->
         <receiver

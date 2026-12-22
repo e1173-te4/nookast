@@ -31,6 +31,9 @@ enum class QueueLoadError {
     NETWORK,
     SERVER,
     INVALID_RESPONSE,
+
+    /** The app or its database failed; neither the network nor the server is to blame (BL-052). */
+    APP,
 }
 
 class QueueLoadException(

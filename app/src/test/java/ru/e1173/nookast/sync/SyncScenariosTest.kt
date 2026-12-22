@@ -32,9 +32,12 @@ import ru.e1173.nookast.testing.SyncDevice
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
-class SyncScenariosTest {
+open class SyncScenariosTest {
     @get:Rule
     val knownDefects = ru.e1173.nookast.testing.KnownDefectRule()
+
+    /** [Scenarios on 0.9.3][SyncScenarios093Test] run the same tests against its progress rules. */
+    protected open val serverVersion: String get() = "0.9.0"
 
     private lateinit var server: FakePinePodsServer
     private val devices = mutableListOf<SyncDevice>()
@@ -42,6 +45,7 @@ class SyncScenariosTest {
     @Before
     fun setUp() {
         server = FakePinePodsServer().start()
+        server.version = serverVersion
         (1..9).forEach { server.addEpisode(it) }
         server.addEpisode(40)
     }
@@ -107,6 +111,32 @@ class SyncScenariosTest {
 
         assertEquals(300, server.episode(1)!!.listenSeconds)
         assertEquals(0, phone.pendingCount())
+    }
+
+    /** BL-059: with nothing to send, the unread queue is the only sign that the server is away. */
+    @Test
+    fun aPassThatCouldNotReadTheQueueIsNotASuccess() = runBlocking {
+        val phone = device("phone")
+        server.failNext(QUEUE_READ, Fault.Status(502))
+
+        assertEquals(mapOf("queue read" to SyncFailure.TRANSIENT), phone.sync().failures)
+        assertTrue(phone.sync().failures.isEmpty())
+    }
+
+    /** A change waiting out its backoff is not an error of this pass, but not a clean pass either. */
+    @Test
+    fun aPassThatLeavesAChangeToItsBackoffSaysSo() = runBlocking {
+        val phone = device("phone")
+        phone.add(2)
+        server.failNext(QUEUE_POD, Fault.Status(502))
+        assertTrue(phone.sync().failures.isNotEmpty())
+
+        val waiting = phone.sync()
+        assertTrue(waiting.failures.isEmpty())
+        assertTrue(waiting.held)
+
+        assertFalse(phone.syncRepeatedly().held)
+        assertEquals(listOf(2), server.queueIds())
     }
 
     @Test
@@ -306,6 +336,7 @@ class SyncScenariosTest {
         const val RECORD = "/api/data/record_listen_duration"
         const val COMPLETED = "/api/data/mark_episode_completed"
         const val QUEUE_POD = "/api/data/queue_pod"
+        const val QUEUE_READ = "/api/data/get_queued_episodes"
         const val REMOVE_QUEUED = "/api/data/remove_queued_pod"
     }
 }

@@ -33,6 +33,16 @@ class FakePinePodsServer : Closeable {
     private val queue = mutableListOf<QueueRow>()
     private val saved = mutableListOf<Int>()
     private val serverDownloads = linkedSetOf<Int>()
+
+    // Inbox of 0.9.3: what the user took out, podcasts kept out, episodes older than its window,
+    // and YouTube videos, whose ids are a separate id space.
+    private val inboxDismissed = linkedSetOf<Int>()
+    private val inboxOffPodcasts = mutableSetOf<Int>()
+    private val inboxTooOld = mutableSetOf<Int>()
+    private val inboxVideos = mutableListOf<Int>()
+    private val labels = mutableListOf<Label>()
+    private val labelled = linkedSetOf<Assignment>()
+    private var nextLabelId = 7
     private val keys = mutableMapOf<String, Int>()
     private val revokedKeys = mutableSetOf<String>()
     private val faults = mutableMapOf<String, ArrayDeque<Fault>>()
@@ -58,6 +68,33 @@ class FakePinePodsServer : Closeable {
 
     /** Simulates Postgres returning equal positions in a different order on each read. */
     var unstableTieOrder: Boolean = false
+
+    /**
+     * PinePods 0.9.3 progress (aea1609, rust-api/src/handlers/progress.rs, database/progress.rs):
+     * `record_listen_duration` remembers each key's last report of an episode before the write,
+     * skips a report equal to it and takes a lower position when the stored one is that report;
+     * `POST /progress` exists and its newest observation wins.
+     */
+    private val progress093: Boolean get() = version >= "0.9.3"
+
+    /** Labels and the inbox exist from 0.9.3 (aea1609, handlers/inbox.rs, database/inbox.rs). */
+    private val labels093: Boolean get() = version >= "0.9.3"
+
+    /** Runs once right before the next label is created: another client wins the race. */
+    var beforeNextLabel: (() -> Unit)? = null
+
+    /** Last report per key and episode: `REPORTS` in handlers/progress.rs, lost with the process. */
+    private val lastReports = mutableMapOf<Pair<String, Int>, Int>()
+
+    /** The database clock, in seconds; a write is never newer than it. */
+    var clockSeconds: Long = 1_000_000L
+
+    /** This many position writes fail in the database, after the report was remembered. */
+    var failProgressWrites: Int = 0
+
+    /** No route to the server: every request drops before it arrives (CYCLE-1.2.8 §1.5). */
+    @Volatile
+    var offline: Boolean = false
     private var tieFlip = false
 
     data class Episode(
@@ -67,7 +104,22 @@ class FakePinePodsServer : Closeable {
         var listenSeconds: Int? = null,
         var completed: Boolean = false,
         val title: String = "Episode $id",
+        /** `ListenDate`: when the stored position was observed. */
+        var listenDate: Long? = null,
+        /** `ListenedSeconds`: time credited by `/progress`. */
+        var creditedSeconds: Int = 0,
     )
+
+    /** Runs once right before the next label is put on or taken off. */
+    var beforeNextAssignment: (() -> Unit)? = null
+
+    /** The same for a rename of a label and for the read of all marks. */
+    var beforeNextRename: (() -> Unit)? = null
+    var beforeNextAssignmentsRead: (() -> Unit)? = null
+
+    data class Label(val id: Int, val owner: Int, var name: String, var color: String = "gray")
+
+    data class Assignment(val labelId: Int, val episodeId: Int, val youtube: Boolean = false)
 
     data class QueueRow(val queueId: Int, val episodeId: Int, var position: Int, val queueDate: Long)
 
@@ -144,7 +196,28 @@ class FakePinePodsServer : Closeable {
             if (queue.none { it.episodeId == into }) queue += row.copy(episodeId = into)
         }
         if (saved.remove(old) && into !in saved) saved += into
+        labelled.filter { it.episodeId == old && !it.youtube }.forEach { row ->
+            labelled.remove(row)
+            labelled += row.copy(episodeId = into)
+        }
         aliases[old] = into
+    }
+
+    fun webLabel(name: String, owner: Int = USER_ID): Int = synchronized(lock) {
+        Label(nextLabelId++, owner, name).also { labels += it }.id
+    }
+
+    fun webAssign(labelId: Int, episodeId: Int, youtube: Boolean = false) = synchronized(lock) {
+        labelled += Assignment(labelId, episodeId, youtube)
+    }
+
+    fun webUnassign(labelId: Int, episodeId: Int) = synchronized(lock) { labelled -= Assignment(labelId, episodeId) }
+
+    fun webRenameLabel(labelId: Int, name: String) = synchronized(lock) { labels.first { it.id == labelId }.name = name }
+
+    fun webDeleteLabel(labelId: Int) = synchronized(lock) {
+        labels.removeAll { it.id == labelId }
+        labelled.removeAll { it.labelId == labelId }
     }
 
     fun webQueue(episodeId: Int) = synchronized(lock) { queuePod(episodeId) }
@@ -154,6 +227,31 @@ class FakePinePodsServer : Closeable {
     fun webSetProgress(episodeId: Int, seconds: Int) = synchronized(lock) {
         recordListen(episodeId, seconds.toDouble())
     }
+
+    fun webDismiss(episodeId: Int) = synchronized(lock) { inboxDismissed += episodeId }
+
+    fun webRestore(episodeId: Int) = synchronized(lock) { inboxDismissed -= episodeId }
+
+    /** Runs once while an inbox page is on its way: after the server read it, before the app has it. */
+    var beforeInboxAnswer: (() -> Unit)? = null
+
+    /** The same for a podcast's switch: after the server took it, before the app knows. */
+    var beforePodcastInbox: (() -> Unit)? = null
+
+    /** The podcast's "show in the inbox" switch in the web app. */
+    fun webPodcastInbox(podcastId: Int, shown: Boolean) = synchronized(lock) {
+        if (shown) inboxOffPodcasts -= podcastId else inboxOffPodcasts += podcastId
+    }
+
+    fun podcastInbox(podcastId: Int): Boolean = synchronized(lock) { podcastId !in inboxOffPodcasts }
+
+    /** Published before the inbox window (`InboxDays`). */
+    fun outsideInboxWindow(episodeId: Int) = synchronized(lock) { inboxTooOld += episodeId }
+
+    /** A YouTube video in the inbox; its id may equal an episode's. */
+    fun addInboxVideo(videoId: Int) = synchronized(lock) { inboxVideos += videoId }
+
+    fun inboxIds(): List<Int> = synchronized(lock) { inbox().map { it.id } }
 
     fun webMarkCompleted(episodeId: Int) = synchronized(lock) { markCompleted(episodeId) }
 
@@ -177,6 +275,14 @@ class FakePinePodsServer : Closeable {
 
     fun episode(id: Int): Episode? = synchronized(lock) { episodes[id]?.copy() }
 
+    fun labels(owner: Int = USER_ID): List<Label> = synchronized(lock) { labels.filter { it.owner == owner }.map { it.copy() } }
+
+    fun labelledIds(labelId: Int): List<Int> = synchronized(lock) {
+        labelled.filter { it.labelId == labelId && !it.youtube }.map { it.episodeId }
+    }
+
+    fun dismissedIds(): Set<Int> = synchronized(lock) { inboxDismissed.toSet() }
+
     fun savedIds(): List<Int> = synchronized(lock) { saved.toList() }
 
     /** Episodes downloaded on the server (`DownloadedEpisodes`), e.g. by the user in the web UI. */
@@ -192,6 +298,7 @@ class FakePinePodsServer : Closeable {
 
     private fun handle(request: RecordedRequest): MockResponse {
         val path = request.url.encodedPath
+        if (offline) return dropped()
         val fault = synchronized(lock) { faults[path]?.removeFirstOrNull() }
         when (fault) {
             Fault.LoseRequest -> {
@@ -218,6 +325,8 @@ class FakePinePodsServer : Closeable {
         }
         val response = synchronized(lock) { route(path, request) }
         record(path, request, committed = true)
+        if (path == "/api/data/inbox") beforeInboxAnswer?.also { beforeInboxAnswer = null }?.invoke()
+        if (PODCAST_INBOX.matches(path)) beforePodcastInbox?.also { beforePodcastInbox = null }?.invoke()
         return if (fault == Fault.LoseResponse) dropped() else response
     }
 
@@ -236,7 +345,7 @@ class FakePinePodsServer : Closeable {
         if (keyOwner == null && !revoked) return error(401, "Unauthorized", "Invalid API key")
 
         val body = request.body?.utf8().orEmpty()
-        val json = if (request.method == "POST") {
+        val json = if (request.method == "POST" || request.method == "PUT") {
             if (request.headers["Content-Type"]?.startsWith("application/json") != true) {
                 return text(415, "Expected request with `Content-Type: application/json`")
             }
@@ -261,6 +370,9 @@ class FakePinePodsServer : Closeable {
         }
         val owner = keyOwner!!
 
+        if (path.startsWith("/api/data/inbox") || PODCAST_INBOX.matches(path)) return inboxRoute(path, request, json)
+        if (labels093) labelRoute(path, request.method == "GET", json, owner)?.let { return it }
+
         return when (path) {
             "/api/data/get_queued_episodes" -> {
                 val userId = request.url.queryParameter("user_id")?.toIntOrNull()
@@ -284,9 +396,42 @@ class FakePinePodsServer : Closeable {
                 if (json.optInt("user_id") != owner) return forbidden()
                 if (!json.has("listen_duration")) return missingField("listen_duration")
                 if (id == 0) return detail("Listen duration for episode ID 0 is ignored.")
-                if (episodes[id] == null) return foreignKeyViolation()
-                recordListen(id, json.getDouble("listen_duration"))
+                if (episodes[id] == null) return if (progress093) error(404, "Resource not found", "Episode not found") else foreignKeyViolation()
+                if (progress093) {
+                    if (!recordUntimed(apiKey, id, floor(json.getDouble("listen_duration")).toInt())) {
+                        return error(500, "Database error", "connection reset")
+                    }
+                } else {
+                    recordListen(id, json.getDouble("listen_duration"))
+                }
                 detail("Listen duration recorded.")
+            }
+
+            "/api/data/progress" -> {
+                if (!progress093) return error(404, "Resource not found", "No route for $path")
+                val updates = json!!.optJSONArray("updates") ?: return missingField("updates")
+                val sentAt = json.optLong("sent_at", -1).takeIf { it >= 0 }
+                val results = JSONArray()
+                for (index in 0 until updates.length()) {
+                    val update = updates.getJSONObject(index)
+                    val id = update.requireInt("episode_id") ?: return missingField("episode_id")
+                    if (!update.has("position")) return missingField("position")
+                    val at = update.optLong("at", -1).takeIf { it >= 0 }
+                    val age = if (sentAt != null && at != null) ((sentAt - at) / 1_000).coerceAtLeast(0) else 0
+                    val applied = episodes[id]?.let { episode ->
+                        episode.creditedSeconds += update.optInt("listened", 0)
+                        val observed = clockSeconds - age
+                        val newest = episode.listenSeconds == null || (episode.listenDate ?: 0) <= observed
+                        if (newest) store(id, floor(update.getDouble("position")).toInt(), observed)
+                        newest
+                    }
+                    results.put(
+                        JSONObject().put("episode_id", id).put("is_youtube", false).put("found", applied != null)
+                            .put("applied", applied == true).put("position", episodes[id]?.listenSeconds ?: 0)
+                            .put("completed", episodes[id]?.completed == true),
+                    )
+                }
+                json(200, JSONObject().put("results", results))
             }
 
             "/api/data/mark_episode_completed" -> {
@@ -307,6 +452,9 @@ class FakePinePodsServer : Closeable {
                 val id = json!!.requireInt("episode_id") ?: return missingField("episode_id")
                 if (!json.has("is_youtube")) return missingField("is_youtube")
                 if (json.optInt("user_id") != owner) return forbidden()
+                // 0.9.2 require_episode_owner (handlers/podcasts.rs:664 at caed396): 404 for an episode
+                // outside the user's podcasts; 0.9.0 keeps an invisible orphan row instead.
+                if (version >= "0.9.2" && episodes[id] == null) return error(404, "Resource not found", "Episode not found")
                 queuePod(id)
                 json(200, JSONObject().put("data", "Episode queued successfully"))
             }
@@ -385,7 +533,99 @@ class FakePinePodsServer : Closeable {
         }
     }
 
+    /** Inbox of 0.9.3 (aea1609, rust-api/src/handlers/inbox.rs); an older server has no such routes. */
+    private fun inboxRoute(path: String, request: RecordedRequest, json: JSONObject?): MockResponse {
+        if (version < "0.9.3") return error(404, "Resource not found", "No route for $path")
+        val podcastId = PODCAST_INBOX.matchEntire(path)?.groupValues?.get(1)?.toInt()
+        if (podcastId != null) {
+            if (episodes.values.none { it.podcastId == podcastId }) return error(404, "Resource not found", "Podcast not found")
+            if (request.method == "PUT") {
+                if (json?.has("inbox") != true) return missingField("inbox")
+                if (json.getBoolean("inbox")) inboxOffPodcasts -= podcastId else inboxOffPodcasts += podcastId
+            }
+            return json(200, JSONObject().put("inbox", podcastId !in inboxOffPodcasts))
+        }
+        if (path == "/api/data/inbox/dismiss" || path == "/api/data/inbox/restore") {
+            val rows = json?.optJSONArray("episodes") ?: return missingField("episodes")
+            if (rows.length() > 5_000) return error(400, "Bad request", "At most 5000 episodes at a time")
+            val ids = (0 until rows.length()).map { rows.getJSONObject(it).getInt("episode_id") }
+            val changed = ids.count { if (path.endsWith("dismiss")) inboxDismissed.add(it) else inboxDismissed.remove(it) }
+            return json(200, JSONObject().put("changed", changed))
+        }
+        if (path != "/api/data/inbox") return error(404, "Resource not found", "No route for $path")
+        val limit = (request.url.queryParameter("limit")?.toInt() ?: 50).coerceIn(1, 200)
+        val offset = (request.url.queryParameter("offset")?.toInt() ?: 0).coerceAtLeast(0)
+        val rows = inboxVideos.map { id ->
+            JSONObject().put("episodeid", id).put("podcastid", 99).put("episodetitle", "Video $id").put("is_youtube", true)
+        } + inbox().map { episodeJson(it).put("is_youtube", false) }
+        return json(200, JSONObject().put("episodes", JSONArray(rows.drop(offset).take(limit))).put("total", rows.size))
+    }
+
+    /** `/labels` and `/inbox` of 0.9.3; null for any other path. */
+    private fun labelRoute(path: String, get: Boolean, json: JSONObject?, owner: Int): MockResponse? {
+        val mine = labels.filter { it.owner == owner }
+        fun ids(youtube: Boolean): List<Int> = json!!.getJSONArray("episodes").let { array ->
+            (0 until array.length()).map(array::getJSONObject).filter { it.optBoolean("is_youtube") == youtube }.map { it.getInt("episode_id") }
+        }
+        fun changed(count: Int) = json(200, JSONObject().put("changed", count))
+        fun labelJson(label: Label) = JSONObject().put("label_id", label.id).put("name", label.name).put("color", label.color)
+            .put("episode_count", labelled.count { it.labelId == label.id })
+        return when {
+            path == "/api/data/labels" && get ->
+                jsonArray(JSONArray(mine.sortedBy { it.name.lowercase() }.map(::labelJson)))
+            path == "/api/data/labels" -> {
+                beforeNextLabel?.also { beforeNextLabel = null }?.invoke()
+                val name = json!!.getString("name").trim()
+                if (name.isEmpty() || name.length > 64) return error(400, "Bad request", "Label name must be 1 to 64 characters")
+                if (labels.any { it.owner == owner && it.name.equals(name, ignoreCase = true) }) {
+                    return error(409, "Conflict", "A label with that name already exists")
+                }
+                json(200, labelJson(Label(nextLabelId++, owner, name, json.optString("color", "blue")).also { labels += it }))
+            }
+            ONE_LABEL.matches(path) && !get -> {
+                beforeNextRename?.also { beforeNextRename = null }?.invoke()
+                val id = ONE_LABEL.find(path)!!.groupValues[1].toInt()
+                val name = json!!.getString("name").trim()
+                val label = mine.firstOrNull { it.id == id } ?: return error(404, "Resource not found", "Not found: Label not found")
+                if (mine.any { it.id != id && it.name.equals(name, ignoreCase = true) }) {
+                    return error(409, "Conflict", "A label with that name already exists")
+                }
+                label.name = name
+                label.color = json.optString("color", "blue")
+                json(200, JSONObject().put("label_id", id).put("name", name).put("color", label.color))
+            }
+            path == "/api/data/labels/assignments" && get -> jsonArray(
+                JSONArray(
+                    labelled.also { beforeNextAssignmentsRead?.also { beforeNextAssignmentsRead = null }?.invoke() }.filter { row -> mine.any { it.id == row.labelId } }.map {
+                        JSONObject().put("label_id", it.labelId).put("episode_id", it.episodeId).put("is_youtube", it.youtube)
+                    },
+                ),
+            )
+            LABEL_EPISODES.matches(path) -> {
+                beforeNextAssignment?.also { beforeNextAssignment = null }?.invoke()
+                val label = LABEL_EPISODES.find(path)!!.groupValues[1].toInt()
+                if (labels.none { it.id == label }) return error(404, "Resource not found", "Not found: Label not found")
+                val rows = ids(youtube = false).map { Assignment(label, it) }
+                if (json!!.getBoolean("assigned")) {
+                    rows.firstOrNull { episodes[it.episodeId] == null }
+                        ?.let { return error(404, "Resource not found", "Not found: Episode ${it.episodeId} not found") }
+                    changed(rows.count(labelled::add))
+                } else {
+                    changed(rows.count(labelled::remove))
+                }
+            }
+            else -> null
+        }
+    }
+
     // --- Semantics (callers hold the lock) ---
+
+    /** `inbox_where` of rust-api/src/database/inbox.rs: newest first; ids stand in for dates here. */
+    private fun inbox(): List<Episode> = episodes.values.filter { episode ->
+        episode.podcastId !in inboxOffPodcasts && episode.id !in inboxTooOld && episode.id !in inboxDismissed &&
+            !episode.completed && (episode.listenSeconds ?: 0) <= 0 && episode.id !in saved &&
+            episode.id !in serverDownloads && queue.none { it.episodeId == episode.id }
+    }.sortedByDescending { it.id }
 
     private fun recordListen(id: Int, sent: Double) {
         val episode = episodes[id] ?: return
@@ -400,12 +640,37 @@ class FakePinePodsServer : Closeable {
         }
     }
 
+    /** `record_untimed_position` of 0.9.3; false when the database write failed. */
+    private fun recordUntimed(apiKey: String, id: Int, position: Int): Boolean {
+        if (position < 0) return true
+        val previous = lastReports.put(apiKey to id, position)
+        if (previous == position) return true
+        if (failProgressWrites > 0) {
+            failProgressWrites -= 1
+            return false
+        }
+        val stored = episodes.getValue(id).listenSeconds
+        if (stored == null || position > stored || stored == previous) store(id, position, clockSeconds)
+        return true
+    }
+
+    /** An applied position; near the end the episode completes with it (0.9.3 `write_progress`). */
+    private fun store(id: Int, position: Int, observed: Long) {
+        val episode = episodes.getValue(id)
+        episode.listenSeconds = position
+        episode.listenDate = observed
+        val duration = episode.durationSeconds ?: 0
+        val nearEnd = autoCompleteSeconds > 0 && duration > 0 && position >= duration - autoCompleteSeconds
+        if (nearEnd && !episode.completed) markCompleted(id)
+    }
+
     private fun markCompleted(id: Int) {
         val episode = episodes[id] ?: return
         if (queue091) removeQueued(id) // 0.9.1+: before the duration check, for every completion
         val duration = episode.durationSeconds ?: return // NULL duration: silent no-op
         episode.completed = true
         episode.listenSeconds = duration
+        episode.listenDate = clockSeconds
     }
 
     /** The id-rewriting middleware: `episode_id`, `episodeid`, `episode_ids` at any depth. */
@@ -433,6 +698,7 @@ class FakePinePodsServer : Closeable {
         val episode = episodes[id] ?: return
         episode.completed = false
         episode.listenSeconds = 0
+        episode.listenDate = clockSeconds
     }
 
     private fun queuePod(id: Int) {
@@ -525,6 +791,12 @@ class FakePinePodsServer : Closeable {
         .body(body.toString())
         .build()
 
+    private fun jsonArray(body: JSONArray) = MockResponse.Builder()
+        .code(200)
+        .addHeader("Content-Type", "application/json")
+        .body(body.toString())
+        .build()
+
     private fun text(code: Int, body: String) = MockResponse.Builder()
         .code(code)
         .addHeader("Content-Type", "text/plain; charset=utf-8")
@@ -540,6 +812,9 @@ class FakePinePodsServer : Closeable {
 
     companion object {
         const val USER_ID = 2
+        private val ONE_LABEL = Regex("/api/data/labels/(\\d+)")
+        private val LABEL_EPISODES = Regex("/api/data/labels/(\\d+)/episodes")
         private val ALIAS_KEYS = setOf("episode_id", "episodeid", "episode_ids")
+        private val PODCAST_INBOX = Regex("/api/data/podcast/(\\d+)/inbox")
     }
 }

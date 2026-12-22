@@ -7,7 +7,9 @@ plugins {
 // Playing on a connected device or emulator (see docs/PERFORMANCE.md).
 android {
     namespace = "ru.e1173.nookast.baselineprofile"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         minSdk = 28

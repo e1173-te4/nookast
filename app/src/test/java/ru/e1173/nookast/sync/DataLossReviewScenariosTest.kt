@@ -19,13 +19,17 @@ import ru.e1173.nookast.testing.SyncDevice
 /** Findings of the data-loss review 3.6 (docs/SYNC.md §10.5). */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
-class DataLossReviewScenariosTest {
+open class DataLossReviewScenariosTest {
+    /** [Scenarios on 0.9.3][SyncScenarios093Test] run the same tests against its progress rules. */
+    protected open val serverVersion: String get() = "0.9.0"
+
     private lateinit var server: FakePinePodsServer
     private lateinit var phone: SyncDevice
 
     @Before
     fun setUp() {
         server = FakePinePodsServer().start()
+        server.version = serverVersion
         (1..4).forEach { server.addEpisode(it) }
         server.addEpisode(9, durationSeconds = null) // PinePods sometimes has no duration
         phone = SyncDevice(RuntimeEnvironment.getApplication(), server, "phone")

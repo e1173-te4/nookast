@@ -197,7 +197,7 @@ object CosmosStory : ConnectionStory {
         } else {
             val fail = info.state == LinkState.FAIL
             if (info.share != null && info.isSource) ringArc(x, y, 13f, info.share, c.cover, c.ink)
-            val lit = if (fail) (if (env.dark) Color(0xFFC0614E) else Color(0xFFB5523F)) else if (env.dark) Color(0xFFF6F3FF) else Color(0xFF4A4560)
+            val lit = if (fail) serverOutCopper(env.dark) else if (env.dark) Color(0xFFF6F3FF) else Color(0xFF4A4560)
             if (!fail && !env.local) blob(x, y, 15f, c.cover.copy(alpha = if (env.dark) .3f else .18f))
             // The moon's phase is how much of the episode is on the server; copper when it does not answer.
             val phase = if (fail) 1f else max(.14f, info.copy)
@@ -257,6 +257,13 @@ object CosmosStory : ConnectionStory {
                 drawPath(svgPath("M3.8 6.2 10 11l6.2-4.8"), color, style = line(1.5f))
             }
         }
+    }
+
+    override val serverOutAt = Offset(16f, 16.4f)
+
+    /** The satellite in eclipse: a copper ring, the colour of the dark moon on the scheme. */
+    override fun DrawScope.serverOut(color: Color) {
+        drawCircle(color, 2.1f, serverOutAt, style = Stroke(1.4f))
     }
 
     override fun sizeNote(resources: Resources, mb: Float): String = resources.getString(

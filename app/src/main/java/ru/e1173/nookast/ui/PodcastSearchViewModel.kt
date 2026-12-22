@@ -11,7 +11,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
+import ru.e1173.nookast.app.actionErrorHandler
 import ru.e1173.nookast.app.appGraph
 import ru.e1173.nookast.data.remote.FeedPreview
 import ru.e1173.nookast.data.remote.FeedPreviewClient
@@ -41,6 +43,8 @@ internal data class PodcastSearchUiState(
  * once the server has read its feed ([onAdded] refreshes the catalogue).
  */
 internal class PodcastSearchViewModel(application: Application) : AndroidViewModel(application) {
+    /** What a screen starts: a storage error is told to the user and does not close the app (BL-055). */
+    private val actionScope = viewModelScope + application.actionErrorHandler("search")
     private val session = application.appGraph.session
     private val client = PodcastSearchClient()
     private val feeds = FeedPreviewClient()
@@ -57,7 +61,7 @@ internal class PodcastSearchViewModel(application: Application) : AndroidViewMod
             _state.update { it.copy(results = emptyList(), searching = false, source = null) }
             return
         }
-        searchJob = viewModelScope.launch {
+        searchJob = actionScope.launch {
             delay(TYPING_PAUSE_MS)
             _state.update { it.copy(searching = true) }
             val result = withContext(Dispatchers.IO) {
@@ -78,7 +82,7 @@ internal class PodcastSearchViewModel(application: Application) : AndroidViewMod
         val feed = podcast.feedUrl
         if (feed in _state.value.adding || feed in _state.value.added) return
         _state.update { it.copy(adding = it.adding + feed, addFailed = it.addFailed - feed) }
-        viewModelScope.launch {
+        actionScope.launch {
             val failure = withContext(Dispatchers.IO) {
                 val current = session.load() ?: return@withContext ru.e1173.nookast.data.remote.AddFailure.NETWORK
                 runCatching { client.add(current, podcast) }.exceptionOrNull()?.let { error ->
@@ -101,7 +105,7 @@ internal class PodcastSearchViewModel(application: Application) : AndroidViewMod
     fun open(podcast: FoundPodcast) {
         previewJob?.cancel()
         _state.update { it.copy(opened = podcast, preview = null, previewFailed = false) }
-        previewJob = viewModelScope.launch {
+        previewJob = actionScope.launch {
             val preview = withContext(Dispatchers.IO) { runCatching { feeds.load(podcast.feedUrl) }.getOrNull() }
             _state.update { if (it.opened != podcast) it else it.copy(preview = preview, previewFailed = preview == null) }
         }

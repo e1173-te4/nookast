@@ -44,6 +44,11 @@ object NookIcons {
     val CheckBold: ImageVector by lazy { stroked("check_bold", 3f, "M20 6L9 17L4 12") }
     val Search: ImageVector by lazy { stroked("search", 2.4f, "M10.5 3.5a7 7 0 1 0 0 14a7 7 0 1 0 0-14z", "M15.6 15.6L20.5 20.5") }
     val Plus: ImageVector by lazy { stroked("plus", 2.6f, "M12 5v14", "M5 12h14") }
+    val Minus: ImageVector by lazy { stroked("minus", 2.6f, "M5 12h14") }
+
+    /** A speaker with a plus: a podcast's own volume boost (DEC-083); a plain speaker reads as mute. */
+    val Volume: ImageVector by lazy { stroked("volume", 2.2f, "M4.5 9.5v5h3.5l5 4v-13l-5 4z", "M16.5 9.2a4 4 0 0 1 0 5.6") }
+    val VolumeBoost: ImageVector by lazy { stroked("volume_boost", 2.2f, "M3.5 9.5v5h3.5l5 4v-13l-5 4z", "M18.5 8.5v7", "M15 12h7") }
     val Close: ImageVector by lazy { stroked("close", 2.4f, "M6 6l12 12", "M18 6L6 18") }
 
     /** 36×36 viewport, two rounded bars. */

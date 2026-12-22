@@ -28,10 +28,14 @@ class SettingsTileContrastTest {
                     println("$name glyph ${"%.2f".format(glyph)} card ${"%.2f".format(card)}")
                     // WCAG AA for a graphical object is 3:1 (SC 1.4.11). At night under a sky the light of
                     // skyOverlay() falls over the tile too and takes up to a fifth of the contrast, so
-                    // the tile alone needs 3.75 there (Firefly in the white night is the closest).
+                    // the tile alone needs 3.75 there.
                     val floor = if (dark && mood != SkyMood.NONE) 3.75 else 3.0
                     assertTrue("$name glyph $glyph", glyph >= floor)
                     assertTrue("$name tile on card $card", card >= 1.3)
+                    // BL-027: a tile mixed with the text or the background lost its colour (Signature 57 %, Beacon 36 %).
+                    val colour = tile.chroma() / colors.tileBase.chroma()
+                    assertTrue("$name tile keeps $colour of its base", colour >= 0.6f)
+                    assertTrue("$name tile is grey: ${tile.chroma()}", tile.chroma() >= 0.08f)
                 }
             }
         }

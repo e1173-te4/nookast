@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -50,6 +51,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.e1173.nookast.R
@@ -87,6 +89,8 @@ internal fun EpisodeRow(
     onPlay: () -> Unit,
     menu: List<EpisodeMenuItem>,
     modifier: Modifier = Modifier,
+    /** The podcast before [meta], where the list mixes podcasts. */
+    metaLead: String? = null,
     showArtwork: Boolean = false,
     showControls: Boolean = true,
     /** The episode that is loaded in the player, playing or paused: its Play lights the row (4.12). */
@@ -94,6 +98,8 @@ internal fun EpisodeRow(
     selected: Boolean = false,
     selectionMode: Boolean = false,
     onLongPress: (() -> Unit)? = null,
+    /** «Not listening», in a list that shows its hidden episodes. */
+    hidden: Boolean = false,
 ) {
     val colors = LocalNookastColors.current
     val scale = if (largeControls) 4f / 3f else 1f
@@ -111,6 +117,7 @@ internal fun EpisodeRow(
             Modifier
                 .fillMaxWidth()
                 .nookPressable(rowPress)
+                .then(hiddenLook(hidden))
                 .nookCard(
                     selected,
                     ru.e1173.nookast.designsystem.NookShapes.lRadius * scale,
@@ -149,6 +156,7 @@ internal fun EpisodeRow(
             // The text gives way to the controls: it narrows, it is never cut by them.
             EpisodeStackText(
                 meta = meta,
+                metaLead = metaLead,
                 title = title,
                 timeText = timing.text,
                 started = timing.started,
@@ -291,18 +299,13 @@ internal fun EpisodeStackText(
     modifier: Modifier = Modifier,
     progress: Float? = null,
     timeColor: Color? = null,
+    metaLead: String? = null,
 ) {
     val colors = LocalNookastColors.current
     val titleStyle = ru.e1173.nookast.designsystem.NookType.rowTitle.scaled(textScale)
     val titleSlot = with(LocalDensity.current) { (titleStyle.lineHeight * 2).toDp() }
     Column(modifier) {
-        Text(
-            meta,
-            style = ru.e1173.nookast.designsystem.NookType.meta.scaled(textScale),
-            color = colors.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        EpisodeMetaText(meta, metaLead, ru.e1173.nookast.designsystem.NookType.meta.scaled(textScale), colors.textSecondary)
         Box(Modifier.fillMaxWidth().heightIn(min = titleSlot), contentAlignment = Alignment.CenterStart) {
             Text(
                 cleanEpisodeTitle(title).composed(),
@@ -341,6 +344,44 @@ internal fun EpisodeStackText(
     }
 }
 
+private const val META_WHOLE_DATE_MAX_FONT_SCALE = 1.4f
+
+/**
+ * The quiet line of a row. A long podcast name gives way and ends in an ellipsis; the number and the date
+ * stay whole (design audit DP-5: «Name • E845 …» lost the date on a phone).
+ */
+@Composable
+private fun EpisodeMetaText(meta: String, lead: String?, style: androidx.compose.ui.text.TextStyle, color: Color) {
+    if (lead.isNullOrBlank() || meta.isBlank()) {
+        Text(lead?.takeIf(String::isNotBlank) ?: meta, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        return
+    }
+    // Very large type: the date alone may fill the line, so the name keeps its place and the end is cut.
+    if (LocalDensity.current.fontScale > META_WHOLE_DATE_MAX_FONT_SCALE) {
+        Text(lead + META_SEPARATOR + meta, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        return
+    }
+    // A cut text takes its whole slot, so the separator stood off by the rest of the last letter.
+    val textEnd = remember { intArrayOf(Int.MAX_VALUE) }
+    Row {
+        Text(
+            lead,
+            Modifier
+                .weight(1f, fill = false)
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    layout(minOf(placeable.width, textEnd[0]), placeable.height) { placeable.place(0, 0) }
+                },
+            style = style,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { textEnd[0] = kotlin.math.ceil(it.getLineRight(0)).toInt() },
+        )
+        Text(META_SEPARATOR + meta, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 /** What an episode row or tile says about time: progress, whether started, the compact label. */
 internal data class EpisodeTiming(val progress: Float, val started: Boolean, val text: String?)
 
@@ -362,18 +403,22 @@ internal fun episodeTiming(durationSeconds: Int?, listenedSeconds: Double?, comp
 
 /** The "⋯" button of an episode row or tile with its menu. */
 @Composable
-internal fun EpisodeMoreButton(menu: List<EpisodeMenuItem>, scale: Float) {
+internal fun EpisodeMoreButton(
+    menu: List<EpisodeMenuItem>,
+    scale: Float,
+    label: String = stringResource(R.string.episode_more_actions),
+    width: Dp = 48.dp,
+) {
     val colors = LocalNookastColors.current
     var menuOpen by remember { mutableStateOf(false) }
     Box {
-        val moreLabel = stringResource(R.string.episode_more_actions)
         Box(
             Modifier
                 // 48 × 48 dp: the smallest comfortable target (plan 5.5, audit 3.6).
-                .size(48.dp * scale)
+                .size(width * scale, 48.dp * scale)
                 .clip(CircleShape)
                 .combinedClickable(role = Role.Button, onClick = { menuOpen = true })
-                .semantics { contentDescription = moreLabel },
+                .semantics { contentDescription = label },
             contentAlignment = Alignment.Center,
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(2.5.dp)) {
@@ -427,6 +472,16 @@ internal fun EpisodeDownloadMark(
     }
 }
 
+/** «Not going to listen» or «Return to the list», shared by the rows and the episode card. */
+@Composable
+internal fun MutableList<EpisodeMenuItem>.addHiddenItems(onHide: (() -> Unit)?, onRestore: (() -> Unit)?) {
+    if (onRestore != null) {
+        add(EpisodeMenuItem(stringResource(R.string.episode_unhide), onRestore))
+    } else if (onHide != null) {
+        add(EpisodeMenuItem(stringResource(R.string.episode_hide), onHide))
+    }
+}
+
 /** The standard "⋯" menu of an episode: add to the queue, mark played, download or delete. */
 @Composable
 internal fun standardEpisodeMenu(
@@ -437,6 +492,9 @@ internal fun standardEpisodeMenu(
     onMarkUnplayed: (() -> Unit)?,
     onDownload: () -> Unit,
     onDeleteDownload: (() -> Unit)?,
+    /** «Not going to listen» and its return, where they have a place ([HiddenEpisodesUi]). */
+    onHide: (() -> Unit)? = null,
+    onRestore: (() -> Unit)? = null,
 ): List<EpisodeMenuItem> = buildList {
     add(EpisodeMenuItem(stringResource(R.string.add_to_queue), onAddToQueue))
     if (completed && onMarkUnplayed != null) {
@@ -444,6 +502,7 @@ internal fun standardEpisodeMenu(
     } else {
         add(EpisodeMenuItem(stringResource(R.string.mark_played_action), onMarkPlayed))
     }
+    addHiddenItems(onHide, onRestore)
     if (downloaded && onDeleteDownload != null) {
         add(EpisodeMenuItem(stringResource(R.string.delete_download), onDeleteDownload, destructive = true))
     } else if (!downloaded) {
@@ -476,6 +535,7 @@ internal fun EpisodeTile(
     modifier: Modifier = Modifier,
     /** Loaded in the player: its Play lights the tile (4.12). */
     current: Boolean = false,
+    hidden: Boolean = false,
 ) {
     val colors = LocalNookastColors.current
     val scale = if (largeControls) 4f / 3f else 1f
@@ -488,6 +548,7 @@ internal fun EpisodeTile(
         modifier
             .fillMaxWidth()
             .nookPressable(tilePress)
+            .then(hiddenLook(hidden))
             .nookCard(
                 radius = ru.e1173.nookast.designsystem.NookShapes.lRadius * scale,
                 light = tileLight.takeIf { current },

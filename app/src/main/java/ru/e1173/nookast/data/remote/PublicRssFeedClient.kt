@@ -20,6 +20,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody
 import org.xml.sax.Attributes
 import org.xml.sax.helpers.DefaultHandler
+import ru.e1173.nookast.core.errors.bestEffort
 
 data class RssFeedValidators(
     val etag: String?,
@@ -105,7 +106,7 @@ internal fun buildPublicRssRequest(
 ): Request = Request.Builder()
     .url(url)
     .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9")
-    .header("User-Agent", "Nookast/Android")
+    .header("User-Agent", HttpClients.USER_AGENT)
     .apply {
         validators.etag?.takeIf(String::isNotBlank)?.let { header("If-None-Match", it) }
         validators.lastModified?.takeIf(String::isNotBlank)?.let {
@@ -151,21 +152,33 @@ private fun rejectDoctype(input: InputStream): InputStream {
     return buffered
 }
 
+/**
+ * Streams a feed into [PublicRssFeed]. A library refresh parses every feed of the account (tens of
+ * MB and hundreds of thousands of elements), so the handler allocates as little as it can per
+ * element (refresh GC storm, BL-046): element names are resolved once per distinct tag, the text
+ * builders are reused by depth, and an element's text becomes a string only when it is used.
+ */
 private class PublicRssHandler : DefaultHandler() {
-    private data class Frame(val name: String, val text: StringBuilder = StringBuilder())
-    private data class EpisodeBuilder(
-        var guid: String = "",
-        var title: String = "",
-        var description: String = "",
-        var publishedAt: String = "",
-        var durationSeconds: Int = 0,
-        var artworkUrl: String = "",
-        var mediaUrl: String = "",
-        var season: Int? = null,
-        var episodeNumber: Int? = null,
-    )
+    private class EpisodeBuilder {
+        var guid = ""
+        var title = ""
+        var description = ""
+        var publishedAt = ""
+        var durationSeconds = 0
+        var artworkUrl = ""
+        var mediaUrl = ""
+        var season: Int? = null
+        var episodeNumber: Int? = null
+    }
 
-    private val stack = ArrayDeque<Frame>()
+    /** A tag as the parser reports it and the name the handler matches on. */
+    private class ElementName(val localName: String?, val qName: String?, val name: String, val prefix: String)
+
+    // The text of each open element, one reusable builder per depth. Only the innermost element
+    // collects text, up to a limit (X-08, N-06).
+    private val texts = ArrayList<StringBuilder>()
+    private var depth = 0
+    private val names = HashMap<String, ElementName>()
     private val episodes = mutableListOf<PublicRssEpisode>()
     private var item: EpisodeBuilder? = null
     private var feedTitle = ""
@@ -181,15 +194,16 @@ private class PublicRssHandler : DefaultHandler() {
         qName: String?,
         attributes: Attributes,
     ) {
-        if (stack.size >= MAX_DEPTH || ++elementCount > MAX_ELEMENTS) {
+        if (depth >= MAX_DEPTH || ++elementCount > MAX_ELEMENTS) {
             throw org.xml.sax.SAXException("Feed structure exceeds limits")
         }
-        val name = elementName(localName, qName)
-        stack.addLast(Frame(name))
-        when (name) {
+        val element = elementName(localName, qName)
+        if (depth == texts.size) texts += StringBuilder() else texts[depth].setLength(0)
+        depth++
+        when (element.name) {
             "item", "entry" -> item = EpisodeBuilder()
-            "image" -> if (item == null && namespacePrefix(qName).isEmpty()) {
-                channelImageDepth = stack.size
+            "image" -> if (item == null && element.prefix.isEmpty()) {
+                channelImageDepth = depth
             }
             "enclosure" -> item?.mediaUrl = attributes.value("url").safePublicUrl()
             "link" -> if (item != null && attributes.value("rel").equals("enclosure", true)) {
@@ -213,46 +227,49 @@ private class PublicRssHandler : DefaultHandler() {
     }
 
     override fun characters(ch: CharArray, start: Int, length: Int) {
-        // Only the innermost element collects text, up to a limit (X-08, N-06): appending to every
-        // open frame copied a large feed once per nesting level.
-        val frame = stack.lastOrNull() ?: return
-        val room = MAX_FIELD_CHARS - frame.text.length
-        if (room > 0) frame.text.append(ch, start, minOf(length, room))
+        if (depth == 0) return
+        val text = texts[depth - 1]
+        val room = MAX_FIELD_CHARS - text.length
+        if (room > 0) text.append(ch, start, minOf(length, room))
     }
 
     override fun endElement(uri: String?, localName: String?, qName: String?) {
-        val name = elementName(localName, qName)
-        val frame = stack.removeLastOrNull() ?: return
-        val value = frame.text.toString().trim()
+        val name = elementName(localName, qName).name
+        if (depth == 0) return
+        depth--
+        val text = texts[depth]
+        val isItem = name == "item" || name == "entry"
         val active = item
-        if (active != null && name !in setOf("item", "entry")) {
+        if (active != null && !isItem) {
             when (name) {
-                "guid", "id" -> active.guid = value.ifBlank { active.guid }
-                "title" -> active.title = value.ifBlank { active.title }
+                "guid", "id" -> active.guid = text.value().ifBlank { active.guid }
+                "title" -> active.title = text.value().ifBlank { active.title }
                 "description", "summary", "content", "itunes:summary" ->
-                    active.description = value.ifBlank { active.description }
+                    active.description = text.value().ifBlank { active.description }
                 "pubdate", "published", "updated" ->
-                    active.publishedAt = normalizeRssDate(value).ifBlank { active.publishedAt }
+                    active.publishedAt = normalizeRssDate(text.value()).ifBlank { active.publishedAt }
                 "itunes:duration", "duration" ->
-                    active.durationSeconds = parseRssDuration(value).coerceAtLeast(active.durationSeconds)
+                    active.durationSeconds = parseRssDuration(text.value()).coerceAtLeast(active.durationSeconds)
                 // itunes:season / itunes:episode, or podcast:season / podcast:episode (Podcasting 2.0).
-                "itunes:season", "season" -> active.season = value.toIntOrNull()?.takeIf { it > 0 } ?: active.season
-                "itunes:episode", "episode" -> active.episodeNumber = value.toIntOrNull()?.takeIf { it >= 0 } ?: active.episodeNumber
+                "itunes:season", "season" -> active.season = text.value().toIntOrNull()?.takeIf { it > 0 } ?: active.season
+                "itunes:episode", "episode" -> active.episodeNumber = text.value().toIntOrNull()?.takeIf { it >= 0 } ?: active.episodeNumber
             }
         } else if (active == null) {
             when (name) {
-                "title" -> feedTitle = value.ifBlank { feedTitle }
-                "description", "subtitle" -> feedDescription = value.ifBlank { feedDescription }
-                "itunes:author", "managingeditor", "name" -> feedAuthor = value.ifBlank { feedAuthor }
-                "logo", "icon" -> feedArtwork = value.safePublicUrl().ifBlank { feedArtwork }
+                "title" -> feedTitle = text.value().ifBlank { feedTitle }
+                "description", "subtitle" -> feedDescription = text.value().ifBlank { feedDescription }
+                "itunes:author", "managingeditor", "name" -> feedAuthor = text.value().ifBlank { feedAuthor }
+                "logo", "icon" -> feedArtwork = text.value().safePublicUrl().ifBlank { feedArtwork }
                 "url" -> if (channelImageDepth > 0) {
-                    feedArtwork = value.safePublicUrl().ifBlank { feedArtwork }
+                    feedArtwork = text.value().safePublicUrl().ifBlank { feedArtwork }
                 }
             }
         }
-        if (name == "item" || name == "entry") {
+        if (isItem) {
             item?.let { candidate ->
-                val mediaUrl = candidate.mediaUrl.safePublicUrl()
+                // Both URLs already went through safePublicUrl when they were read, and its result
+                // reads back unchanged, so they are not parsed a second time here.
+                val mediaUrl = candidate.mediaUrl
                 if (candidate.title.isNotBlank() && mediaUrl.isNotBlank()) {
                     episodes += PublicRssEpisode(
                         guid = candidate.guid.trim(),
@@ -260,7 +277,7 @@ private class PublicRssHandler : DefaultHandler() {
                         description = candidate.description.trim().boundedDescription(),
                         publishedAt = candidate.publishedAt.trim(),
                         durationSeconds = candidate.durationSeconds.coerceAtLeast(0),
-                        artworkUrl = candidate.artworkUrl.safePublicUrl(),
+                        artworkUrl = candidate.artworkUrl,
                         mediaUrl = mediaUrl,
                         season = candidate.season,
                         episodeNumber = candidate.episodeNumber,
@@ -269,7 +286,7 @@ private class PublicRssHandler : DefaultHandler() {
             }
             item = null
         }
-        if (name == "image" && channelImageDepth == stack.size + 1) channelImageDepth = -1
+        if (name == "image" && channelImageDepth == depth + 1) channelImageDepth = -1
     }
 
     fun result(): PublicRssFeed {
@@ -284,6 +301,22 @@ private class PublicRssHandler : DefaultHandler() {
             episodes = episodes,
         )
     }
+
+    /** The lower-case name to match on: `itunes:` and `media:` keep their prefix, others drop it. */
+    private fun elementName(localName: String?, qName: String?): ElementName {
+        val key = qName?.ifEmpty { null } ?: localName.orEmpty()
+        names[key]?.let { cached ->
+            if (cached.localName == localName && cached.qName == qName) return cached
+        }
+        val local = localName.orEmpty().lowercase(Locale.ROOT)
+        val qualified = qName.orEmpty().lowercase(Locale.ROOT)
+        val prefix = qName.orEmpty().substringBefore(':', "").lowercase(Locale.ROOT)
+        val name = if (prefix == "itunes" || prefix == "media") "$prefix:$local" else local.ifBlank { qualified }
+        // A hostile feed could name every element differently; the cache stays small.
+        return ElementName(localName, qName, name, prefix).also { if (names.size < MAX_CACHED_NAMES) names[key] = it }
+    }
+
+    private fun StringBuilder.value(): String = toString().trim()
 }
 
 private fun Response.validatorsOr(previous: RssFeedValidators): RssFeedValidators =
@@ -327,23 +360,15 @@ private class LimitedInputStream(
 }
 
 private fun SAXParserFactory.setSafeFeature(name: String, value: Boolean) {
-    runCatching { setFeature(name, value) }
+    bestEffort { setFeature(name, value) }
 }
 
-private fun Attributes.value(name: String): String? = (0 until length)
-    .firstOrNull { index -> getLocalName(index).equals(name, true) || getQName(index).equals(name, true) }
-    ?.let(::getValue)
-
-private fun elementName(localName: String?, qName: String?): String {
-    val local = localName.orEmpty().lowercase(Locale.ROOT)
-    val qualified = qName.orEmpty().lowercase(Locale.ROOT)
-    val prefix = namespacePrefix(qName)
-    return if (prefix in setOf("itunes", "media")) "$prefix:$local" else local.ifBlank { qualified }
+private fun Attributes.value(name: String): String? {
+    for (index in 0 until length) {
+        if (getLocalName(index).equals(name, true) || getQName(index).equals(name, true)) return getValue(index)
+    }
+    return null
 }
-
-private fun namespacePrefix(qName: String?): String = qName.orEmpty()
-    .substringBefore(':', "")
-    .lowercase(Locale.ROOT)
 
 private fun String?.safePublicUrl(): String = this?.trim()?.toHttpUrlOrNull()
     ?.takeIf { it.scheme == "https" || it.scheme == "http" }
@@ -366,22 +391,50 @@ internal fun parseRssDuration(value: String): Int {
     }
 }
 
+/**
+ * An RSS or PinePods date as an ISO instant, or the text itself when no common form fits.
+ *
+ * Only the parsers that can fit run. A failed parse throws, and a library refresh normalizes every
+ * date several times: RFC 1123 dates of the feeds failed the two ISO parsers first, and PinePods
+ * dates without an offset failed all three (refresh GC storm, BL-046). The result is the same as
+ * trying all three in turn: ISO forms start with a four-digit year and a dash, where RFC 1123 has
+ * a one- or two-digit day; both ISO parsers need an offset or `Z` after the date; and neither
+ * accepts text that starts with a letter.
+ */
 internal fun normalizeRssDate(value: String): String {
     val raw = value.trim()
     if (raw.isBlank()) return ""
-    val parsers = sequenceOf<() -> Instant>(
-        { Instant.parse(raw) },
-        { OffsetDateTime.parse(raw).toInstant() },
-        { ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant() },
-    )
-    parsers.forEach { parser ->
-        try {
-            return parser().toString()
-        } catch (_: DateTimeParseException) {
-            // Try the next common RSS representation.
+    val isoShaped = raw.length >= 5 && (0..3).all { raw[it].isAsciiDigit() } && raw[4] == '-'
+    if (isoShaped) {
+        if (!raw.hasOffsetAfterDate()) return raw
+        return parsedOrNull { Instant.parse(raw) }
+            ?: parsedOrNull { OffsetDateTime.parse(raw).toInstant() }
+            ?: raw
+    }
+    val letterFirst = raw[0].isLetter()
+    if (!letterFirst) {
+        parsedOrNull { Instant.parse(raw) }?.let { return it }
+        parsedOrNull { OffsetDateTime.parse(raw).toInstant() }?.let { return it }
+    }
+    return parsedOrNull { ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant() } ?: raw
+}
+
+private inline fun parsedOrNull(parse: () -> Instant): String? = try {
+    parse().toString()
+} catch (_: DateTimeParseException) {
+    null
+}
+
+private fun Char.isAsciiDigit(): Boolean = this in '0'..'9'
+
+/** `Z`, `+` or `-` after the date part (the first ten characters), as an ISO offset needs. */
+private fun String.hasOffsetAfterDate(): Boolean {
+    for (index in 10 until length) {
+        when (this[index]) {
+            'Z', 'z', '+', '-' -> return true
         }
     }
-    return raw
+    return false
 }
 
 // 20 MB (user, 29.10.2026): BeardyCast with 654 episodes is 6 MB and was refused at 5, so its
@@ -391,3 +444,4 @@ private const val PROLOGUE_BYTES = 4 * 1024
 private const val MAX_FIELD_CHARS = 64 * 1024
 private const val MAX_DEPTH = 64
 private const val MAX_ELEMENTS = 200_000
+private const val MAX_CACHED_NAMES = 512

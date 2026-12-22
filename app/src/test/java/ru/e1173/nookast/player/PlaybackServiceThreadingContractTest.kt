@@ -12,11 +12,10 @@ class PlaybackServiceThreadingContractTest {
 
         assertTrue(source.contains("Dispatchers.Main.immediate"))
         assertTrue(source.contains("periodicProgressJob = playerScope.launch"))
-        assertTrue(source.contains("private fun persistMutation"))
+        assertTrue(source.contains("PlaybackProgressWriter("))
         assertTrue(source.contains("override fun onTaskRemoved"))
         assertTrue(source.contains("persistFinalProgressSynchronously()"))
-        assertTrue(source.contains("recordCompletionAndRemoveFromQueue"))
-        assertTrue(source.contains("ioScope.launch"))
+        assertTrue(source.contains("CoroutineScope(SupervisorJob() + Dispatchers.IO"))
         assertFalse(source.contains("periodicProgressJob = ioScope.launch"))
     }
 

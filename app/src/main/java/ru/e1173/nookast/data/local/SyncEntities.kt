@@ -326,6 +326,18 @@ enum class DeferredEpisodeIntentKind {
     SAVED,
 }
 
+/**
+ * The counter of the last queue or saved choice made on this install. It stays after the choice was
+ * delivered, so an intent transferred later cannot undo it (BL-060). Progress has its own counter.
+ */
+@Entity(tableName = "local_choices", primaryKeys = ["episode_id", "kind"])
+data class LocalChoiceEntity(
+    @ColumnInfo(name = "episode_id")
+    val episodeId: Int,
+    val kind: DeferredEpisodeIntentKind,
+    val counter: Long,
+)
+
 @Entity(
     tableName = "deferred_episode_intents",
     primaryKeys = ["episode_cache_key", "kind"],
@@ -351,7 +363,7 @@ data class DeferredEpisodeIntentEntity(
 ) {
     init {
         require(episodeCacheKey.startsWith("rss:"))
-        require(sequence >= 0)
+        // The sequence may be negative: a transferred intent is older than anything here (BL-053).
         require(createdAtEpochMs >= 0)
         require(positionMs == null || positionMs >= 0)
         require(durationMs == null || durationMs >= 0)

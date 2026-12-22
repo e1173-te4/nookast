@@ -58,7 +58,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -109,6 +108,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import ru.e1173.nookast.R
@@ -254,7 +255,6 @@ internal fun PodcastScreen(
     /** Search and add, from the header (audit 3.9): opens Route.Search in this tab's stack. */
     onOpenSearch: (() -> Unit)? = null,
     sortMenuInitiallyExpanded: Boolean = false,
-    settingsMenuInitiallyExpanded: Boolean = false,
     descriptionInitiallyFullyExpanded: Boolean = false,
     selectedEpisodeIdsInitially: Set<Int> = emptySet(),
     renderMenusInPlace: Boolean = false,
@@ -387,10 +387,8 @@ internal fun PodcastScreen(
                 feedProblem = state.serverFeedProblems[podcastId],
                 feedReadByPhone = podcastId in state.feedsReadByPhone,
                 modifier = paneModifier,
-                settingsMenuInitiallyExpanded = settingsMenuInitiallyExpanded,
                 descriptionInitiallyFullyExpanded = descriptionInitiallyFullyExpanded,
                 selectedEpisodeIdsInitially = selectedEpisodeIdsInitially,
-                renderMenusInPlace = renderMenusInPlace,
             )
         }
         when {
@@ -438,17 +436,6 @@ internal fun PodcastScreen(
                     .zIndex(20f),
             )
         }
-        if (renderMenusInPlace && !wide && settingsMenuInitiallyExpanded) {
-            PodcastSettingsMenuSurface(
-                onUnsubscribe = { shownPodcastId?.let(onUnsubscribe) },
-                largeControls = largeControls,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = (-10).dp, y = 194.dp)
-                    .width(238.dp)
-                    .zIndex(20f),
-            )
-        }
     }
     if (wide) {
         androidx.compose.runtime.CompositionLocalProvider(LocalGlassVeil provides podcastBackground) {
@@ -459,7 +446,7 @@ internal fun PodcastScreen(
 }
 
 @Composable
-private fun PodcastLibraryPanel(
+internal fun PodcastLibraryPanel(
     onOpenSearch: (() -> Unit)?,
     podcasts: List<PodcastSubscriptionEntity>,
     freshness: Map<Int, ru.e1173.nookast.data.PodcastFreshness>,
@@ -575,6 +562,7 @@ private fun PodcastLibraryPanel(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (LocalOffline.current) OfflineLabel(ru.e1173.nookast.designsystem.NookType.meta, Modifier.padding(end = 8.dp))
                         // A background refresh over a list already shown is quiet (user, 9.11.2026).
                         if (refreshing && podcasts.isEmpty()) {
                             CircularProgressIndicator(
@@ -669,7 +657,8 @@ private fun PodcastLibraryPanel(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
                 )
             }
-            if (hasError) {
+            // Without internet the label in the title says it; the banner is for a server that failed (BL-029).
+            if (hasError && !(LocalOffline.current && podcasts.isNotEmpty())) {
                 Text(
                     stringResource(
                         if (podcasts.isEmpty()) {
@@ -1034,7 +1023,7 @@ private fun PodcastListItem(
 
 @Composable
 private fun buildPodcastCountLine(total: Int, unplayed: Int): String =
-    pluralStringResource(R.plurals.podcast_total_episodes, total, total) + " · " +
+    pluralStringResource(R.plurals.podcast_total_episodes, total, total) + META_SEPARATOR +
         pluralStringResource(R.plurals.podcast_unplayed_episodes, unplayed, unplayed)
 
 @Composable
@@ -1081,25 +1070,25 @@ private fun PodcastDetailsPanel(
     feedProblem: ru.e1173.nookast.data.remote.ServerFeedProblem? = null,
     feedReadByPhone: Boolean = false,
     modifier: Modifier = Modifier,
-    settingsMenuInitiallyExpanded: Boolean = false,
     descriptionInitiallyFullyExpanded: Boolean = false,
     selectedEpisodeIdsInitially: Set<Int> = emptySet(),
-    renderMenusInPlace: Boolean = false,
 ) {
     val name = details?.name.orEmpty().ifBlank { catalog?.name.orEmpty() }
     var feedUrlDialog by remember(podcastId) { mutableStateOf(false) }
-    var cleanupDialog by remember(podcastId) { mutableStateOf(false) }
-    if (cleanupDialog) {
-        val cleanupSettings = androidx.lifecycle.viewmodel.compose.viewModel<PlayerSettingsViewModel>()
-        val defaults by cleanupSettings.settings.collectAsStateWithLifecycle()
-        val (played, days) = remember(podcastId) { cleanupSettings.podcastCleanup(podcastId) }
-        PodcastDownloadCleanupDialog(
-            defaultDeletePlayed = defaults.deletePlayedDownloads,
-            defaultDeleteAfterDays = defaults.deleteDownloadsAfterDays,
-            deletePlayed = played,
-            deleteAfterDays = days,
-            onChange = { newPlayed, newDays -> cleanupSettings.setPodcastCleanup(podcastId, newPlayed, newDays) },
-            onDismiss = { cleanupDialog = false },
+    var settingsCard by remember(podcastId) { mutableStateOf(false) }
+    var paneBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    if (settingsCard) {
+        PodcastSettingsCard(
+            podcastId = podcastId,
+            podcastName = name,
+            pane = paneBounds.takeIf { !showBack },
+            largeControls = largeControls,
+            actions = PodcastActions(
+                onChangeFeedUrl = { feedUrlDialog = true },
+                onRefreshFromFeed = { onRefreshFromFeed(podcastId, true) },
+                onUnsubscribe = { onUnsubscribe(podcastId) },
+            ),
+            onDismiss = { settingsCard = false },
         )
     }
     if (feedUrlDialog) {
@@ -1124,7 +1113,9 @@ private fun PodcastDetailsPanel(
             } ?: episode
         }
     }
-    val visibleEpisodes = if (hidePlayed) allEpisodes.filterNot { it.completed } else allEpisodes
+    val hiding = LocalHiddenEpisodes.current
+    var showHidden by rememberShowHidden(podcastId)
+    val visibleEpisodes = allEpisodes.filter { !(hidePlayed && it.completed) && (showHidden || it.episodeId !in hiding.ids) }
     val queueEntries = remember(allEpisodes, name, artwork) {
         allEpisodes.mapIndexed { index, episode ->
             episode.toQueueEntry(index, name, artwork)
@@ -1132,11 +1123,17 @@ private fun PodcastDetailsPanel(
     }
     val startedEpisodeIndices = allEpisodes.indices.filter { index ->
         val episode = allEpisodes[index]
-        !episode.completed && episode.listenedSeconds > 0.0
+        !episode.completed && episode.listenedSeconds > 0.0 && episode.episodeId !in hiding.ids
     }
     val continueIndex = startedEpisodeIndices.maxByOrNull { index ->
         progressUpdatedAt[allEpisodes[index].episodeId] ?: Long.MIN_VALUE
-    } ?: allEpisodes.indexOfLast { !it.completed }.takeIf { it >= 0 }
+    } ?: allEpisodes.indexOfLast { !it.completed && it.episodeId !in hiding.ids }.takeIf { it >= 0 }
+    // The list goes to the player without its hidden episodes, except the one picked.
+    val playFrom: (Int) -> Unit = { index ->
+        val picked = queueEntries[index]
+        val list = queueEntries.playable(hiding.ids, picked = picked.episodeId) { it.episodeId }
+        onPlayEpisodes(list, list.indexOf(picked))
+    }
     var selectedEpisodeIds by remember(podcastId) { mutableStateOf(selectedEpisodeIdsInitially) }
     var selectionCommitInProgress by remember(podcastId) { mutableStateOf(false) }
     var selectionCommitFailed by remember(podcastId) { mutableStateOf(false) }
@@ -1152,6 +1149,7 @@ private fun PodcastDetailsPanel(
 
     val panelShape = androidx.compose.ui.graphics.RectangleShape
     val panelModifier = modifier
+        .onGloballyPositioned { paneBounds = it.boundsInWindow() }
     val podcastBackground = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
         PodcastDarkBackground
     } else {
@@ -1322,14 +1320,9 @@ private fun PodcastDetailsPanel(
                     continueEnabled = continueIndex != null && queueEntries.isNotEmpty(),
                     onBack = onBack,
                     onContinue = {
-                        continueIndex?.let { onPlayEpisodes(queueEntries, it) }
+                        continueIndex?.let(playFrom)
                     },
-                    onUnsubscribe = { onUnsubscribe(podcastId) },
-                    onChangeFeedUrl = { feedUrlDialog = true },
-                    onRefreshFromFeed = { onRefreshFromFeed(podcastId, true) },
-                    onDeviceDownloads = { cleanupDialog = true },
-                    settingsMenuInitiallyExpanded = settingsMenuInitiallyExpanded,
-                    renderMenusInPlace = renderMenusInPlace,
+                    onSettings = { settingsCard = true },
                 )
             }
             if (feedProblem?.reported == true) {
@@ -1372,6 +1365,11 @@ private fun PodcastDetailsPanel(
                     scale = if (largeControls) 1.12f else 1f,
                 ) {
                     HidePlayedToggle(hidePlayed) { onHidePlayedChanged(podcastId, !hidePlayed) }
+                    ListMoreMenu(
+                        hasHidden = allEpisodes.any { it.episodeId in hiding.ids },
+                        showHidden = showHidden,
+                        scale = if (largeControls) 1.12f else 1f,
+                    ) { showHidden = it }
                 }
             }
             if (visibleEpisodes.isEmpty() && !detailsLoading) {
@@ -1404,6 +1402,7 @@ private fun PodcastDetailsPanel(
                         downloadProgress = downloadProgress[episode.episodeId],
                         playing = episode.episodeId == currentEpisodeId && isPlaying,
                         current = episode.episodeId == currentEpisodeId,
+                        hidden = episode.episodeId in hiding.ids,
                         largeControls = largeControls,
                         selected = episode.episodeId in selectedEpisodeIds,
                         selectionMode = selectionMode,
@@ -1421,7 +1420,7 @@ private fun PodcastDetailsPanel(
                                 selectedEpisodeIds = selectedEpisodeIds + episode.episodeId
                             }
                         },
-                        onPlay = { if (originalIndex >= 0) onPlayEpisodes(queueEntries, originalIndex) },
+                        onPlay = { if (originalIndex >= 0) playFrom(originalIndex) },
                         menu = standardEpisodeMenu(
                             downloaded = rowDownloaded,
                             completed = episode.completed,
@@ -1430,6 +1429,8 @@ private fun PodcastDetailsPanel(
                             onMarkUnplayed = { onMarkEpisodesUnplayed(listOf(rowEntry)) },
                             onDownload = { onDownloadEpisode(rowEntry) },
                             onDeleteDownload = { onRemoveEpisodeDownload(episode.episodeId) },
+                            onHide = hiding.onHide(episode.episodeId),
+                            onRestore = hiding.onRestore(episode.episodeId),
                         ),
                     )
                 }
@@ -1454,7 +1455,7 @@ private fun PodcastDetailsPanel(
 }
 
 @Composable
-private fun PodcastHero(
+internal fun PodcastHero(
     name: String,
     artworkUrl: String,
     artworkRevision: Long?,
@@ -1467,12 +1468,7 @@ private fun PodcastHero(
     continueEnabled: Boolean,
     onBack: () -> Unit,
     onContinue: () -> Unit,
-    onUnsubscribe: () -> Unit,
-    onChangeFeedUrl: () -> Unit = {},
-    onRefreshFromFeed: () -> Unit = {},
-    onDeviceDownloads: () -> Unit = {},
-    settingsMenuInitiallyExpanded: Boolean = false,
-    renderMenusInPlace: Boolean = false,
+    onSettings: () -> Unit,
     /** How far the page has scrolled past the top, in pixels: the cover lags at 0.3 (design audit 4.6). */
     coverScroll: () -> Float = { 0f },
 ) {
@@ -1540,13 +1536,15 @@ private fun PodcastHero(
                         val played = episodesPlayed?.let {
                             pluralStringResource(R.plurals.played_episode_count, it, it)
                         }
-                        Text(
-                            listOfNotNull(total, played).joinToString(" · "),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        OfflineSlot(MaterialTheme.typography.labelMedium) {
+                            Text(
+                                listOfNotNull(total, played).joinToString(META_SEPARATOR),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(
@@ -1561,24 +1559,18 @@ private fun PodcastHero(
                             modifier = Modifier.weight(1f, fill = false),
                             enabled = continueButtonEnabled,
                             scale = buttonScale,
+                            // The triangle carries its own air on the left: the label gets the room (BL-040).
+                            contentPadding = PaddingValues(start = 10.dp * buttonScale, end = 14.dp * buttonScale, top = 8.dp * buttonScale, bottom = 8.dp * buttonScale),
                         ) {
                             ru.e1173.nookast.designsystem.PlayPauseGlyph(false, androidx.compose.material3.LocalContentColor.current, 30.dp * buttonScale)
                             Text(
                                 stringResource(R.string.podcast_continue),
                                 maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                overflow = TextOverflow.Ellipsis,
+                                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 11.5.sp * buttonScale / androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f), maxFontSize = 14.sp * buttonScale, stepSize = 0.25.sp),
                             )
                         }
-                        PodcastSettingsMenu(
-                            actionInProgress = actionInProgress,
-                            largeControls = largeControls,
-                            onUnsubscribe = onUnsubscribe,
-                            onChangeFeedUrl = onChangeFeedUrl,
-                            onRefreshFromFeed = onRefreshFromFeed,
-                            onDeviceDownloads = onDeviceDownloads,
-                            initiallyExpanded = settingsMenuInitiallyExpanded,
-                            renderInPlace = renderMenusInPlace,
-                        )
+                        PodcastSettingsGear(actionInProgress, largeControls, onSettings)
                     }
                 }
             }
@@ -1587,162 +1579,31 @@ private fun PodcastHero(
 }
 
 @Composable
-private fun PodcastSettingsMenu(
-    actionInProgress: Boolean,
-    largeControls: Boolean,
-    onUnsubscribe: () -> Unit,
-    onChangeFeedUrl: () -> Unit = {},
-    onRefreshFromFeed: () -> Unit = {},
-    onDeviceDownloads: () -> Unit = {},
-    initiallyExpanded: Boolean = false,
-    renderInPlace: Boolean = false,
-) {
-    var expanded by remember(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
-    val settingsDescription = stringResource(R.string.podcast_settings)
+private fun PodcastSettingsGear(actionInProgress: Boolean, largeControls: Boolean, onClick: () -> Unit) {
     // The shared icon disc (DEC-059): as tall as «Continue» beside it, flat, the glyph half of it.
     val disc = PodcastActionHeight * if (largeControls) 4f / 3f else 1f
-    Box(Modifier.zIndex(if (expanded && renderInPlace) 10f else 0f)) {
-        ru.e1173.nookast.designsystem.NookHeaderDisc(
-            icon = if (actionInProgress) null else ru.e1173.nookast.designsystem.NookIcons.Settings,
-            contentDescription = settingsDescription,
-            onClick = { expanded = true },
-            discSize = disc,
-            iconSize = disc / 2,
-            // Laid out at the disc, so the row keeps the height of «Continue».
-            zone = disc,
-            elevated = false,
-            enabled = !actionInProgress,
-            content = if (actionInProgress) {
-                {
-                    CircularProgressIndicator(
-                        Modifier.size(disc / 2),
-                        color = ru.e1173.nookast.designsystem.LocalNookastColors.current.accentText,
-                        strokeWidth = 2.dp,
-                    )
-                }
-            } else {
-                null
-            },
-        )
-        if (!renderInPlace) {
-            ru.e1173.nookast.designsystem.NookMenu(expanded, { expanded = false }, minWidth = if (largeControls) 300.dp else 220.dp) {
-                    PodcastSettingsMenuItems(
-                        largeControls = largeControls,
-                        onChangeFeedUrl = {
-                            expanded = false
-                            onChangeFeedUrl()
-                        },
-                        onRefreshFromFeed = {
-                            expanded = false
-                            onRefreshFromFeed()
-                        },
-                        onDeviceDownloads = {
-                            expanded = false
-                            onDeviceDownloads()
-                        },
-                        onUnsubscribe = {
-                            expanded = false
-                            onUnsubscribe()
-                        },
-                    )
+    ru.e1173.nookast.designsystem.NookHeaderDisc(
+        icon = if (actionInProgress) null else ru.e1173.nookast.designsystem.NookIcons.Settings,
+        contentDescription = stringResource(R.string.podcast_settings),
+        onClick = onClick,
+        discSize = disc,
+        iconSize = disc / 2,
+        // Laid out at the disc, so the row keeps the height of «Continue».
+        zone = disc,
+        elevated = false,
+        enabled = !actionInProgress,
+        content = if (actionInProgress) {
+            {
+                CircularProgressIndicator(
+                    Modifier.size(disc / 2),
+                    color = ru.e1173.nookast.designsystem.LocalNookastColors.current.accentText,
+                    strokeWidth = 2.dp,
+                )
             }
-        }
-    }
-}
-
-@Composable
-private fun PodcastSettingsMenuSurface(
-    onUnsubscribe: () -> Unit,
-    modifier: Modifier = Modifier,
-    largeControls: Boolean = false,
-) {
-    Surface(
-        modifier = modifier.floatingShadow(ru.e1173.nookast.designsystem.NookShapes.mRadius),
-        shape = ru.e1173.nookast.designsystem.NookShapes.m,
-        color = ru.e1173.nookast.designsystem.LocalNookastColors.current.surface,
-        border = BorderStroke(0.5.dp, ru.e1173.nookast.designsystem.LocalNookastColors.current.surfaceOutline),
-        shadowElevation = 0.dp,
-    ) {
-        Column(Modifier.padding(vertical = 4.dp)) {
-            PodcastSettingsMenuItems(largeControls, onUnsubscribe)
-        }
-    }
-}
-
-@Composable
-private fun PodcastSettingsMenuItems(
-    largeControls: Boolean,
-    onUnsubscribe: () -> Unit,
-    onChangeFeedUrl: () -> Unit = {},
-    onRefreshFromFeed: () -> Unit = {},
-    onDeviceDownloads: () -> Unit = {},
-) {
-    Text(
-        stringResource(R.string.podcast_actions_title),
-        modifier = Modifier.padding(
-            start = if (largeControls) 22.dp else 16.dp,
-            end = if (largeControls) 22.dp else 16.dp,
-            top = if (largeControls) 14.dp else 8.dp,
-            bottom = 4.dp,
-        ),
-        style = ru.e1173.nookast.designsystem.NookType.rowTitle,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    ru.e1173.nookast.designsystem.NookDiscMenuItem(
-        text = stringResource(R.string.podcast_change_feed_url),
-        onClick = onChangeFeedUrl,
-        largeControls = largeControls,
-        glyph = {
-            Text(
-                "RSS",
-                style = ru.e1173.nookast.designsystem.NookType.navLabel.scaled(if (largeControls) 1.222f else 1f),
-                color = ru.e1173.nookast.designsystem.LocalNookastColors.current.accentText,
-            )
+        } else {
+            null
         },
     )
-    ru.e1173.nookast.designsystem.NookDiscMenuItem(
-        text = stringResource(R.string.podcast_refresh_from_feed),
-        onClick = onRefreshFromFeed,
-        largeControls = largeControls,
-        icon = ru.e1173.nookast.designsystem.NookIcons.Refresh,
-    )
-    ru.e1173.nookast.designsystem.NookDiscMenuItem(
-        text = stringResource(R.string.device_cleanup_podcast),
-        onClick = onDeviceDownloads,
-        largeControls = largeControls,
-        icon = ru.e1173.nookast.designsystem.NookIcons.Download,
-    )
-    DropdownMenuItem(
-        text = {
-            Text(
-                stringResource(R.string.podcast_unsubscribe_full),
-                color = MaterialTheme.colorScheme.error,
-                style = ru.e1173.nookast.designsystem.NookType.rowTitle,
-            )
-        },
-        leadingIcon = {
-            Surface(
-                modifier = Modifier.size(if (largeControls) 38.dp else 30.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.errorContainer,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    UnsubscribeGlyph(
-                        Modifier.size(if (largeControls) 21.dp else 17.dp),
-                        MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        },
-        onClick = onUnsubscribe,
-        modifier = Modifier.heightIn(min = if (largeControls) 72.dp else 48.dp),
-    )
-}
-
-@Composable
-private fun UnsubscribeGlyph(modifier: Modifier = Modifier, color: Color) {
-    // Drawn from NookIcons (design audit 3.7).
-    androidx.compose.material3.Icon(ru.e1173.nookast.designsystem.NookIcons.Close, contentDescription = null, tint = color, modifier = modifier)
 }
 
 @Composable
@@ -2236,7 +2097,7 @@ private fun FeedProblemPill(
     val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
     var explain by remember { mutableStateOf(false) }
     val coral = ru.e1173.nookast.designsystem.NookFixedColors.alertCoral(colors.isDark)
-    val tone = if (readByPhone) colors.textSecondary else coral
+    val tone = if (readByPhone) colors.textSecondary else ru.e1173.nookast.designsystem.NookFixedColors.alertText(colors.isDark)
     val since = problem.failingSinceEpochMs?.let {
         java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault())
             .format(java.time.format.DateTimeFormatter.ofPattern("d MMMM", locale))

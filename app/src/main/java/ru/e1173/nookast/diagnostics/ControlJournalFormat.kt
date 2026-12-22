@@ -117,6 +117,18 @@ internal object ControlJournalFormat {
         else -> reason.toString()
     }
 
+    /**
+     * A player error without its message, which may carry the source's address: the code by name,
+     * the HTTP status, what recovery makes of it and the chain of exception classes (DNS, timeout, TLS).
+     */
+    fun playerError(errorCode: Int, httpStatus: Int?, kind: String, cause: Throwable?): String = buildString {
+        append(androidx.media3.common.PlaybackException.getErrorCodeName(errorCode)).append('(').append(errorCode).append(')')
+        append(" http=").append(httpStatus ?: "-")
+        append(" kind=").append(kind)
+        val chain = generateSequence(cause) { it.cause?.takeIf { next -> next !== it } }.take(4).map { it.javaClass.simpleName }.toList()
+        if (chain.isNotEmpty()) append(" cause=").append(chain.joinToString(">"))
+    }
+
     fun playbackState(state: Int): String = when (state) {
         Player.STATE_IDLE -> "IDLE"
         Player.STATE_BUFFERING -> "BUFFERING"

@@ -49,4 +49,49 @@ class AccentContrastTest {
             )
         }
     }
+
+    /** BL-031: a plain mix with the amber left Winter 45 % of its chroma and Mint 67 %. */
+    @Test
+    fun `morning and evening warm the night accents without paling them`() {
+        ThemePalette.entries.forEach { palette ->
+            val base = nookastColors(palette, dark = true)
+            listOf(SkyMood.MORNING, SkyMood.EVENING).forEach { mood ->
+                listOf(0.3f, 0.7f, 1f).forEach { intensity ->
+                    val shifted = base.underSky(SkyState(mood, intensity))
+                    listOf(
+                        base.accent to shifted.accent,
+                        base.accentStrong to shifted.accentStrong,
+                        base.accentFill to shifted.accentFill,
+                        base.accentText to shifted.accentText,
+                        base.trackFill to shifted.trackFill,
+                    ).forEach { (before, after) ->
+                        val kept = after.chroma() / before.chroma()
+                        // On Air and the deep violet of Lavender are at the edge of sRGB, which holds less chroma at the new lightness.
+                        val floor = if (before == base.accentStrong) 0.85f else 0.9f
+                        assertTrue("dark $palette $mood $intensity keeps $kept of its chroma", kept >= floor)
+                        val turn = Math.toDegrees(hueTurn(before.hue(), after.hue()).toDouble())
+                        assertTrue("dark $palette $mood $intensity turns $turn°", kotlin.math.abs(turn) <= 12.0)
+                        assertTrue("dark $palette $mood $intensity does not shift", before != after)
+                    }
+                }
+            }
+        }
+    }
+
+    /** D-06: a problem said in words reads on the page and on its own quiet tile, in every palette. */
+    @Test
+    fun `the alert text reads on every background`() {
+        ThemePalette.entries.forEach { palette ->
+            listOf(true, false).forEach { dark ->
+                val colors = nookastColors(palette, dark)
+                val tile = colors.textSecondary.copy(alpha = if (dark) 0.12f else 0.09f).compositeOver(colors.background)
+                listOf(colors.background, colors.surface.compositeOver(colors.background), tile).forEach { ground ->
+                    val c = contrast(NookFixedColors.alertText(dark), ground)
+                    assertTrue("$palette dark=$dark text $c", c >= 4.5)
+                    val dot = contrast(NookFixedColors.alertCoral(dark), ground)
+                    println("$palette dark=$dark text ${"%.2f".format(c)} dot ${"%.2f".format(dot)}")
+                }
+            }
+        }
+    }
 }

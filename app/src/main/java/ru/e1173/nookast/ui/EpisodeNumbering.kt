@@ -107,17 +107,19 @@ internal fun episodeNumberLabel(number: EpisodeNumber?): String? {
     }
 }
 
+/** The one separator of the metadata lines: a bullet of the font (user, 29.10.2026). */
+internal const val META_SEPARATOR = " • "
+
 /**
- * The quiet line under an episode title: podcast name (where the list mixes podcasts), then the
- * season and episode, a bullet of the font, and the date with its year (user, 29.10.2026); today,
- * yesterday and the day before read as words (user, 29.10.2026).
+ * The quiet line over an episode title: the season and episode, a bullet, and the date with its year
+ * (user, 29.10.2026); today, yesterday and the day before read as words (user, 29.10.2026). A list that
+ * mixes podcasts puts the name before it, see [EpisodeStackText].
  */
 @Composable
 internal fun episodeMetaLine(
     episodeId: Int,
     title: String,
     publishedAt: String?,
-    podcastName: String? = null,
 ): String {
     val locale = LocalConfiguration.current.locales[0]
     val number = LocalEpisodeNumbers.current[episodeId]?.takeUnless(EpisodeNumber::isEmpty)
@@ -130,9 +132,7 @@ internal fun episodeMetaLine(
             else -> listDate(value, locale)
         }
     }
-    val numbered = listOfNotNull(episodeNumberLabel(number), date).joinToString(" • ")
-    return listOfNotNull(podcastName?.takeIf(String::isNotBlank), numbered.takeIf(String::isNotBlank))
-        .joinToString(" · ")
+    return listOfNotNull(episodeNumberLabel(number), date).joinToString(META_SEPARATOR)
 }
 
 /** Whole days from the publication to today, in the device's zone; null when unreadable. */

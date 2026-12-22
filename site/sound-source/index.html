@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Where the sound comes from: the source pill and card in Nookast</title>
+<meta name="description" content="How Nookast picks between the podcast's host, your PinePods server, the cache and downloads, what the source card says in each case, and what happens when a host is out of reach.">
+<link rel="canonical" href="https://e1173-te4.github.io/nookast/sound-source/">
+<link rel="icon" type="image/png" href="../branding/nookast-icon.png">
+<meta name="theme-color" content="#1f0838">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Nookast">
+<meta property="og:title" content="Where the sound comes from in Nookast">
+<meta property="og:description" content="The podcast's host, your PinePods server or the phone: the source card tells you which, and why.">
+<meta property="og:url" content="https://e1173-te4.github.io/nookast/sound-source/">
+<meta property="og:image" content="https://e1173-te4.github.io/nookast/branding/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="../site.css">
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <a class="brand" href="../"><img src="../branding/nookast-icon.png" alt="">Nookast</a>
+    <div class="links">
+      <a href="../">Home</a>
+      <a href="../install/">Install</a>
+      <a href="./" aria-current="page">Sound source</a>
+      <a href="#ru">По-русски</a>
+      <a href="https://github.com/e1173-te4/nookast">GitHub</a>
+    </div>
+  </nav>
+
+  <main class="page">
+    <h1>Where the sound comes from</h1>
+    <p class="lead">An episode can play from a file on the phone, from the cache, straight from
+    the podcast's host or through your PinePods server. The source pill under the time in Now
+    Playing names the one in use.</p>
+    <p class="meta">Nookast 1.2.8 · checked on 17 December 2026</p>
+
+    <figure>
+      <img src="../screenshots/phone-now-playing-new-year.png" alt="The source card open on Now Playing: Playing directly, RSS from the podcast's host, with internet, buffer and quality tiles" loading="lazy">
+      <figcaption>The source card while an episode streams straight from its host. The rest of
+      the player dims so the card is easy to read.</figcaption>
+    </figure>
+
+    <h2>The order Nookast tries</h2>
+    <ol class="steps">
+      <li>A download on the phone. It needs no network at all.</li>
+      <li>The cache. Whatever you've played stays on the phone, up to 1 GB, so going back or seeking back
+      doesn't load it again.</li>
+      <li>The podcast's own host, the address in the feed.</li>
+      <li>Your PinePods server, when the host doesn't answer or the server already has a copy.</li>
+    </ol>
+    <p>Progress goes to your server whichever source plays.</p>
+
+    <h2>When the host is out of reach</h2>
+    <p>Some hosts can't be reached from a given network, while your server can still get to them.
+    When the host doesn't answer, playback moves to your server within a few seconds and carries
+    on from the same second. Nookast remembers that host for 6 hours, so the next episode from it
+    starts through the server right away.</p>
+    <p>If the server has no copy yet, it fetches the episode, and the card says Server is
+    downloading. When the file is ready, the sound moves to the copy at the same second. Starting
+    through the server is slower than starting from the host, because the server has to fetch the
+    beginning of the episode first. This only works if your server itself can reach the host.</p>
+
+    <h2>Reading the card</h2>
+    <p>Tap the pill to open the card. It draws the connection as a small scene and checks the
+    internet, your server and the host one by one. Hold the pill to run that check without
+    opening the card.</p>
+    <dl>
+      <dt>Playing directly</dt>
+      <dd>The host is responding and the buffer is full. Progress saves to the server.</dd>
+      <dt>Server stepped in</dt>
+      <dd>The host did not answer, so the server is sending the episode. Nothing to do.</dd>
+      <dt>Server is downloading</dt>
+      <dd>The server is fetching the episode from the host for you.</dd>
+      <dt>Playing the server copy</dt>
+      <dd>The server already has this episode, so it plays from there.</dd>
+      <dt>Episode on device, Episode in the cache</dt>
+      <dd>The whole episode is on the phone and plays without the network.</dd>
+      <dt>Server unreachable, Server trouble</dt>
+      <dd>The sound comes from the host and does not stop. Your progress syncs once the server
+      is back.</dd>
+      <dt>No internet</dt>
+      <dd>The player uses up the buffer, then pauses. The sound returns with the network.</dd>
+    </dl>
+
+    <section id="ru" class="ru" lang="ru">
+      <h2>По-русски</h2>
+      <p>Звук может идти из загрузки на телефоне, из кеша, прямо с хоста подкаста или через ваш
+      сервер PinePods. Какой источник сейчас в деле, видно по пилюле под временем в плеере. Если
+      на неё нажать, откроется карточка: на сценке видна вся цепочка, а интернет, сервер и хост
+      проверяются по очереди.</p>
+      <p>Бывает, что до хоста подкаста из вашей сети не достучаться, а сервер до него достаёт.
+      Тогда через несколько секунд звук переходит на сервер и продолжается с той же секунды, а
+      такой хост приложение помнит 6 часов и следующий выпуск с него сразу берёт через сервер. Если
+      у сервера ещё нет копии, он скачивает выпуск, и когда файл готов, звук переходит на копию без
+      скачка. Прогресс уходит на сервер, откуда бы ни шёл звук.</p>
+    </section>
+  </main>
+
+  <footer>
+    <div class="row">
+      <div>Nookast · <a href="https://github.com/e1173-te4/nookast/blob/main/LICENSE.md">PolyForm Noncommercial 1.0.0</a> · not affiliated with <a href="https://github.com/madeofpendletonwool/PinePods">PinePods</a></div>
+      <div><a href="https://github.com/e1173-te4/nookast/blob/main/SECURITY.md">Security</a> · <a href="https://github.com/e1173-te4/nookast/issues">Issues</a> · <a href="../llms.txt">llms.txt</a></div>
+    </div>
+  </footer>
+</div>
+</body>
+</html>

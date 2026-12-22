@@ -53,7 +53,7 @@ class PrefetchScenariosTest {
 
     @After
     fun tearDown() {
-        runCatching { cache.release() }
+        ru.e1173.nookast.core.errors.bestEffort { cache.release() }
         directory.deleteRecursively()
     }
 

@@ -13,6 +13,8 @@
 - [AGENTS.md](AGENTS.md): layout, build and rules for AI coding agents
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to report bugs and propose changes
 - [SECURITY.md](SECURITY.md): private vulnerability reporting
+- [Install guide](https://e1173-te4.github.io/nookast/install/): install, sign in, updates and checking the APK
+- [Where the sound comes from](https://e1173-te4.github.io/nookast/sound-source/): the source pill and card, and streaming through the server when a host is out of reach
 - [Release notes](release-notes/): what changed in each version
 
 ## Optional

@@ -38,7 +38,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.e1173.nookast.designsystem.Manrope
-import ru.e1173.nookast.designsystem.rememberReducedMotion
+import ru.e1173.nookast.designsystem.rememberEndlessMotion
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.min
@@ -64,8 +64,8 @@ fun NookConnectionScene(
     flash: () -> Float = { 0f },
     onTap: ((SceneFocus) -> Unit)? = null,
 ) {
-    val reduced = rememberReducedMotion()
-    val moving = live && !reduced
+    // Holds still with «remove animations» and outside RESUMED; the power saver keeps the story going.
+    val moving = live && rememberEndlessMotion(decorative = false)
     val time = remember { mutableFloatStateOf(STILL_TIME) }
     // The flow clock advances at an eased pace: a jump in bandwidth speeds the stream up softly and a
     // fast download never makes the couriers flicker.
