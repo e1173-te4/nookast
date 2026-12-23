@@ -162,7 +162,7 @@ internal fun EpisodeCardScreen(
                             } else {
                                 add(EpisodeMenuItem(stringResource(R.string.mark_played_action), actions.onMarkPlayed))
                             }
-                            addHiddenItems(hiding.onHide(entry.episodeId), hiding.onRestore(entry.episodeId))
+                            hiddenMenuItem(hiding.onHide(entry.episodeId), hiding.onRestore(entry.episodeId))?.let(::add)
                             if (!entry.podcastName.isNullOrBlank()) {
                                 add(EpisodeMenuItem(stringResource(R.string.episode_card_go_to_podcast), actions.onOpenPodcast))
                             }

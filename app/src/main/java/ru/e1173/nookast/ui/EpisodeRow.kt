@@ -472,14 +472,16 @@ internal fun EpisodeDownloadMark(
     }
 }
 
-/** «Not going to listen» or «Return to the list», shared by the rows and the episode card. */
+/**
+ * «Not going to listen» or «Return to the list», shared by the rows and the episode card.
+ * It returns the item and never adds it to a list itself: a composable without a result can be paused
+ * and run again on its own, after `buildList` has closed its list, and that crashed 1.2.8 (BL-090).
+ */
 @Composable
-internal fun MutableList<EpisodeMenuItem>.addHiddenItems(onHide: (() -> Unit)?, onRestore: (() -> Unit)?) {
-    if (onRestore != null) {
-        add(EpisodeMenuItem(stringResource(R.string.episode_unhide), onRestore))
-    } else if (onHide != null) {
-        add(EpisodeMenuItem(stringResource(R.string.episode_hide), onHide))
-    }
+internal fun hiddenMenuItem(onHide: (() -> Unit)?, onRestore: (() -> Unit)?): EpisodeMenuItem? = when {
+    onRestore != null -> EpisodeMenuItem(stringResource(R.string.episode_unhide), onRestore)
+    onHide != null -> EpisodeMenuItem(stringResource(R.string.episode_hide), onHide)
+    else -> null
 }
 
 /** The standard "⋯" menu of an episode: add to the queue, mark played, download or delete. */
@@ -502,7 +504,7 @@ internal fun standardEpisodeMenu(
     } else {
         add(EpisodeMenuItem(stringResource(R.string.mark_played_action), onMarkPlayed))
     }
-    addHiddenItems(onHide, onRestore)
+    hiddenMenuItem(onHide, onRestore)?.let(::add)
     if (downloaded && onDeleteDownload != null) {
         add(EpisodeMenuItem(stringResource(R.string.delete_download), onDeleteDownload, destructive = true))
     } else if (!downloaded) {

@@ -51,10 +51,10 @@ android {
         applicationId = "ru.e1173.nookast"
         minSdk = 26
         targetSdk = 37
-        versionCode = 73
-        versionName = "1.2.8"
+        versionCode = 74
+        versionName = "1.2.9"
         // The APK name the user sees in chat (APK-3.12); shown in Settings → About.
-        buildConfigField("String", "DELIVERY", "\"1.2.8\"")
+        buildConfigField("String", "DELIVERY", "\"1.2.9\"")
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
         buildConfigField("boolean", "GIT_DIRTY", gitDirty.toString())
         // Over-the-air updates from the public releases (user, 2.11.2026): release builds only. A local
