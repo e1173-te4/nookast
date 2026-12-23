@@ -89,4 +89,16 @@ class SkyModesTest {
         // Before sunset a white-night day still has its evening.
         assertEquals(SkyMood.EVENING, skyState(at(6, 21, 21), NORTH_LATITUDE, NORTH_LONGITUDE).mood)
     }
+
+    @Test
+    fun `every hour of the year has a sky at any latitude`() {
+        for (latitude in listOf(-90.0, -66.6, -23.4, 0.0, 45.0, 66.6, 80.0, 90.0)) {
+            var now = ZonedDateTime.of(2028, 1, 1, 0, 30, 0, 0, zone)
+            while (now.year == 2028) {
+                val sky = skyState(now, latitude, NORTH_LONGITUDE)
+                assertTrue("$now at $latitude: $sky", sky.intensity in 0f..1f && (sky.mood == SkyMood.NONE) == (sky.intensity == 0f))
+                now = now.plusHours(3)
+            }
+        }
+    }
 }

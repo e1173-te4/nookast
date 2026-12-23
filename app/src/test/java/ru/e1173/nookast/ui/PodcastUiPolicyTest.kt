@@ -4,7 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.e1173.nookast.R
 import ru.e1173.nookast.data.local.PodcastSubscriptionEntity
+import ru.e1173.nookast.data.remote.ServerFeedError
+import ru.e1173.nookast.data.remote.ServerFeedProblem
 import ru.e1173.nookast.offline.EpisodeDownloadState
 import ru.e1173.nookast.preferences.PodcastSortMode
 
@@ -85,6 +88,19 @@ class PodcastUiPolicyTest {
         assertFalse(shouldShowPodcastDownloadStatus(EpisodeDownloadState.QUEUED))
         assertFalse(shouldShowPodcastDownloadStatus(EpisodeDownloadState.DOWNLOADING))
         assertTrue(shouldShowPodcastDownloadStatus(EpisodeDownloadState.DOWNLOADED))
+    }
+
+    @Test
+    fun blockedFeedNamesItsOwnReasonBeforeThePrivateAddress() {
+        fun message(kind: ServerFeedError, privateAddress: Boolean, readByPhone: Boolean) =
+            feedProblemMessage(ServerFeedProblem(1, kind, null, reported = true, privateAddress = privateAddress), readByPhone)
+
+        assertEquals(FeedProblemMessage(R.string.feed_problem_blocked), message(ServerFeedError.BLOCKED, true, false))
+        assertEquals(FeedProblemMessage(R.string.feed_problem_blocked_server_only), message(ServerFeedError.BLOCKED, true, true))
+        // PinePods 0.9.1 and 0.9.2 have no such kind: only the words of the error tell.
+        assertEquals(FeedProblemMessage(R.string.feed_problem_private_address), message(ServerFeedError.OTHER, true, true))
+        assertEquals(FeedProblemMessage(R.string.feed_problem, R.string.feed_error_gone), message(ServerFeedError.GONE, false, false))
+        assertEquals(R.string.feed_error_blocked, feedErrorText(ServerFeedError.BLOCKED))
     }
 
     private fun podcast(

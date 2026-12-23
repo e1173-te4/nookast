@@ -185,7 +185,10 @@ enum class QueueSwipeAction {
     NONE,
     DOWNLOAD_OR_DELETE,
     MARK_PLAYED,
-    REMOVE_FROM_QUEUE;
+    REMOVE_FROM_QUEUE,
+
+    /** «Not going to listen»: out of the queue and out of every list (DEC-098). */
+    HIDE_EPISODE;
 
     companion object {
         fun fromStoredValue(value: String?, default: QueueSwipeAction): QueueSwipeAction =

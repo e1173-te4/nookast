@@ -4,6 +4,10 @@ import ru.e1173.nookast.data.local.boundedDescription
 import ru.e1173.nookast.core.network.optText
 import ru.e1173.nookast.core.network.HttpClients
 import java.io.IOException
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -14,68 +18,38 @@ import org.json.JSONTokener
 import ru.e1173.nookast.auth.AuthSession
 import ru.e1173.nookast.auth.ServerAddress
 import ru.e1173.nookast.core.errors.bestEffort
+import ru.e1173.nookast.core.sync.keepsListeningReport
 
 data class DashboardSnapshot(
     val analytics: DashboardAnalytics = DashboardAnalytics(),
     val playlists: List<DashboardPlaylist> = emptyList(),
     val savedEpisodes: List<DashboardEpisode> = emptyList(),
-    val savedEpisodeCount: Int = 0,
     /** Every saved episode; [savedEpisodes] holds only the latest. */
     val savedEpisodeIds: Set<Int> = savedEpisodes.mapTo(mutableSetOf()) { it.episodeId },
-    val serverDownloadedCount: Int = 0,
-    val queueCount: Int = 0,
     val refreshedAtEpochMs: Long = 0,
 )
 
+/**
+ * «Your week» (BL-072). The figures come together from one source: the server's listening journal
+ * once it holds seven full days, else the listening history and the home overview.
+ */
 data class DashboardAnalytics(
+    /** The server's own weekly total; shown only while there are no [recentDays]. */
     val weeklyListenSeconds: Long = 0,
     val weeklyCompletedEpisodes: Int = 0,
-    val currentStreakDays: Int = 0,
-    val completionRatePercent: Double = 0.0,
-    val topPodcasts: List<DashboardTopPodcast> = emptyList(),
-    val favoriteCategories: List<DashboardCategory> = emptyList(),
-    val listeningByDay: List<DashboardDay> = emptyList(),
-    val longestEpisode: DashboardLongestEpisode? = null,
-    val listeningBadge: String = "",
-    val totalDownloadedBytes: Long = 0,
-    val totalDownloadedFormatted: String = "",
-    /** The last 7 local days from the server's listening history, oldest first (label = ISO date). */
+    /** Seven days, oldest first (label = ISO date). */
     val recentDays: List<DashboardDay> = emptyList(),
     val weekPodcastName: String = "",
     val weekPodcastSeconds: Long = 0,
-    /** The hour of day this account listens at most often; -1 when the history is too short. */
-    val usualListeningHour: Int = -1,
-    /**
-     * Seconds listened in PinePods itself: the history after the import of older listening (a
-     * burst of rows sharing one minute; user, 29.10.2026). -1 when the page read did not reach it.
-     */
-    val pinePodsSeconds: Long = -1,
-    /** The local date PinePods history starts on (the import or the oldest row), ISO; blank if unknown. */
-    val pinePodsSince: String = "",
-)
-
-data class DashboardTopPodcast(
-    val podcastId: Int?,
-    val name: String,
-    val artworkUrl: String,
-    val listenSeconds: Long,
-)
-
-data class DashboardCategory(
-    val name: String,
-    val listenSeconds: Long,
+    /** Known from the journal only; null when the podcast left the library. */
+    val weekPodcastId: Int? = null,
+    val weekPodcastArtworkUrl: String = "",
+    val fromJournal: Boolean = false,
 )
 
 data class DashboardDay(
     val label: String,
     val listenSeconds: Long,
-)
-
-data class DashboardLongestEpisode(
-    val episodeId: Int?,
-    val title: String,
-    val podcastName: String,
-    val durationSeconds: Long,
 )
 
 data class DashboardPlaylist(
@@ -113,6 +87,8 @@ class DashboardClient(
         session: AuthSession,
         cached: DashboardSnapshot?,
         refreshedAtEpochMs: Long,
+        serverVersion: String?,
+        zone: ZoneId = ZoneId.systemDefault(),
     ): DashboardSnapshot {
         val baseUrl = ServerAddress.normalize(session.serverUrl).getOrThrow()
         val failures = mutableListOf<Throwable>()
@@ -125,12 +101,6 @@ class DashboardClient(
             null
         }
 
-        val extended = fetchSection(
-            endpoint(baseUrl, "/api/data/get_extended_stats", session.userId),
-        )
-        val overview = fetchSection(
-            endpoint(baseUrl, "/api/data/home_overview", session.userId),
-        )
         val playlists = fetchSection(
             endpoint(baseUrl, "/api/data/get_playlists", session.userId),
         )
@@ -145,42 +115,53 @@ class DashboardClient(
         )
         val saved = savedPage(SAVED_EPISODE_LIMIT, 0)
 
-        // Your week reads the account's own history, so every device shows the same days
+        // Your week reads the account's own record, so every device shows the same days
         // (user, 29.10.2026: no device-only statistics).
-        val history = fetchSection(
-            requireNotNull(baseUrl.resolve("/api/data/user_history/${session.userId}"))
-                .newBuilder()
-                .addQueryParameter("limit", HISTORY_LIMIT.toString())
-                .addQueryParameter("offset", "0")
-                .addQueryParameter("sort_by", "date")
-                .addQueryParameter("sort_order", "desc")
-                .build(),
-        )
+        val now = Instant.ofEpochMilli(refreshedAtEpochMs)
+        var journal: DashboardAnalytics? = null
+        var journalFailed = false
+        if (keepsListeningReport(serverVersion)) {
+            runCatching { journalWeek(now, zone) { from, to -> fetchSection(reportUrl(baseUrl, session.userId, from, to)) } }
+                .onSuccess { journal = it }
+                .onFailure { journalFailed = true }
+        }
+        // A journal week that was once shown is kept whole when the server cannot be asked: its
+        // figures and the history's do not mix. Only while it still ends today or yesterday, though.
+        val cachedJournal = cached?.analytics?.takeIf { it.fromJournal }
+        val cachedEnd = cachedJournal?.recentDays?.lastOrNull()?.label
+            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        val keepCached = journalFailed && cachedEnd != null &&
+            !cachedEnd.isBefore(now.atZone(zone).toLocalDate().minusDays(1))
+        var overview: String? = null
+        var history: String? = null
+        if (journal == null && !keepCached) {
+            overview = fetchSection(endpoint(baseUrl, "/api/data/home_overview", session.userId))
+            history = fetchSection(
+                requireNotNull(baseUrl.resolve("/api/data/user_history/${session.userId}"))
+                    .newBuilder()
+                    .addQueryParameter("limit", HISTORY_PAGE.toString())
+                    .addQueryParameter("offset", "0")
+                    .addQueryParameter("sort_by", "date")
+                    .addQueryParameter("sort_order", "desc")
+                    .build(),
+            )
+        }
 
         if (successfulSections == 0) {
             throw failures.firstOrNull() ?: QueueLoadException(QueueLoadError.NETWORK)
         }
 
-        var analytics = cached?.analytics ?: DashboardAnalytics()
-        extended?.let { analytics = parseExtendedStats(it, analytics) }
-        var savedCount = cached?.savedEpisodeCount ?: 0
-        var downloadedCount = cached?.serverDownloadedCount ?: 0
-        var queueCount = cached?.queueCount ?: 0
-        overview?.let {
-            val parsed = parseHomeOverview(it, analytics)
-            analytics = parsed.analytics
-            savedCount = parsed.savedCount
-            downloadedCount = parsed.downloadedCount
-            queueCount = parsed.queueCount
+        var analytics = journal ?: cached?.analytics ?: DashboardAnalytics()
+        // Over a journal week the overview's totals come only with the history's days.
+        if (cachedJournal == null || history != null) {
+            overview?.let { runCatching { analytics = parseHomeOverview(it, analytics) } }
         }
-
         history?.let {
-            runCatching { parseRecentHistory(it, analytics, java.time.LocalDate.now(), java.time.ZoneId.systemDefault()) }
+            runCatching { parseRecentHistory(it, analytics, now.atZone(zone).toLocalDate(), zone) }
                 .onSuccess { parsed -> analytics = parsed }
         }
 
         val parsedSaved = saved?.let(::parseSavedEpisodes)
-        if (parsedSaved != null) savedCount = parsedSaved.total
         val savedIds = parsedSaved?.podcastEpisodeIds?.toMutableSet()
         if (parsedSaved != null && savedIds != null) {
             var offset = SAVED_EPISODE_LIMIT
@@ -200,76 +181,76 @@ class DashboardClient(
             analytics = analytics,
             playlists = playlists?.let(::parsePlaylists) ?: cached?.playlists.orEmpty(),
             savedEpisodes = parsedSaved?.episodes ?: cached?.savedEpisodes.orEmpty(),
-            savedEpisodeCount = savedCount,
             savedEpisodeIds = savedIds ?: cached?.savedEpisodeIds.orEmpty(),
-            serverDownloadedCount = downloadedCount,
-            queueCount = queueCount,
             refreshedAtEpochMs = refreshedAtEpochMs,
         )
     }
 
-    internal fun parseExtendedStats(
-        body: String,
-        previous: DashboardAnalytics = DashboardAnalytics(),
-    ): DashboardAnalytics {
-        val root = bodyObject(body)
-        return previous.copy(
-            currentStreakDays = root.optIntAny(
-                "current_streak",
-                "current_streak_days",
-                fallback = previous.currentStreakDays,
-            ).coerceAtLeast(0),
-            completionRatePercent = root.optDoubleAny(
-                "completion_rate",
-                fallback = previous.completionRatePercent,
-            ).coerceIn(0.0, 100.0),
-            topPodcasts = root.optArray("top_podcasts")
-                ?.let(::parseTopPodcasts)
-                ?: previous.topPodcasts,
-            favoriteCategories = root.optArray("favorite_categories")
-                ?.let(::parseCategories)
-                ?: previous.favoriteCategories,
-            listeningByDay = root.optListeningDays("listening_by_dow", "listening_by_day")
-                ?: previous.listeningByDay,
-            longestEpisode = root.optObject("longest_episode")
-                ?.let(::parseLongestEpisode)
-                ?: previous.longestEpisode,
-            listeningBadge = root.optStringAny("listening_badge")
-                .ifBlank { previous.listeningBadge },
-            totalDownloadedBytes = root.optLongAny(
-                "total_downloaded_bytes",
-                fallback = previous.totalDownloadedBytes,
-            ).coerceAtLeast(0),
-            totalDownloadedFormatted = root.optStringAny("total_downloaded_formatted")
-                .ifBlank { previous.totalDownloadedFormatted },
+    /**
+     * The week from `listening_report`, or null while the journal is younger than seven full days.
+     * Its days are the server user's, so «today» is taken in the zone the report names.
+     */
+    private fun journalWeek(
+        now: Instant,
+        deviceZone: ZoneId,
+        ask: (LocalDate, LocalDate) -> String?,
+    ): DashboardAnalytics? {
+        fun report(today: LocalDate) = bodyObject(
+            ask(today.minusDays(6), today) ?: throw QueueLoadException(QueueLoadError.SERVER),
+            unwrapData = false,
+        )
+        var today = now.atZone(deviceZone).toLocalDate()
+        var root = report(today)
+        val zone = runCatching { ZoneId.of(root.optStringAny("timezone")) }.getOrDefault(ZoneOffset.UTC)
+        val serverToday = now.atZone(zone).toLocalDate()
+        // The journal's first day is only partly recorded.
+        val since = runCatching { LocalDate.parse(root.optStringAny("recorded_since")) }.getOrNull() ?: return null
+        if (serverToday.isBefore(since.plusDays(JOURNAL_AFTER_DAYS))) return null
+        if (serverToday != today) {
+            today = serverToday
+            root = report(today)
+        }
+        return parseListeningReport(root, today)
+    }
+
+    internal fun parseListeningReport(root: JSONObject, today: LocalDate): DashboardAnalytics {
+        val daily = root.optJSONArray("daily").objects()
+            .associate { it.optStringAny("date") to it.optLongAny("seconds", fallback = 0).coerceAtLeast(0) }
+        // The server leaves out the days without listening.
+        val days = (6 downTo 0).map { back ->
+            val date = today.minusDays(back.toLong()).toString()
+            DashboardDay(date, daily[date] ?: 0)
+        }
+        val top = root.optJSONArray("top_podcasts").objects().firstOrNull()
+        return DashboardAnalytics(
+            weeklyListenSeconds = days.sumOf { it.listenSeconds },
+            weeklyCompletedEpisodes = root.optIntAny("finished", fallback = 0).coerceAtLeast(0),
+            recentDays = days,
+            weekPodcastName = top?.optStringAny("name").orEmpty(),
+            weekPodcastSeconds = top?.optLongAny("seconds", fallback = 0)?.coerceAtLeast(0) ?: 0,
+            weekPodcastId = top?.optNullableInt("podcast_id"),
+            weekPodcastArtworkUrl = top?.optStringAny("artwork").orEmpty(),
+            fromJournal = true,
         )
     }
 
     internal fun parseHomeOverview(
         body: String,
         previous: DashboardAnalytics = DashboardAnalytics(),
-    ): HomeOverviewResult {
-        val root = bodyObject(body)
-        val weekly = root.optObject("weekly_stats") ?: JSONObject()
-        val overviewTop = root.optArray("top_podcasts")?.let(::parseTopPodcasts).orEmpty()
-        return HomeOverviewResult(
-            analytics = previous.copy(
-                weeklyListenSeconds = weekly.optLongAny(
-                    "seconds_listened",
-                    "listen_time",
-                    fallback = previous.weeklyListenSeconds,
-                ).coerceAtLeast(0),
-                weeklyCompletedEpisodes = weekly.optIntAny(
-                    "episodes_completed",
-                    "completed_episodes",
-                    fallback = previous.weeklyCompletedEpisodes,
-                ).coerceAtLeast(0),
-                topPodcasts = overviewTop.ifEmpty { previous.topPodcasts },
-            ),
-            savedCount = root.optIntAny("saved_count", fallback = 0).coerceAtLeast(0),
-            downloadedCount = root.optIntAny("downloaded_count", fallback = 0)
-                .coerceAtLeast(0),
-            queueCount = root.optIntAny("queue_count", fallback = 0).coerceAtLeast(0),
+    ): DashboardAnalytics {
+        val weekly = bodyObject(body).optObject("weekly_stats") ?: JSONObject()
+        return previous.copy(
+            weeklyListenSeconds = weekly.optLongAny(
+                "seconds_listened",
+                "listen_time",
+                fallback = previous.weeklyListenSeconds,
+            ).coerceAtLeast(0),
+            weeklyCompletedEpisodes = weekly.optIntAny(
+                "episodes_completed",
+                "completed_episodes",
+                fallback = previous.weeklyCompletedEpisodes,
+            ).coerceAtLeast(0),
+            fromJournal = false,
         )
     }
 
@@ -381,128 +362,22 @@ class DashboardClient(
             .addQueryParameter("user_id", userId.toString())
             .build()
 
-    private fun parseTopPodcasts(items: JSONArray): List<DashboardTopPodcast> = buildList {
-        for (index in 0 until items.length()) {
-            val item = items.optJSONObject(index) ?: continue
-            val name = item.optStringAny("podcast_name", "podcastname", "name")
-            if (name.isBlank()) continue
-            add(
-                DashboardTopPodcast(
-                    podcastId = item.optNullableInt("podcast_id", "podcastid", "id"),
-                    name = name,
-                    artworkUrl = item.optStringAny(
-                        "artwork_url",
-                        "artworkurl",
-                        "podcast_artwork",
-                    ),
-                    listenSeconds = item.optLongAny(
-                        "total_listen_time",
-                        "listen_time",
-                        "seconds_listened",
-                        fallback = 0,
-                    ).coerceAtLeast(0),
-                ),
-            )
-        }
-    }
-
-    private fun parseCategories(items: JSONArray): List<DashboardCategory> = buildList {
-        for (index in 0 until items.length()) {
-            val item = items.optJSONObject(index) ?: continue
-            val name = item.optStringAny("category", "name")
-            if (name.isBlank()) continue
-            add(
-                DashboardCategory(
-                    name = name,
-                    listenSeconds = item.optLongAny(
-                        "total_listen_time",
-                        "listen_time",
-                        "seconds_listened",
-                        fallback = 0,
-                    ).coerceAtLeast(0),
-                ),
-            )
-        }
-    }
-
-    private fun parseDays(items: JSONArray): List<DashboardDay> = normalizeListeningDays(
-        buildList {
-            for (index in 0 until items.length()) {
-                // PinePods 0.9 sends `listening_by_dow` as plain seconds by PostgreSQL day of week
-                // (0 = Sunday); reading only objects left every bar empty (user, 27.10.2026).
-                val number = items.opt(index) as? Number
-                if (number != null) {
-                    add(DashboardDay(label = (index % 7).toString(), listenSeconds = number.toLong().coerceAtLeast(0)))
-                    continue
-                }
-                val item = items.optJSONObject(index) ?: continue
-                add(
-                    DashboardDay(
-                        label = item.optStringAny("day_of_week", "day", "label")
-                            .ifBlank { (index + 1).toString() },
-                        listenSeconds = item.optLongAny(
-                            "listen_time",
-                            "seconds_listened",
-                            "total_listen_time",
-                            fallback = 0,
-                        ).coerceAtLeast(0),
-                    ),
-                )
-            }
-        },
-    )
-
-    private fun JSONObject.optListeningDays(vararg names: String): List<DashboardDay>? {
-        names.forEach { name ->
-            when (val value = opt(name)) {
-                is JSONArray -> return parseDays(value)
-                is JSONObject -> {
-                    return normalizeListeningDays(
-                        buildList {
-                            value.keys().forEach { label ->
-                                val raw = value.opt(label)
-                                val seconds = when (raw) {
-                                    is Number -> raw.toLong()
-                                    is JSONObject -> raw.optLongAny(
-                                        "listen_time",
-                                        "seconds_listened",
-                                        "total_listen_time",
-                                        fallback = 0,
-                                    )
-                                    else -> raw?.toString()?.toLongOrNull() ?: 0
-                                }
-                                add(DashboardDay(label, seconds.coerceAtLeast(0)))
-                            }
-                        },
-                    )
-                }
-            }
-        }
-        return null
-    }
-
-    private fun parseLongestEpisode(item: JSONObject): DashboardLongestEpisode? {
-        val title = item.optStringAny("episode_title", "episodetitle", "title")
-        if (title.isBlank()) return null
-        return DashboardLongestEpisode(
-            episodeId = item.optNullableInt("episode_id", "episodeid", "id"),
-            title = title,
-            podcastName = item.optStringAny("podcast_name", "podcastname"),
-            durationSeconds = item.optLongAny(
-                "duration",
-                "episode_duration",
-                "episodeduration",
-                fallback = 0,
-            ).coerceAtLeast(0),
-        )
-    }
+    private fun reportUrl(baseUrl: HttpUrl, userId: Int, from: LocalDate, to: LocalDate): HttpUrl =
+        requireNotNull(baseUrl.resolve("/api/data/listening_report"))
+            .newBuilder()
+            .addQueryParameter("user_id", userId.toString())
+            .addQueryParameter("start", from.toString())
+            .addQueryParameter("end", to.toString())
+            .build()
 
     private companion object {
         const val SAVED_EPISODE_LIMIT = 20
 
         /** The server gives no more at once. */
         const val SAVED_IDS_PAGE = 200
-        const val HISTORY_LIMIT = HISTORY_PAGE
+
+        /** Seven full days after the journal's first, partial one (BL-072). */
+        const val JOURNAL_AFTER_DAYS = 8L
     }
 }
 
@@ -541,21 +416,13 @@ internal fun parseRecentHistory(
     }
     val top = week.filter { it.podcast.isNotBlank() }.groupBy { it.podcast }
         .mapValues { (_, list) -> list.sumOf { it.seconds } }.maxByOrNull { it.value }
-    val hours = real.filter { it.at.toLocalDate().isAfter(today.minusDays(90)) }.map { it.at.hour }
-    val usual = if (hours.size < 5) -1 else hours.groupingBy { it }.eachCount().maxBy { it.value }.key
-    // Everything after the import is PinePods listening; known once the page reaches the import or
-    // holds the whole history.
-    val reachedStart = bursts.isNotEmpty() || items.length() < HISTORY_PAGE
-    val importAt = entries.filter { it.raw.take(16) in bursts }.maxByOrNull { it.at }?.at
-    val since = importAt?.toLocalDate() ?: real.minByOrNull { it.at }?.at?.toLocalDate()
-    val afterImport = if (importAt == null) real else real.filter { it.at.isAfter(importAt) }
     return previous.copy(
         recentDays = days,
         weekPodcastName = top?.key.orEmpty(),
         weekPodcastSeconds = top?.value ?: 0,
-        usualListeningHour = usual,
-        pinePodsSeconds = if (reachedStart) afterImport.sumOf { it.seconds } else previous.pinePodsSeconds,
-        pinePodsSince = if (reachedStart) since?.toString().orEmpty() else previous.pinePodsSince,
+        weekPodcastId = null,
+        weekPodcastArtworkUrl = "",
+        fromJournal = false,
     )
 }
 
@@ -571,13 +438,6 @@ private fun parseServerTime(raw: String, zone: java.time.ZoneId): java.time.Loca
     }.getOrNull()
 }
 
-data class HomeOverviewResult(
-    val analytics: DashboardAnalytics,
-    val savedCount: Int,
-    val downloadedCount: Int,
-    val queueCount: Int,
-)
-
 data class SavedEpisodesResult(
     val episodes: List<DashboardEpisode>,
     val total: Int,
@@ -587,9 +447,6 @@ data class SavedEpisodesResult(
 
 internal fun DashboardSnapshot.toCacheJson(): String = JSONObject().apply {
     put("refreshed_at", refreshedAtEpochMs)
-    put("saved_count", savedEpisodeCount)
-    put("downloaded_count", serverDownloadedCount)
-    put("queue_count", queueCount)
     put("analytics", analytics.toJson())
     put("playlists", JSONArray().apply { playlists.forEach { put(it.toJson()) } })
     put("saved_ids", JSONArray(savedEpisodeIds))
@@ -603,9 +460,6 @@ internal fun dashboardSnapshotFromCacheJson(value: String): DashboardSnapshot? =
         playlists = root.optJSONArray("playlists").objects().map(::dashboardPlaylistFromJson),
         savedEpisodes = root.optJSONArray("saved_episodes").objects()
             .map(::dashboardEpisodeFromJson),
-        savedEpisodeCount = root.optInt("saved_count", 0),
-        serverDownloadedCount = root.optInt("downloaded_count", 0),
-        queueCount = root.optInt("queue_count", 0),
         refreshedAtEpochMs = root.optLong("refreshed_at", 0),
     )
     root.optJSONArray("saved_ids")?.let { ids -> snapshot.copy(savedEpisodeIds = (0 until ids.length()).mapTo(mutableSetOf(), ids::getInt)) }
@@ -615,44 +469,17 @@ internal fun dashboardSnapshotFromCacheJson(value: String): DashboardSnapshot? =
 private fun DashboardAnalytics.toJson(): JSONObject = JSONObject().apply {
     put("weekly_listen_seconds", weeklyListenSeconds)
     put("weekly_completed", weeklyCompletedEpisodes)
-    put("streak", currentStreakDays)
-    put("completion_rate", completionRatePercent)
-    put("badge", listeningBadge)
-    put("downloaded_bytes", totalDownloadedBytes)
-    put("downloaded_formatted", totalDownloadedFormatted)
-    put("top_podcasts", JSONArray().apply { topPodcasts.forEach { put(it.toJson()) } })
-    put("categories", JSONArray().apply { favoriteCategories.forEach { put(it.toJson()) } })
-    put("days", JSONArray().apply { listeningByDay.forEach { put(it.toJson()) } })
-    longestEpisode?.let { put("longest_episode", it.toJson()) }
     put("recent_days", JSONArray().apply { recentDays.forEach { put(it.toJson()) } })
     put("week_podcast", weekPodcastName)
     put("week_podcast_seconds", weekPodcastSeconds)
-    put("usual_hour", usualListeningHour)
-    put("pinepods_seconds", pinePodsSeconds)
-    put("pinepods_since", pinePodsSince)
+    weekPodcastId?.let { put("week_podcast_id", it) }
+    put("week_podcast_artwork", weekPodcastArtworkUrl)
+    put("from_journal", fromJournal)
 }
-
-private fun DashboardTopPodcast.toJson(): JSONObject = JSONObject().apply {
-    podcastId?.let { put("id", it) }
-    put("name", name)
-    put("artwork", artworkUrl)
-    put("seconds", listenSeconds)
-}
-
-private fun DashboardCategory.toJson(): JSONObject = JSONObject()
-    .put("name", name)
-    .put("seconds", listenSeconds)
 
 private fun DashboardDay.toJson(): JSONObject = JSONObject()
     .put("label", label)
     .put("seconds", listenSeconds)
-
-private fun DashboardLongestEpisode.toJson(): JSONObject = JSONObject().apply {
-    episodeId?.let { put("id", it) }
-    put("title", title)
-    put("podcast", podcastName)
-    put("duration", durationSeconds)
-}
 
 private fun DashboardPlaylist.toJson(): JSONObject = JSONObject().apply {
     put("id", playlistId)
@@ -682,101 +509,17 @@ private fun DashboardEpisode.toJson(): JSONObject = JSONObject().apply {
     put("published", publishedAt)
 }
 
-internal fun normalizeListeningDays(days: List<DashboardDay>): List<DashboardDay> {
-    if (days.isEmpty()) return emptyList()
-
-    val secondsByDay = LongArray(WEEKDAY_LABELS.size)
-    val occupied = BooleanArray(WEEKDAY_LABELS.size)
-    val unrecognized = mutableListOf<Long>()
-    days.forEach { day ->
-        val index = weekdayIndex(day.label)
-        if (index == null) {
-            unrecognized += day.listenSeconds.coerceAtLeast(0)
-        } else {
-            secondsByDay[index] += day.listenSeconds.coerceAtLeast(0)
-            occupied[index] = true
-        }
-    }
-
-    var freeIndex = 0
-    unrecognized.forEach { seconds ->
-        while (freeIndex < occupied.size && occupied[freeIndex]) freeIndex++
-        if (freeIndex < occupied.size) {
-            secondsByDay[freeIndex] += seconds
-            occupied[freeIndex] = true
-        }
-    }
-    return WEEKDAY_LABELS.mapIndexed { index, label ->
-        DashboardDay(label = label, listenSeconds = secondsByDay[index])
-    }
-}
-
-private fun weekdayIndex(rawLabel: String): Int? {
-    val label = rawLabel.trim().lowercase()
-        .removeSuffix(".")
-        .replace('ё', 'е')
-    return when (label) {
-        "monday", "mon", "понедельник", "пн", "1" -> 0
-        "tuesday", "tue", "tues", "вторник", "вт", "2" -> 1
-        "wednesday", "wed", "среда", "ср", "3" -> 2
-        "thursday", "thu", "thur", "thurs", "четверг", "чт", "4" -> 3
-        "friday", "fri", "пятница", "пт", "5" -> 4
-        "saturday", "sat", "суббота", "сб", "6" -> 5
-        "sunday", "sun", "воскресенье", "вс", "0", "7" -> 6
-        else -> null
-    }
-}
-
-private val WEEKDAY_LABELS = listOf(
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-)
-
 private fun dashboardAnalyticsFromJson(value: JSONObject) = DashboardAnalytics(
     weeklyListenSeconds = value.optLong("weekly_listen_seconds", 0),
     weeklyCompletedEpisodes = value.optInt("weekly_completed", 0),
-    currentStreakDays = value.optInt("streak", 0),
-    completionRatePercent = value.optDouble("completion_rate", 0.0),
-    topPodcasts = value.optJSONArray("top_podcasts").objects().map { item ->
-        DashboardTopPodcast(
-            podcastId = item.optNullableInt("id"),
-            name = item.optText("name"),
-            artworkUrl = item.optText("artwork"),
-            listenSeconds = item.optLong("seconds"),
-        )
-    },
-    favoriteCategories = value.optJSONArray("categories").objects().map { item ->
-        DashboardCategory(item.optText("name"), item.optLong("seconds"))
-    },
-    listeningByDay = normalizeListeningDays(
-        value.optJSONArray("days").objects().map { item ->
-            DashboardDay(item.optText("label"), item.optLong("seconds"))
-        },
-    ),
-    longestEpisode = value.optJSONObject("longest_episode")?.let { item ->
-        DashboardLongestEpisode(
-            episodeId = item.optNullableInt("id"),
-            title = item.optText("title"),
-            podcastName = item.optText("podcast"),
-            durationSeconds = item.optLong("duration"),
-        )
-    },
-    listeningBadge = value.optText("badge"),
-    totalDownloadedBytes = value.optLong("downloaded_bytes", 0),
-    totalDownloadedFormatted = value.optText("downloaded_formatted"),
     recentDays = value.optJSONArray("recent_days").objects().map { item ->
         DashboardDay(item.optText("label"), item.optLong("seconds"))
     },
     weekPodcastName = value.optText("week_podcast"),
     weekPodcastSeconds = value.optLong("week_podcast_seconds"),
-    usualListeningHour = value.optInt("usual_hour", -1),
-    pinePodsSeconds = value.optLong("pinepods_seconds", -1),
-    pinePodsSince = value.optText("pinepods_since"),
+    weekPodcastId = value.optNullableInt("week_podcast_id"),
+    weekPodcastArtworkUrl = value.optText("week_podcast_artwork"),
+    fromJournal = value.optBoolean("from_journal"),
 )
 
 private fun dashboardPlaylistFromJson(value: JSONObject) = DashboardPlaylist(
@@ -841,11 +584,6 @@ private fun JSONObject.optIntAny(vararg names: String, fallback: Int): Int =
 private fun JSONObject.optLongAny(vararg names: String, fallback: Long): Long =
     names.firstNotNullOfOrNull { name ->
         if (has(name) && !isNull(name)) optLong(name) else null
-    } ?: fallback
-
-private fun JSONObject.optDoubleAny(vararg names: String, fallback: Double): Double =
-    names.firstNotNullOfOrNull { name ->
-        if (has(name) && !isNull(name)) optDouble(name) else null
     } ?: fallback
 
 private fun JSONObject.optNullableInt(vararg names: String): Int? =

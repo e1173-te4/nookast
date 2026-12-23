@@ -5,6 +5,7 @@ import ru.e1173.nookast.core.sync.PlaybackSessions
 import ru.e1173.nookast.core.sync.ProgressIntent
 import ru.e1173.nookast.core.sync.QueueIntent
 import ru.e1173.nookast.core.sync.SyncRepositories
+import ru.e1173.nookast.core.sync.HiddenEpisodeUndo
 import ru.e1173.nookast.core.sync.SyncRepository
 import ru.e1173.nookast.core.sync.anchorForIndex
 import ru.e1173.nookast.sync.ProgressCause
@@ -38,6 +39,19 @@ class SyncStore(private val database: SyncDatabase) {
         require(progress.episodeId == removal.episodeId)
         v8.complete(progress.episodeId, progress.durationMs, PlaybackSessions.current, removeFromQueue = true)
         completedContext?.let { database.offlineCacheDao().upsertCurrentPlaybackContext(it) }
+    }
+
+    /**
+     * «Not going to listen» on the playing episode: the place it stopped at and the hide are one step, so
+     * a return finds both, even after the app was closed in between. Without [progress] the stored place stays:
+     * the player had not reached the episode yet. Null when nothing was hidden.
+     */
+    suspend fun setAside(episodeId: Int, progress: ProgressMutation?): HiddenEpisodeUndo? = database.withTransaction {
+        progress?.let {
+            require(it.episodeId == episodeId)
+            recordProgressV8(it)
+        }
+        v8.hideEpisode(episodeId)
     }
 
     suspend fun recordPodcastCompletion(
@@ -269,28 +283,30 @@ class SyncStore(private val database: SyncDatabase) {
 
     /** A played episode replayed from the beginning becomes unplayed at [positionMs] (§5.13). */
     suspend fun recordReplay(episodeId: Int, positionMs: Long, durationMs: Long?): Boolean =
-        v8.recordProgress(episodeId, ProgressIntent.Rewind(positionMs, durationMs, PlaybackSessions.current ?: DETACHED))
+        v8.recordProgress(episodeId, ProgressIntent.Rewind(positionMs, durationMs, PlaybackSessions.current ?: PlaybackSessions.DETACHED))
 
     private suspend fun recordProgressV8(mutation: ProgressMutation, promoted: Boolean = false): Boolean {
         val session = PlaybackSessions.current
+        // A promoted intent was made when it was stored, not now, and no player stands behind it.
+        val madeAt = mutation.recordedAtEpochMs.takeIf { promoted }
         val intent = when (mutation.cause) {
             ProgressCause.COMPLETE -> {
-                v8.complete(mutation.episodeId, mutation.durationMs, session, removeFromQueue = false, chosenHere = !promoted)
+                v8.complete(mutation.episodeId, mutation.durationMs, session, removeFromQueue = false, chosenHere = !promoted, madeAtEpochMs = madeAt)
                 return true
             }
             ProgressCause.UNCOMPLETE -> ProgressIntent.Uncomplete
             ProgressCause.SEEK -> {
                 val current = v8.progress(mutation.episodeId)?.positionMs ?: 0
                 if (mutation.positionMs < current) {
-                    ProgressIntent.Rewind(mutation.positionMs, mutation.durationMs, session ?: DETACHED)
+                    ProgressIntent.Rewind(mutation.positionMs, mutation.durationMs, session ?: PlaybackSessions.DETACHED)
                 } else {
-                    ProgressIntent.Passive(mutation.positionMs, mutation.durationMs, PlaybackSessions.forSeek() ?: DETACHED)
+                    ProgressIntent.Passive(mutation.positionMs, mutation.durationMs, PlaybackSessions.forSeek() ?: PlaybackSessions.DETACHED)
                 }
             }
             ProgressCause.PERIODIC, ProgressCause.PAUSE, ProgressCause.STOP ->
-                ProgressIntent.Passive(mutation.positionMs, mutation.durationMs, session ?: DETACHED)
+                ProgressIntent.Passive(mutation.positionMs, mutation.durationMs, session ?: PlaybackSessions.DETACHED)
         }
-        return v8.recordProgress(mutation.episodeId, intent)
+        return v8.recordProgress(mutation.episodeId, intent, madeAt)
     }
 
     private suspend fun enqueueV8(mutation: QueueMutation, chosenHere: Boolean = true): Boolean = v8.addQueueIntent(chosenHere) { counter, operationId, local ->
@@ -302,11 +318,6 @@ class SyncStore(private val database: SyncDatabase) {
                 QueueIntent.Move(mutation.episodeId, anchorForIndex(local - mutation.episodeId, mutation.destinationIndex), counter, operationId)
             is QueueMutation.Clear -> QueueIntent.Clear(local.toSet(), counter, operationId)
         }
-    }
-
-    private companion object {
-        /** Session of a write that is not tied to engaged playback; the engine checks it first. */
-        const val DETACHED = "detached"
     }
 }
 

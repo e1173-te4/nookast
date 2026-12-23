@@ -303,9 +303,8 @@ internal fun PhoneSettingsSectionList(
                 SettingsRoundBack(onBack = onBack, touchTarget = touchTarget)
             }
         }
-        if (showTitle) Text(
-            text = stringResource(R.string.settings_title),
-            style = ru.e1173.nookast.designsystem.NookType.display,
+        if (showTitle) ru.e1173.nookast.designsystem.NookScreenTitle(
+            stringResource(R.string.settings_title),
             modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 18.dp),
         )
         val shape = ru.e1173.nookast.designsystem.NookShapes.xl
@@ -489,10 +488,7 @@ private fun SettingsSectionContent(
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         if (showHeading) {
-            Text(
-                text = stringResource(section.titleResource),
-                style = ru.e1173.nookast.designsystem.NookType.display,
-            )
+            ru.e1173.nookast.designsystem.NookScreenTitle(stringResource(section.titleResource))
         }
         Text(
             text = stringResource(section.descriptionResource),
@@ -975,7 +971,10 @@ private fun QueueSwipeSetting(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 3.dp, bottom = 8.dp),
         )
-        QueueSwipeAction.entries.forEachIndexed { index, action ->
+        // An older server has no labels, so hiding is offered only where it works.
+        val hiding = LocalHiddenEpisodes.current.available || selected == QueueSwipeAction.HIDE_EPISODE
+        val choices = QueueSwipeAction.entries.filter { it != QueueSwipeAction.HIDE_EPISODE || hiding }
+        choices.forEachIndexed { index, action ->
             ChoiceRow(
                 title = stringResource(action.labelResource()),
                 description = stringResource(action.descriptionResource()),
@@ -983,7 +982,7 @@ private fun QueueSwipeSetting(
                 onClick = { onSelected(action) },
                 touchTarget = touchTarget,
             )
-            if (index != QueueSwipeAction.entries.lastIndex) {
+            if (index != choices.lastIndex) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
@@ -1953,6 +1952,7 @@ private fun QueueSwipeAction.labelResource(): Int = when (this) {
     QueueSwipeAction.DOWNLOAD_OR_DELETE -> R.string.settings_queue_swipe_download
     QueueSwipeAction.MARK_PLAYED -> R.string.settings_queue_swipe_mark_played
     QueueSwipeAction.REMOVE_FROM_QUEUE -> R.string.settings_queue_swipe_remove
+    QueueSwipeAction.HIDE_EPISODE -> R.string.episode_hide
 }
 
 private fun QueueSwipeAction.descriptionResource(): Int = when (this) {
@@ -1960,6 +1960,7 @@ private fun QueueSwipeAction.descriptionResource(): Int = when (this) {
     QueueSwipeAction.DOWNLOAD_OR_DELETE -> R.string.settings_queue_swipe_download_description
     QueueSwipeAction.MARK_PLAYED -> R.string.settings_queue_swipe_mark_played_description
     QueueSwipeAction.REMOVE_FROM_QUEUE -> R.string.settings_queue_swipe_remove_description
+    QueueSwipeAction.HIDE_EPISODE -> R.string.settings_queue_swipe_hide_description
 }
 
 private fun AppThemeMode.labelResource(): Int = when (this) {

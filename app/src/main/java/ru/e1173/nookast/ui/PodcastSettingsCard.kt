@@ -227,7 +227,7 @@ private fun SkipRow(title: String, seconds: Int, scale: Float, onChange: (Int) -
 }
 
 @Composable
-private fun skipLabel(seconds: Int): String = when {
+internal fun skipLabel(seconds: Int): String = when {
     seconds == 0 -> stringResource(R.string.sound_off)
     seconds < 60 -> stringResource(R.string.skip_seconds, seconds)
     seconds % 60 == 0 -> stringResource(R.string.skip_minutes, seconds / 60)

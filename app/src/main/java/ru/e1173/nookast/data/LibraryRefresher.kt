@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -15,6 +16,8 @@ import ru.e1173.nookast.data.local.SyncDatabase
 import ru.e1173.nookast.data.local.SyncStore
 import ru.e1173.nookast.data.remote.PodcastArtworkFeedResolver
 import ru.e1173.nookast.data.remote.PodcastCatalogClient
+import ru.e1173.nookast.data.remote.PodcastCatalogItem
+import ru.e1173.nookast.data.remote.PodcastCountDisplay
 import ru.e1173.nookast.data.remote.PodcastDetailsClient
 import ru.e1173.nookast.data.remote.PublicRssFeedClient
 import ru.e1173.nookast.player.ArtworkBitmapRepository
@@ -40,6 +43,7 @@ class LibraryRefresher(
     private val rssClient: PublicRssFeedClient = PublicRssFeedClient(),
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val quarantined: () -> Boolean = { false },
+    private val options: ServerOptions? = null,
 ) {
     private val podcastDao = database.podcastDao()
     private val syncStore = SyncStore(database)
@@ -116,12 +120,16 @@ class LibraryRefresher(
             throw error
         }
 
+        // After the catalogue is on screen, and only when the server answered: a dead one is not asked again.
+        val unplayed = serverUnplayedCounts(session, catalog)
+
         val limiter = Semaphore(PODCAST_CONCURRENCY)
         coroutineScope {
+            launch { options?.refreshSearch(session) }
             catalog.map { item ->
                 async {
                     limiter.withPermit {
-                        runCatching { refreshPodcast(session, item, seedById.getValue(item.podcastId), forceRss) }
+                        runCatching { refreshPodcast(session, item, seedById.getValue(item.podcastId), unplayed[item.podcastId], forceRss) }
                     }
                 }
             }.awaitAll()
@@ -130,8 +138,9 @@ class LibraryRefresher(
 
     private suspend fun refreshPodcast(
         session: AuthSession,
-        item: ru.e1173.nookast.data.remote.PodcastCatalogItem,
+        item: PodcastCatalogItem,
         seed: PodcastSubscriptionEntity,
+        serverUnplayed: Int?,
         forceRss: Boolean,
     ) {
         val details = runCatching { detailsClient.fetchByPodcastId(session, item.podcastId) }.getOrNull()
@@ -159,13 +168,15 @@ class LibraryRefresher(
             resolveRssArtwork = { runCatching { artworkFeedResolver.resolve(item.feedUrl) }.getOrNull() },
             isUsable = { candidate -> artworkRepository.isUsable(candidate) },
         )
+        val episodeCount = allEpisodes?.size?.takeIf { it > 0 }
+            ?: details?.episodeCount
+            ?: seed.episodeCount
         podcastDao.upsertSubscriptionUnlessPendingRemoval(
             seed.copy(
                 artworkUrl = artworkUrl,
-                episodeCount = allEpisodes?.size?.takeIf { it > 0 }
-                    ?: details?.episodeCount
-                    ?: seed.episodeCount,
-                episodesPlayed = allEpisodes?.takeIf { it.isNotEmpty() }?.count { it.completed }
+                episodeCount = episodeCount,
+                episodesPlayed = serverUnplayed?.let { playedByServer(item.podcastId, episodeCount, it) }
+                    ?: allEpisodes?.takeIf { it.isNotEmpty() }?.count { it.completed }
                     ?: seed.episodesPlayed,
                 latestEpisodeId = latest?.episodeId ?: seed.latestEpisodeId,
                 lastUpdatedAt = latest?.publishedAt ?: seed.lastUpdatedAt,
@@ -174,6 +185,25 @@ class LibraryRefresher(
         )
         cache.refreshPublicRss(seed, rssClient, forceRss, nowMs())
     }
+
+    /** The server's unplayed counts by podcast, when the tiles show them; without them the app counts from the episodes. */
+    private fun serverUnplayedCounts(session: AuthSession, catalog: List<PodcastCatalogItem>): Map<Int, Int> {
+        if (options?.refreshPodcastCount(session) != PodcastCountDisplay.UNPLAYED) return emptyMap()
+        // The basic list, read when the extended one failed, has the counts already.
+        val known = catalog.mapNotNull { item -> item.unplayedCount?.let { item.podcastId to it } }.toMap()
+        return known.ifEmpty { runCatching { catalogClient.unplayedCounts(session) }.getOrDefault(emptyMap()) }
+    }
+
+    /**
+     * Played episodes such that [total] minus them is the server's [unplayed] count (DEC-095): Room keeps
+     * no column for it. While the server has not received a "played" mark, the number on the tile is newer.
+     */
+    private suspend fun playedByServer(podcastId: Int, total: Int?, unplayed: Int): Int? =
+        if (podcastDao.hasUndeliveredCompletions(podcastId)) {
+            podcastDao.getSubscriptions().firstOrNull { it.podcastId == podcastId }?.episodesPlayed
+        } else {
+            total?.let { (it - unplayed).coerceAtLeast(0) }
+        }
 
     private suspend fun refreshRss(subscriptions: List<PodcastSubscriptionEntity>, force: Boolean) {
         val limiter = Semaphore(PODCAST_CONCURRENCY)

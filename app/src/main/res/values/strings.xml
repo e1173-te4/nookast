@@ -44,8 +44,10 @@
     <string name="tab_queue">Up next</string>
     <string name="dashboard_search">Search and add podcasts</string>
     <string name="search_placeholder">Podcasts or a feed link</string>
+    <string name="search_placeholder_link">Feed link</string>
     <string name="search_clear">Clear</string>
     <string name="search_hint">Find a podcast by its name or author, or paste a link to its RSS feed.</string>
+    <string name="search_hint_link">Search is turned off on your PinePods server. Paste a link to the podcast\'s RSS feed.</string>
     <string name="search_failed">Search is not available. Check the connection and try again.</string>
     <string name="search_nothing">Nothing found.</string>
     <string name="search_source_server">Search: the PinePods server (Podcast Index).</string>
@@ -122,8 +124,8 @@
     <string name="diagnostics_running">Checking…</string>
     <string name="diagnostic_available">%1$s — available, %2$d ms</string>
     <string name="diagnostic_unavailable">%1$s — unavailable</string>
-    <string name="playback_tab">Playback</string>
-    <string name="description_tab">Description</string>
+    <string name="playback_tab">Player</string>
+    <string name="description_tab">About</string>
     <string name="collapse_player">Collapse player</string>
     <string name="freshness_half_year">Quiet for 6 months</string>
     <string name="freshness_year">Quiet for a year</string>
@@ -135,7 +137,6 @@
     <string name="preview_play">Play this episode</string>
     <string name="queue_next_marker">Next</string>
     <string name="queue_playing_outside">The current episode is not in the queue</string>
-    <string name="queue_next_with_time">Next • %1$s</string>
     <string name="open_up_next">Open Up next</string>
     <string name="current_chapter">Current chapter</string>
     <string name="previous_chapter">Previous chapter</string>
@@ -289,10 +290,6 @@
         <item quantity="one">%1$d episode</item>
         <item quantity="other">%1$d episodes</item>
     </plurals>
-    <plurals name="podcast_unplayed_episodes">
-        <item quantity="one">%1$d unplayed</item>
-        <item quantity="other">%1$d unplayed</item>
-    </plurals>
     <string name="podcast_select_prompt">Select a podcast to see its episodes.</string>
     <string name="podcast_continue">Continue</string>
     <string name="podcast_settings">Podcast settings</string>
@@ -318,6 +315,13 @@
     <string name="podcast_episodes">Episodes</string>
     <string name="podcast_played">Played</string>
     <string name="podcast_minutes_remaining">%1$d min left</string>
+    <string name="podcast_left">%1$d left</string>
+    <string name="podcast_left_of">%1$d of %2$d left</string>
+    <string name="queue_starts_at">starts at %1$s</string>
+    <string name="queue_summary">%1$s, plays until %2$s</string>
+    <string name="settings_queue_swipe_hide_description">Takes the episode out of the queue and out of the lists on all your devices. Undo brings it back.</string>
+    <string name="episode_downloaded_state">Downloaded</string>
+    <string name="podcast_hours_remaining">%1$d h left</string>
     <string name="podcast_hours_minutes_remaining">%1$d h %2$d min left</string>
     <string name="add_episode_to_favorites">Add episode to favorites</string>
     <string name="remove_episode_from_favorites">Remove episode from favorites</string>
@@ -366,9 +370,9 @@
     <string name="settings_queue_last">Last</string>
     <string name="settings_queue_swipe_actions">QUEUE SWIPE ACTIONS</string>
     <string name="settings_queue_swipe_start_title">Swipe right</string>
-    <string name="settings_queue_swipe_start_description">Reveal this action on a right swipe. The action runs only after tapping the revealed button.</string>
+    <string name="settings_queue_swipe_start_description">Reveal this action on a right swipe. Not going to listen and Remove from Up Next act at once, the others after a tap on the button.</string>
     <string name="settings_queue_swipe_end_title">Swipe left</string>
-    <string name="settings_queue_swipe_end_description">Reveal this action on a left swipe. The action runs only after tapping the revealed button.</string>
+    <string name="settings_queue_swipe_end_description">Reveal this action on a left swipe. Not going to listen and Remove from Up Next act at once, the others after a tap on the button.</string>
     <string name="settings_queue_swipe_none">No action</string>
     <string name="settings_queue_swipe_none_description">The row stays in place in this direction.</string>
     <string name="settings_queue_swipe_download">Download or delete</string>
@@ -376,7 +380,7 @@
     <string name="settings_queue_swipe_mark_played">Mark played</string>
     <string name="settings_queue_swipe_mark_played_description">Mark the episode played through the synchronized progress queue.</string>
     <string name="settings_queue_swipe_remove">Remove from Up Next</string>
-    <string name="settings_queue_swipe_remove_description">Remove the episode from Up Next after confirmation.</string>
+    <string name="settings_queue_swipe_remove_description">Takes the episode out of Up Next. Undo puts it back in its place.</string>
     <string name="delete_download">Delete</string>
     <string name="podcast_author_label">Author: %1$s</string>
     <string name="feed_title">Feed</string>
@@ -412,7 +416,20 @@
     <string name="episode_hide">Not going to listen</string>
     <string name="episode_unhide">Return to the list</string>
     <string name="episode_hidden_message">Episode hidden from lists</string>
+    <string name="episodes_hidden_message">Episodes hidden from lists</string>
+    <string name="podcast_hide_short">Not listening</string>
+    <string name="podcast_hide_selected">Not going to listen to the selected ones</string>
     <string name="undo_action">Undo</string>
+    <string name="chapters_place">%1$d of %2$d</string>
+    <plurals name="chapters_all">
+        <item quantity="one">%1$d chapter</item>
+        <item quantity="other">All %1$d chapters</item>
+    </plurals>
+    <string name="chapters_fewer">Show fewer</string>
+    <string name="player_more">More</string>
+    <string name="player_start_over">Start from the beginning</string>
+    <string name="player_labels">Labels</string>
+    <string name="player_skip_ends">Skip intro and outro</string>
     <string name="episode_hidden_state">Hidden</string>
     <string name="hidden_episodes_show">Show hidden</string>
     <string name="hidden_episodes_conceal">Don\'t show hidden</string>
@@ -427,20 +444,16 @@
     <string name="dashboard_status_pending">Waiting to sync</string>
     <string name="dashboard_week_title">Your week</string>
     <string name="dashboard_week_average">%1$s a day on average</string>
-    <string name="dashboard_completed_short">finished</string>
-    <string name="dashboard_total_label">in total</string>
-    <string name="dashboard_pinepods_label">in PinePods</string>
-    <string name="dashboard_pinepods_since_label">in PinePods since %1$s</string>
-    <string name="dashboard_streak_short">days in a row</string>
     <string name="dashboard_week_podcast">Podcast of the week</string>
-    <string name="dashboard_history_caption">Last 7 days from the server history · tap a bar</string>
-    <string name="dashboard_active_days_short">days listened</string>
-    <string name="dashboard_insights">Observations</string>
-    <string name="insight_usual_time">You listen most often around %1$s</string>
-    <string name="insight_completion">You finish %1$d%% of the episodes you start</string>
-    <string name="insight_category">Favourite topic: %1$s</string>
-    <string name="insight_all_time">All-time favourite: %1$s, %2$s</string>
-    <string name="insight_longest">Longest episode played: %1$s, %2$s</string>
+    <plurals name="dashboard_week_finished">
+        <item quantity="one">%d finished</item>
+        <item quantity="other">%d finished</item>
+    </plurals>
+    <plurals name="dashboard_week_active_days">
+        <item quantity="one">%d day with listening</item>
+        <item quantity="other">%d days with listening</item>
+    </plurals>
+    <string name="dashboard_week_summary">%1$s · %2$s</string>
     <string name="dashboard_day_minutes">%1$s · %2$s</string>
     <string name="list_play_all">Play</string>
     <string name="rule_duration_between">%1$d–%2$d min</string>
@@ -708,6 +721,8 @@
     <string name="episode_info_progress">Progress</string>
     <string name="episode_info_percent">%1$d%% listened</string>
     <string name="episode_info_file">File</string>
+    <string name="episode_info_labels">Labels</string>
+    <string name="episode_labels_spoken">Labels: %1$s</string>
     <string name="episode_info_on_device">On this device</string>
     <string name="settings_transfer">Move to another version</string>
     <string name="settings_transfer_help">Settings and the RSS changes still waiting for the server go into a file. Export here, then sign in to the new version and import the file there. Downloads are fetched again.</string>
@@ -742,6 +757,7 @@
     <string name="feed_error_not_feed">it is not a podcast feed</string>
     <string name="feed_error_unreachable">the host cannot be reached</string>
     <string name="feed_error_throttled">the host asks to wait</string>
+    <string name="feed_error_blocked">it is on a private network the server does not trust</string>
     <string name="feed_error_other">the host keeps erroring</string>
     <string name="feed_url_invalid">Enter an address that starts with https:// or http://.</string>
     <string name="feed_url_offline">No connection. Try again when online.</string>
@@ -754,6 +770,8 @@
     <string name="freshness_server_cannot_update">Server not updating</string>
     <string name="feed_problem_server_only">The feed works: this phone reads it. The server cannot update it: %1$s. New episodes reach the app from the feed itself; the server will not have them until it can read the feed.</string>
     <string name="feed_problem_private_address">The feed works: this phone reads it. Since 0.9.1 PinePods refuses feeds whose address leads into your home network, as here (a server on the same network, e.g. audiobookshelf). New episodes reach the app from the feed itself; for the server, give the feed a public address.</string>
+    <string name="feed_problem_blocked">The server does not read this feed: it is on a private network PinePods does not trust. An administrator can allow that network in PinePods under Settings → Admin → Trusted networks.</string>
+    <string name="feed_problem_blocked_server_only">The feed works: this phone reads it. The server does not, because the feed is on a private network PinePods does not trust. An administrator can allow that network in PinePods under Settings → Admin → Trusted networks. Until then, new episodes reach the app from the feed itself.</string>
     <string name="feed_problem">The server cannot update this feed: %1$s.</string>
     <!-- Empty and failed states (design audit 5.6). -->
     <string name="empty_feed_title">No new episodes</string>
@@ -763,8 +781,10 @@
     <string name="empty_queue_message">Add an episode with «Add to queue» in its menu.</string>
     <string name="empty_library_title">No subscriptions yet</string>
     <string name="empty_library_message">Find a podcast and subscribe: it will appear here.</string>
+    <string name="empty_library_message_link">Paste a link to a podcast\'s RSS feed and subscribe: it will appear here.</string>
     <string name="empty_find_podcast">Find a podcast</string>
     <string name="empty_search_title">Find a podcast</string>
+    <string name="empty_search_link_title">Add by link</string>
     <string name="empty_search_nothing_message">Try another name or paste a link to the RSS feed.</string>
     <string name="empty_search_failed_title">Search is unavailable</string>
     <string name="device_cleanup_delete_played">Delete played downloads</string>

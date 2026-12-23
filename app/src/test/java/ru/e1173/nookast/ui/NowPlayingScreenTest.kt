@@ -1,13 +1,17 @@
 package ru.e1173.nookast.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -19,6 +23,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import ru.e1173.nookast.R
 import ru.e1173.nookast.data.local.QueueListEntry
+import ru.e1173.nookast.designsystem.LocalNewYear
 import ru.e1173.nookast.designsystem.ThemePalette
 import ru.e1173.nookast.player.PlaybackUiState
 import ru.e1173.nookast.preferences.AppThemeMode
@@ -46,39 +51,41 @@ class NowPlayingScreenTest {
 
     private fun text(id: Int, vararg args: Any) = RuntimeEnvironment.getApplication().getString(id, *args)
 
-    private fun show(wide: Boolean = false, playingElsewhere: String? = null) {
+    private fun show(wide: Boolean = false, playingElsewhere: String? = null, newYear: Boolean = false) {
         compose.setContent {
-            NookastTheme(AppThemeMode.DARK, ThemePalette.SIGNATURE) {
-                NowPlayingScreen(
-                    playbackState = playback,
-                    queueState = QueueUiState(),
-                    currentEntry = entry(),
-                    podcastDetails = null,
-                    podcastDetailsLoading = false,
-                    wide = wide,
-                    largeControls = false,
-                    initialTab = NowPlayingTab.PLAYBACK,
-                    onCollapse = { calls += "collapse" },
-                    onOpenUpNext = { calls += "up next" },
-                    onOpenPodcast = { calls += "podcast" },
-                    onTogglePlayback = { calls += "toggle" },
-                    onSeekBack = { calls += "back" },
-                    onSeekForward = { calls += "forward" },
-                    onSeekTo = { calls += "seek" },
-                    onRunDiagnostics = {},
-                    onPlayEpisode = {},
-                    onMoveEpisode = { _, _ -> },
-                    onRemoveEpisode = {},
-                    onDownloadEpisode = {},
-                    onDeleteDownloadEpisode = {},
-                    onMarkEpisodePlayed = {},
-                    onDownloadCurrent = { calls += "download" },
-                    onDeleteCurrentDownload = { calls += "delete" },
-                    onMarkPlayed = { calls += "played" },
-                    onToggleSaved = { calls += "saved" },
-                    playingElsewhere = playingElsewhere,
-                    onReturnToPlaying = { calls += "return" },
-                )
+            NookastTheme(AppThemeMode.DARK, if (newYear) ThemePalette.WINTER else ThemePalette.SIGNATURE) {
+                CompositionLocalProvider(LocalNewYear provides newYear) {
+                    NowPlayingScreen(
+                        playbackState = playback,
+                        queueState = QueueUiState(),
+                        currentEntry = entry(),
+                        podcastDetails = null,
+                        podcastDetailsLoading = false,
+                        wide = wide,
+                        largeControls = false,
+                        initialTab = NowPlayingTab.PLAYBACK,
+                        onCollapse = { calls += "collapse" },
+                        onOpenUpNext = { calls += "up next" },
+                        onOpenPodcast = { calls += "podcast" },
+                        onTogglePlayback = { calls += "toggle" },
+                        onSeekBack = { calls += "back" },
+                        onSeekForward = { calls += "forward" },
+                        onSeekTo = { calls += "seek" },
+                        onRunDiagnostics = {},
+                        onPlayEpisode = {},
+                        onMoveEpisode = { _, _ -> },
+                        onRemoveEpisode = {},
+                        onDownloadEpisode = {},
+                        onDeleteDownloadEpisode = {},
+                        onMarkEpisodePlayed = {},
+                        onDownloadCurrent = { calls += "download" },
+                        onDeleteCurrentDownload = { calls += "delete" },
+                        onMarkPlayed = { calls += "played" },
+                        onToggleSaved = { calls += "saved" },
+                        playingElsewhere = playingElsewhere,
+                        onReturnToPlaying = { calls += "return" },
+                    )
+                }
             }
         }
     }
@@ -155,5 +162,23 @@ class NowPlayingScreenTest {
     private fun titles(title: String): Int {
         compose.waitForIdle()
         return compose.onAllNodes(hasText(title)).fetchSemanticsNodes().size
+    }
+
+    /** BL-082: the cover leaves the screen with its tab, and the garland that hangs on it must not throw. */
+    @Test
+    fun `in the New Year mood the tabs open and close`() {
+        compose.mainClock.autoAdvance = false
+        show(newYear = true)
+        repeat(2) {
+            for (tab in listOf(R.string.description_tab, R.string.playback_tab)) {
+                compose.onNode(hasText(text(tab)) and hasClickAction()).performClick()
+                // Along the slide: the cover passes several places on its way out and back.
+                repeat(6) {
+                    compose.mainClock.advanceTimeBy(100)
+                    compose.onRoot().captureToImage()
+                }
+            }
+        }
+        compose.onNodeWithContentDescription(text(R.string.play)).assertIsDisplayed()
     }
 }

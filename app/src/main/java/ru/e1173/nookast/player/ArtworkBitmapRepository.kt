@@ -14,15 +14,16 @@ import java.util.concurrent.ConcurrentHashMap
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import ru.e1173.nookast.app.appGraph
+import ru.e1173.nookast.auth.AuthSession
 import ru.e1173.nookast.core.errors.bestEffort
 import ru.e1173.nookast.core.session.SessionRepository
 import ru.e1173.nookast.data.remote.ArtworkUrlResolver
 
 /** PinePods-first artwork loading with RSS fallback and a bounded process-safe disk cache. */
-class ArtworkBitmapRepository private constructor(context: Context) {
-    private val appContext = context.applicationContext
-    private val sessionStore = appContext.appGraph.session
-    private val cacheDirectory = File(appContext.cacheDir, CACHE_DIRECTORY)
+class ArtworkBitmapRepository internal constructor(
+    private val cacheDirectory: File,
+    private val currentSession: () -> AuthSession?,
+) {
     private val keyLocks = ConcurrentHashMap<String, Any>()
     private val pruneLock = Any()
 
@@ -30,12 +31,21 @@ class ArtworkBitmapRepository private constructor(context: Context) {
      * The cover's file in the disk cache, fetched when missing or older than a week (Coil reads it
      * and decodes it at the size each screen needs, plan 5.3). A URL that recently failed is not
      * fetched again for [FAILED_RETRY_MS]; a stale file is better than a blank cover offline.
+     *
+     * Covers shown at up to [THUMBNAIL_PX] come as the server's thumbnail (BL-065), kept next to the
+     * original under a key of its own. An original already here serves any size, and without the
+     * network a large cover makes do with the thumbnail.
      */
-    fun cachedFile(rawUrl: String): File? {
+    fun cachedFile(rawUrl: String, maxPx: Int = Int.MAX_VALUE): File? {
         if (rawUrl.isBlank()) return null
-        val file = File(cacheDirectory, "${cacheKey(rawUrl)}.image")
-        return if (isUsable(rawUrl)) file else file.takeIf { it.isFile && it.length() in 1..MAX_ARTWORK_BYTES }
+        val session = currentSession()
+        freshFile(rawUrl, session, thumbnail = maxPx <= THUMBNAIL_PX)?.let { return it }
+        return listOf(originalFile(rawUrl, session), thumbnailFile(rawUrl, session))
+            .firstOrNull { it.isFile && it.length() in 1..MAX_ARTWORK_BYTES }
     }
+
+    /** Whether a large cover came from the original, not from a thumbnail that stood in for it. */
+    fun hasOriginal(rawUrl: String): Boolean = originalFile(rawUrl, currentSession()).isFile
 
     /** A decoded cover for the media session's content provider (head units), at most [maxPx]. */
     fun load(rawUrl: String, maxPx: Int = MAX_ARTWORK_DIMENSION): Bitmap? = cachedFile(rawUrl)?.let { decodeFile(it, maxPx) }
@@ -48,45 +58,61 @@ class ArtworkBitmapRepository private constructor(context: Context) {
      */
     fun isUsable(rawUrl: String): Boolean {
         if (rawUrl.isBlank()) return false
-        val session = sessionStore.load()
-        val cacheKey = cacheKey(rawUrl, session?.serverUrl)
+        return freshFile(rawUrl, currentSession(), thumbnail = false) != null
+    }
+
+    /** A checked file younger than a week, fetched when there is none; null when no source gives an image. */
+    private fun freshFile(rawUrl: String, session: AuthSession?, thumbnail: Boolean): File? {
+        val original = originalFile(rawUrl, session)
+        val small = thumbnailFile(rawUrl, session)
+        // One lock and one failure memory per cover: both sizes come from the same sources.
+        val cacheKey = original.name
         val lock = keyLocks.getOrPut(cacheKey) { Any() }
         return try {
             synchronized(lock) {
-                val cacheFile = File(cacheDirectory, "$cacheKey.image")
-                val fresh = System.currentTimeMillis() - cacheFile.lastModified() <= FRESH_CACHE_MS
-                if (fresh && cacheFile.isFile && cacheFile.length() in 1..MAX_ARTWORK_BYTES &&
-                    runCatching { imageBounds(cacheFile.readBytes()) }.getOrNull() != null
-                ) {
-                    return@synchronized true
-                }
+                (if (thumbnail) listOf(small, original) else listOf(original)).firstOrNull(::isFresh)
+                    ?.let { return@synchronized it }
                 val failedAt = failedFetches[cacheKey]
                 if (failedAt != null && SystemClock.elapsedRealtime() - failedAt < FAILED_RETRY_MS) {
-                    return@synchronized false
+                    return@synchronized null
                 }
-                val probed = fetchFirstDecodable(rawUrl, session?.serverUrl, session?.apiKey, ::imageBounds)
+                val probed = fetchFirstDecodable(
+                    rawUrl = rawUrl,
+                    serverUrl = session?.serverUrl,
+                    apiKey = session?.apiKey,
+                    width = THUMBNAIL_PX.takeIf { thumbnail },
+                    decode = ::imageBounds,
+                )
                 if (probed == null) {
                     failedFetches[cacheKey] = SystemClock.elapsedRealtime()
-                    return@synchronized false
+                    return@synchronized null
                 }
                 failedFetches.remove(cacheKey)
-                writeCacheAtomically(cacheFile, probed.bytes)
+                // Wider than asked for: the original, from PinePods 0.9.2 or from the feed itself.
+                val destination = if (thumbnail && probed.value.first <= THUMBNAIL_PX) small else original
+                writeCacheAtomically(destination, probed.bytes)
                 pruneCache()
-                true
+                destination
             }
         } finally {
             keyLocks.remove(cacheKey, lock)
         }
     }
 
+    private fun isFresh(file: File): Boolean =
+        System.currentTimeMillis() - file.lastModified() <= FRESH_CACHE_MS &&
+            file.isFile && file.length() in 1..MAX_ARTWORK_BYTES &&
+            runCatching { imageBounds(file.readBytes()) }.getOrNull() != null
+
     private fun <T> fetchFirstDecodable(
         rawUrl: String,
         serverUrl: String?,
         apiKey: String?,
+        width: Int?,
         decode: (ByteArray) -> T?,
     ): DecodedArtwork<T>? {
         val sources = if (serverUrl != null) {
-            ArtworkUrlResolver.sourcesForRequest(serverUrl, rawUrl)
+            ArtworkUrlResolver.sourcesForRequest(serverUrl, rawUrl, width)
         } else {
             ArtworkUrlResolver.Sources(rawUrl, null)
         }
@@ -187,6 +213,9 @@ class ArtworkBitmapRepository private constructor(context: Context) {
 
         // Full-width Now Playing on the phone (about 1080 px): decodes land between 1024 and 2047 px.
         private const val MAX_ARTWORK_DIMENSION = 1_024
+
+        // One thumbnail size for all rows and tiles: one of the widths the server makes (0.9.3, proxy.rs).
+        internal const val THUMBNAIL_PX = 512
         private const val MAX_ARTWORK_BYTES = 16L * 1024L * 1024L
         private const val MAX_DISK_CACHE_BYTES = 96L * 1024L * 1024L
         private const val MIN_MEMORY_CACHE_KB = 32 * 1_024
@@ -203,7 +232,10 @@ class ArtworkBitmapRepository private constructor(context: Context) {
         private var instance: ArtworkBitmapRepository? = null
 
         fun get(context: Context): ArtworkBitmapRepository = instance ?: synchronized(this) {
-            instance ?: ArtworkBitmapRepository(context).also { instance = it }
+            instance ?: context.applicationContext.let { app ->
+                val sessionStore = app.appGraph.session
+                ArtworkBitmapRepository(File(app.cacheDir, CACHE_DIRECTORY), sessionStore::load)
+            }.also { instance = it }
         }
 
         /**
@@ -259,8 +291,12 @@ class ArtworkBitmapRepository private constructor(context: Context) {
             .joinToString("") { byte -> "%02x".format(byte) }
     }
 
-    private fun cacheKey(rawUrl: String, serverUrl: String? = sessionStore.load()?.serverUrl): String =
-        sha256("${serverUrl.orEmpty()}\n${rawUrl.trim()}")
+    /** The key of versions before the thumbnails, so covers they saved stay visible offline. */
+    private fun originalFile(rawUrl: String, session: AuthSession?) =
+        File(cacheDirectory, sha256("${session?.serverUrl.orEmpty()}\n${rawUrl.trim()}") + ".image")
+
+    private fun thumbnailFile(rawUrl: String, session: AuthSession?) =
+        File(cacheDirectory, sha256("${session?.serverUrl.orEmpty()}\n${rawUrl.trim()}\nw$THUMBNAIL_PX") + ".image")
 }
 
 /** Decode sizes are rounded up to a few buckets so list and hero covers share cache entries. */

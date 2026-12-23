@@ -2,12 +2,15 @@ package ru.e1173.nookast.core.sync
 
 import androidx.room.withTransaction
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import org.json.JSONArray
 import ru.e1173.nookast.data.local.AccountEntity
 import ru.e1173.nookast.data.local.DeferredEpisodeIntentKind
+import ru.e1173.nookast.data.local.EpisodeLabelEntity
 import ru.e1173.nookast.data.local.HiddenEpisodeEntity
 import ru.e1173.nookast.data.local.HiddenLabelEntity
 import ru.e1173.nookast.data.local.LocalChoiceEntity
@@ -36,6 +39,7 @@ interface SyncClock {
 class SyncRepository(
     private val database: SyncDatabase,
     private val clock: SyncClock,
+    private val soundRun: () -> Int? = { PlaybackSessions.soundRun },
 ) {
     private val dao = database.syncV8Dao()
     private val queueDao = database.queueDao()
@@ -92,22 +96,93 @@ class SyncRepository(
 
     suspend fun progress(episodeId: Int): ProgressState? = dao.progress(episodeId)?.toState()
 
-    /** Records an intent; false when the reducer found it a no-op (nothing written, no wake-up). */
-    suspend fun recordProgress(episodeId: Int, intent: ProgressIntent): Boolean = database.withTransaction {
+    private val listenMeter = ListenMeter()
+
+    private fun now() = ObservedAt(clock.wallTimeMs(), clock.elapsedRealtimeMs(), clock.bootCount())
+
+    /** Played time the intent stands for: only reports of engaged playback count, a seek starts anew. */
+    private fun played(episodeId: Int, intent: ProgressIntent): Long {
+        val elapsed = clock.elapsedRealtimeMs()
+        val run = soundRun()
+        return when (intent) {
+            is ProgressIntent.Passive -> {
+                val seekIn = PlaybackSessions.ofSeek(intent.session)
+                when {
+                    intent.session == PlaybackSessions.DETACHED -> 0
+                    seekIn != null -> 0L.also { listenMeter.moved(episodeId, seekIn, intent.positionMs, elapsed, run) }
+                    else -> listenMeter.played(episodeId, intent.session, intent.positionMs, elapsed, run)
+                }
+            }
+            is ProgressIntent.Rewind -> 0L.also { listenMeter.moved(episodeId, intent.session, intent.positionMs, elapsed, run) }
+            is ProgressIntent.Complete -> {
+                val end = intent.durationMs
+                if (intent.session == null || end == null) 0 else listenMeter.played(episodeId, intent.session, end, elapsed, run)
+            }
+            ProgressIntent.Uncomplete -> 0
+        }
+    }
+
+    /**
+     * The merged state with the time of the intent and the time played. [madeAtEpochMs] is set for an
+     * intent that waited elsewhere (RSS-only, §11): it is as old as it is and never dates a newer one back.
+     */
+    private fun ProgressState.stamped(before: ProgressState, playedMs: Long, madeAtEpochMs: Long?): ProgressState {
+        val made = madeAtEpochMs?.let { ObservedAt(it) } ?: now()
+        val kept = before.observed?.takeIf { madeAtEpochMs != null && before.dirty && it.wallMs > made.wallMs }
+        return copy(observed = kept ?: made, listenedMs = before.listenedMs + playedMs)
+    }
+
+    /**
+     * Records an intent; false when the reducer found it a no-op (no wake-up, and nothing written
+     * but the time played: going over a heard part again is listening too).
+     */
+    suspend fun recordProgress(episodeId: Int, intent: ProgressIntent, madeAtEpochMs: Long? = null): Boolean = database.withTransaction {
         if (quarantined) return@withTransaction false
+        val playedMs = if (madeAtEpochMs == null) played(episodeId, intent) else 0
         val entity = dao.progress(episodeId)
         val current = entity?.toState() ?: ProgressState.empty(episodeId)
-        val merged = ProgressIntentReducer.apply(current, intent, next()) ?: return@withTransaction false
-        dao.upsertProgress(merged.toEntity(entity, clock.wallTimeMs()))
+        val merged = ProgressIntentReducer.apply(current, intent, next())
+        if (merged == null) {
+            if (playedMs > 0) dao.addListened(episodeId, playedMs)
+            return@withTransaction false
+        }
+        dao.upsertProgress(merged.stamped(current, playedMs, madeAtEpochMs).toEntity(entity, clock.wallTimeMs()))
         true
     }
 
     suspend fun dirtyProgress(limit: Int = 100): List<ProgressState> = dao.dirtyProgress(limit).map { it.toState() }
 
+    /** How long ago, on this device, the intent was made. */
+    fun ageMs(observed: ObservedAt): Long = observed.ageMs(clock)
+
+    /** The moment the intent was made on this device's clock since boot; negative before the boot. */
+    fun madeAtMs(observed: ObservedAt): Long = nowMs() - ageMs(observed)
+
+    fun nowMs(): Long = clock.elapsedRealtimeMs()
+
+    /**
+     * Takes the whole seconds played since the last report. They leave the row before the request
+     * goes out: the server adds them on every delivery, so a request whose answer was lost must not
+     * carry them again. [returnListened] puts them back when it surely did not get there.
+     */
+    suspend fun takeListened(episodeId: Int): Long = database.withTransaction {
+        val seconds = ((dao.progress(episodeId)?.listenedMs ?: 0) / 1_000).coerceAtMost(MAX_LISTENED_S)
+        if (seconds > 0) dao.addListened(episodeId, -seconds * 1_000)
+        seconds
+    }
+
+    suspend fun returnListened(episodeId: Int, seconds: Long) {
+        if (seconds > 0) dao.addListened(episodeId, seconds * 1_000)
+    }
+
     suspend fun noteSent(episodeId: Int, positionMs: Long) = dao.noteSent(episodeId, positionMs)
 
     suspend fun advanceRewindPhase(episodeId: Int, baseCounter: Long): Boolean =
         dao.advanceRewindPhase(episodeId, baseCounter) == 1
+
+    suspend fun markResetSent(episodeId: Int, baseCounter: Long, sent: Boolean) {
+        dao.markResetSent(episodeId, baseCounter, sent)
+    }
 
     /**
      * Confirms the delivered intent unless a newer one arrived meanwhile (S07). [serverAfter] is
@@ -233,14 +308,17 @@ class SyncRepository(
         session: String?,
         removeFromQueue: Boolean = true,
         chosenHere: Boolean = true,
+        madeAtEpochMs: Long? = null,
     ) =
         database.withTransaction {
             if (quarantined) return@withTransaction
             val entity = dao.progress(episodeId)
             val current = entity?.toState() ?: ProgressState.empty(episodeId)
             val counter = next()
-            val merged = ProgressIntentReducer.apply(current, ProgressIntent.Complete(durationMs, session), counter)
-            if (merged != null) dao.upsertProgress(merged.toEntity(entity, clock.wallTimeMs()))
+            val intent = ProgressIntent.Complete(durationMs, session)
+            val playedMs = if (madeAtEpochMs == null) played(episodeId, intent) else 0
+            val merged = ProgressIntentReducer.apply(current, intent, counter)
+            if (merged != null) dao.upsertProgress(merged.stamped(current, playedMs, madeAtEpochMs).toEntity(entity, clock.wallTimeMs()))
             if (chosenHere) noteLocalChoice(setOf(episodeId), DeferredEpisodeIntentKind.QUEUE, counter)
             if (removeFromQueue && episodeId in localQueue()) {
                 val remove = QueueIntent.Remove(episodeId, next(), UUID.randomUUID().toString())
@@ -459,7 +537,11 @@ class SyncRepository(
                 (previous.dirty && !current.dirty) ||
                 (previous.dirty && current.dirty && previous.intentCounter > current.intentCounter)
             dao.deleteProgress(old)
-            if (keepPrevious) dao.upsertProgress(previous.copy(episodeId = new))
+            if (keepPrevious) {
+                dao.upsertProgress(previous.copy(episodeId = new, listenedMs = previous.listenedMs + (current?.listenedMs ?: 0)))
+            } else {
+                dao.addListened(new, previous.listenedMs)
+            }
         }
         map.forEach { (old, new) ->
             DeferredEpisodeIntentKind.entries.forEach { kind ->
@@ -473,6 +555,7 @@ class SyncRepository(
             val current = hiddenDao.get(new)
             if (current == null || previous.intentCounter > current.intentCounter) hiddenDao.upsert(previous.copy(episodeId = new))
         }
+        map.forEach { (old, new) -> labelDao.move(old, new) }
         inbox.remap(map)
         val state = queueDao.getQueueState()
         if (state == null || state.serverKnown) {
@@ -533,7 +616,12 @@ class SyncRepository(
     suspend fun pendingSaved(limit: Int = 100): List<ru.e1173.nookast.data.local.SavedEpisodeOutboxEntity> =
         savedDao.getReady(Long.MAX_VALUE, limit)
 
-    suspend fun confirmSaved(episodeId: Int, sequence: Long): Boolean = database.withTransaction {
+    /** What waits for this episode now, or null. */
+    suspend fun savedChoice(episodeId: Int): ru.e1173.nookast.data.local.SavedEpisodeOutboxEntity? = savedDao.get(episodeId)
+
+    /** A choice sent before the data was cleared settles nothing: the next account may reuse its number. */
+    suspend fun confirmSaved(episodeId: Int, sequence: Long, generation: Int): Boolean = database.withTransaction {
+        if (generation != databaseGeneration) return@withTransaction false
         val saved = savedDao.get(episodeId)?.desiredSaved
         val confirmed = savedDao.confirmIfCurrent(episodeId, sequence) == 1
         if (confirmed && saved != null) inbox.onSaveConfirmed(episodeId, saved, next())
@@ -570,12 +658,20 @@ class SyncRepository(
         if (queueIntents.isNotEmpty()) dao.deleteQueueIntents(queueIntents.map { it.operationId })
         episodes.forEach { id -> savedDao.get(id)?.let { savedDao.confirmIfCurrent(id, it.sequence) } }
         episodes.forEach { hiddenDao.delete(it) }
+        episodes.chunked(500).forEach { labelDao.delete(it) }
         log("podcast.extinguished", "podcast=$podcastId episodes=${episodes.size}")
     }
 
     // --- «Not listening» (§7.1) ---
 
     private val hiddenDao = database.hiddenEpisodeDao()
+    private val labelDao = database.episodeLabelDao()
+
+    /** The user's labels to show, without the one behind «Not listening» (§7.3). */
+    fun observeEpisodeLabels(): Flow<Map<Int, List<EpisodeLabel>>> =
+        combine(labelDao.observeAll(), hiddenDao.observeLabel(), dao.observeServerVersion()) { rows, hidden, version ->
+            if (keepsHiddenEpisodes(version)) shownLabels(rows, hidden) else emptyMap()
+        }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     fun observeHiddenEpisodes(): Flow<HiddenEpisodes> =
         combine(hiddenDao.observeHiddenIds(), dao.observeServerVersion()) { ids, version ->
@@ -598,6 +694,14 @@ class SyncRepository(
         chooseHidden(episodeId, true)
         HiddenEpisodeUndo(episodeId, index, dismissed)
     }
+
+    /** Several at once, all or none; what [undoHide] needs, in the order they left. */
+    suspend fun hideEpisodes(episodeIds: List<Int>): List<HiddenEpisodeUndo> =
+        database.withTransaction { episodeIds.mapNotNull { hideEpisode(it) } }
+
+    /** The last one to leave returns first, so each finds the place it had in Up Next. */
+    suspend fun undoHide(undos: List<HiddenEpisodeUndo>): Boolean =
+        database.withTransaction { undos.asReversed().map { undoHide(it) }.any { it } }
 
     /** Back to the lists; false when it was not hidden. */
     suspend fun unhideEpisode(episodeId: Int): Boolean = database.withTransaction {
@@ -651,9 +755,15 @@ class SyncRepository(
 
     /**
      * Applies the episodes under our label as read with [ticket]. Choices made or delivered after the
-     * ticket stay as they are; a list older than the last one applied says nothing new.
+     * ticket stay as they are; a list older than the last one applied says nothing new. [labels] are all
+     * the labels of the same read: they replace the ones shown (§7.3).
      */
-    suspend fun observeHidden(generation: Int, ticket: Long, serverIds: Set<Int>): Boolean = database.withTransaction {
+    suspend fun observeHidden(
+        generation: Int,
+        ticket: Long,
+        serverIds: Set<Int>,
+        labels: List<EpisodeLabelEntity> = emptyList(),
+    ): Boolean = database.withTransaction {
         val label = hiddenDao.label()
         if (generation != databaseGeneration) return@withTransaction false
         if (label != null && (ticket <= label.observedTicket || label.renameFrom != null)) return@withTransaction false
@@ -670,6 +780,11 @@ class SyncRepository(
             }
         }
         hiddenDao.upsertLabel((label ?: HiddenLabelEntity(labelId = null, observedTicket = 0)).copy(observedTicket = ticket))
+        // Most reads bring the same labels: nothing is written then, and no screen is drawn again.
+        if (labelDao.all().toSet() != labels.toSet()) {
+            labelDao.clear()
+            labelDao.insert(labels)
+        }
         true
     }
 
@@ -746,6 +861,8 @@ class SyncRepository(
      */
     suspend fun settleHiddenRename(sent: HiddenLabelEntity, labelId: Int?, name: String?, moved: Boolean = false) = database.withTransaction {
         val label = hiddenDao.label()?.takeIf { it.renameFrom == sent.renameFrom } ?: return@withTransaction
+        // The label left behind was ours: until the next read it must not look like one of the user's (§7.3).
+        sent.renameFrom?.takeIf { it != labelId }?.let { labelDao.deleteLabel(it) }
         if (label.name != sent.name) {
             if (moved) hiddenDao.upsertLabel(label.copy(renameFrom = labelId))
             return@withTransaction
@@ -846,6 +963,7 @@ class SyncRepository(
             val completed = payload?.optBoolean("completed", kind == SyncV8.IntentKind.COMPLETE)
                 ?: (kind == SyncV8.IntentKind.COMPLETE)
             val counter = next()
+            val now = now()
             dao.upsertProgress(
                 entity.copy(
                     positionMs = positionMs,
@@ -856,6 +974,10 @@ class SyncRepository(
                     rewindBaseCounter = if (kind == SyncV8.IntentKind.REWIND) counter else null,
                     rewindPhase = 0,
                     maxSentPositionMs = 0,
+                    // Chosen again just now: that is what the server compares with other devices.
+                    observedAtEpochMs = now.wallMs,
+                    observedElapsedMs = now.elapsedMs,
+                    observedBoot = now.boot,
                 ),
             )
         }
@@ -922,6 +1044,9 @@ class SyncRepository(
 
     private companion object {
         const val LOG_SIZE = 1_000
+
+        /** The server credits no more than a day in one report. */
+        const val MAX_LISTENED_S = 86_400L
         const val DEPENDENCY_ATTEMPTS = 3
         val RETRYABLE_KINDS = setOf(SyncV8.IntentKind.PASSIVE, SyncV8.IntentKind.REWIND, SyncV8.IntentKind.COMPLETE, SyncV8.IntentKind.UNCOMPLETE)
     }
@@ -962,6 +1087,8 @@ internal fun PlaybackProgressEntity.toState() = ProgressState(
     serverCompleted = serverCompleted,
     serverTicket = serverTicket,
     migrated = migrated,
+    observed = observedAtEpochMs?.let { ObservedAt(it, observedElapsedMs, observedBoot) },
+    listenedMs = listenedMs,
 )
 
 internal fun ProgressState.toEntity(previous: PlaybackProgressEntity?, wallTimeMs: Long) = PlaybackProgressEntity(
@@ -995,6 +1122,10 @@ internal fun ProgressState.toEntity(previous: PlaybackProgressEntity?, wallTimeM
     serverTicket = serverTicket,
     migrated = migrated,
     accountFingerprint = previous?.accountFingerprint,
+    observedAtEpochMs = observed?.wallMs,
+    observedElapsedMs = observed?.elapsedMs,
+    observedBoot = observed?.boot,
+    listenedMs = listenedMs,
 )
 
 internal fun QueueIntentEntity.toIntent(): QueueIntent {

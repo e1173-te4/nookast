@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -35,6 +36,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import ru.e1173.nookast.data.local.PodcastSubscriptionEntity
+import ru.e1173.nookast.data.remote.PodcastCountDisplay
 import ru.e1173.nookast.designsystem.NookType
 import ru.e1173.nookast.player.QueueSwipeAction
 import ru.e1173.nookast.preferences.PodcastSortMode
@@ -77,12 +80,12 @@ class OfflineListsTest {
     }
 
     @Test
-    fun `a long podcast name gives way, the number and the date stay whole`() {
+    fun `without room the date goes first, then the podcast name is cut, the length never`() {
         show {
             EpisodeRow(
                 title = "3-D Printed Textures",
-                meta = "S12 E845" + META_SEPARATOR + "13 декабря 2026",
-                metaLead = "My Brother, My Brother And Me",
+                date = "13 дек 2025",
+                name = "My Brother, My Brother And Me",
                 artworkUrl = "",
                 podcastName = null,
                 durationSeconds = 3_600,
@@ -102,8 +105,9 @@ class OfflineListsTest {
             fontScale = font
             screenWidth = width
             compose.waitForIdle()
-            assertFalse("$font $width", ellipsized(META_SEPARATOR + "S12 E845" + META_SEPARATOR + "13 декабря 2026"))
-            if (width == 346) assertTrue("lead $font $width", ellipsized("My Brother, My Brother And Me"))
+
+            // TalkBack hears the whole line, whatever is drawn.
+            compose.onNodeWithText("My Brother, My Brother And Me" + META_SEPARATOR + "13 дек 2025", substring = true, useUnmergedTree = true).assertIsDisplayed()
         }
     }
 
@@ -124,13 +128,23 @@ class OfflineListsTest {
     }
 
     @Composable
-    private fun EmptyLibrary() = PodcastLibraryPanel(
+    private fun EmptyLibrary(searchEnabled: Boolean = true) = Library(searchEnabled = searchEnabled)
+
+    @Composable
+    private fun Library(
+        podcasts: List<PodcastSubscriptionEntity> = emptyList(),
+        viewMode: PodcastViewMode = PodcastViewMode.entries.first(),
+        searchEnabled: Boolean = true,
+        countDisplay: PodcastCountDisplay? = null,
+    ) = PodcastLibraryPanel(
+        countDisplay = countDisplay,
+        searchEnabled = searchEnabled,
         onOpenSearch = { opened++ },
-        podcasts = emptyList(),
+        podcasts = podcasts,
         freshness = emptyMap(),
         selectedPodcastId = null,
         sortMode = PodcastSortMode.entries.first(),
-        viewMode = PodcastViewMode.entries.first(),
+        viewMode = viewMode,
         forceCompactList = false,
         refreshing = false,
         hasError = false,
@@ -153,11 +167,44 @@ class OfflineListsTest {
     }
 
     @Test
+    fun `with the search off on the server an empty library leads to adding by link`() {
+        show { EmptyLibrary(searchEnabled = false) }
+        compose.onNodeWithText("Найти подкаст").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Найти и добавить подкаст").assertDoesNotExist()
+        compose.onNodeWithText("Добавить ленту по ссылке").assertIsDisplayed().performClick()
+        assertEquals(1, opened)
+    }
+
+    @Test
+    fun `a tile shows only the unplayed count when it is chosen on the server, and both otherwise`() {
+        val podcast = PodcastSubscriptionEntity(
+            podcastId = 1, name = "План Б", artworkUrl = "", description = "", episodeCount = 21, episodesPlayed = 16, feedUrl = "", author = "",
+            latestEpisodeId = null, lastUpdatedAt = "", refreshedAtEpochMs = 0,
+        )
+        var display by mutableStateOf<PodcastCountDisplay?>(null)
+        var mode by mutableStateOf(PodcastViewMode.LIST)
+        show { Library(listOf(podcast), mode, countDisplay = display) }
+        for (view in PodcastViewMode.entries) {
+            mode = view
+
+            for ((choice, line) in listOf(
+                null to "Осталось 5 из 21",
+                PodcastCountDisplay.TOTAL to "Осталось 5 из 21",
+                PodcastCountDisplay.UNPLAYED to "Осталось 5",
+            )) {
+                display = choice
+                compose.waitForIdle()
+                compose.onNodeWithText(line, useUnmergedTree = true).assertExists("$view $choice")
+            }
+        }
+    }
+
+    @Test
     fun `an empty queue says how to fill it`() {
         show {
             UpNextPanel(
                 entries = emptyList(), downloadStates = emptyMap(), downloadProgress = emptyMap(), currentEpisodeId = null, followingEpisodeId = null,
-                compact = false, largeControls = false, showTitle = false,
+                largeControls = false, showTitle = false,
                 onPlayEpisode = {}, onMoveEpisode = { _, _ -> }, onRemoveEpisode = {}, onDownloadEpisode = {},
                 onDeleteDownloadEpisode = {}, onMarkEpisodePlayed = {},
                 swipeStartAction = QueueSwipeAction.entries.first(), swipeEndAction = QueueSwipeAction.entries.first(),

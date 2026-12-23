@@ -28,17 +28,23 @@ internal class HiddenEpisodesUi(
     private val current: Int? = null,
     private val hide: (Int) -> Unit = {},
     private val restore: (Int) -> Unit = {},
+    private val hideAll: (List<Int>) -> Unit = {},
 ) {
     /** What the lists leave out. */
     val ids: Set<Int> = hidden.ids.filterTo(mutableSetOf()) { it !in queued && it != current }
 
+    /** Whether the server knows labels (0.9.3 and later). */
+    val available: Boolean get() = hidden.available
+
+    private fun canHide(episodeId: Int) =
+        hidden.available && episodeId > 0 && episodeId !in ids && episodeId != current && episodeId !in saved
+
     /** The menu item «Not going to listen», null where it has no place. */
-    fun onHide(episodeId: Int): (() -> Unit)? =
-        if (hidden.available && episodeId > 0 && episodeId !in ids && episodeId != current && episodeId !in saved) {
-            { hide(episodeId) }
-        } else {
-            null
-        }
+    fun onHide(episodeId: Int): (() -> Unit)? = if (canHide(episodeId)) ({ hide(episodeId) }) else null
+
+    /** The same for a selection: takes those it may, null when there are none. */
+    fun onHideAll(episodeIds: Collection<Int>): (() -> Unit)? =
+        episodeIds.filter(::canHide).takeIf { it.isNotEmpty() }?.let { ({ hideAll(it) }) }
 
     fun onRestore(episodeId: Int): (() -> Unit)? = if (episodeId in ids) ({ restore(episodeId) }) else null
 }
@@ -54,7 +60,7 @@ internal fun rememberHiddenEpisodesUi(state: QueueUiState, currentEpisodeId: Int
             state.savedEpisodeOverrides.filterValues { it }.keys
     }
     return remember(state.hiddenEpisodes, queued, saved, currentEpisodeId, viewModel) {
-        HiddenEpisodesUi(state.hiddenEpisodes, queued, saved, currentEpisodeId, viewModel::hideEpisode, viewModel::unhideEpisode)
+        HiddenEpisodesUi(state.hiddenEpisodes, queued, saved, currentEpisodeId, viewModel::hideEpisode, viewModel::unhideEpisode, viewModel::hideEpisodes)
     }
 }
 

@@ -186,12 +186,12 @@ internal fun EpisodeCardScreen(
                         wide -> 240.dp
                         else -> 216.dp
                     }
-                    val coverShape = RoundedCornerShape(ru.e1173.nookast.designsystem.NookShapes.mRadius * ARTWORK_CORNER_SCALE)
+                    val coverShape = RoundedCornerShape(ru.e1173.nookast.designsystem.NookShapes.coverRadius)
                     // The picture of the chapter at the position, as on Now Playing (user, 31.10.2026).
                     Box(
                         Modifier
                             .padding(top = 12.dp)
-                            .then(Modifier.nookElevation(ru.e1173.nookast.designsystem.NookElevation.Level2, ru.e1173.nookast.designsystem.NookShapes.mRadius * ARTWORK_CORNER_SCALE))
+                            .then(Modifier.nookElevation(ru.e1173.nookast.designsystem.NookElevation.Level2, ru.e1173.nookast.designsystem.NookShapes.coverRadius))
                             .size(coverSize),
                     ) {
                         ChapterCover(
@@ -200,7 +200,7 @@ internal fun EpisodeCardScreen(
                             artworkUrl = artwork,
                             title = entry.episodeTitle.orEmpty(),
                             podcastName = entry.podcastName,
-                            cornerRadius = 14.dp,
+                            cornerRadius = ru.e1173.nookast.designsystem.NookShapes.coverRadius,
                             decodeSize = coverSize,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -462,7 +462,7 @@ internal fun CardSection(title: String, scale: Float, badge: String? = null, con
 
 /** «Information» as an iOS inset group: podcast, date, length, number, progress and the device. */
 @Composable
-private fun EpisodeInformation(entry: QueueListEntry, downloaded: Boolean, scale: Float, onOpenPodcast: () -> Unit) {
+internal fun EpisodeInformation(entry: QueueListEntry, downloaded: Boolean, scale: Float, onOpenPodcast: () -> Unit) {
     val colors = LocalNookastColors.current
     val locale = LocalConfiguration.current.locales[0]
     val number = episodeNumberLabel(
@@ -488,7 +488,8 @@ private fun EpisodeInformation(entry: QueueListEntry, downloaded: Boolean, scale
         }
         if (downloaded) add(Triple(stringResource(R.string.episode_info_file), stringResource(R.string.episode_info_on_device), null))
     }
-    if (rows.isEmpty()) return
+    val labels = LocalEpisodeLabels.current[entry.episodeId].orEmpty()
+    if (rows.isEmpty() && labels.isEmpty()) return
     CardSection(stringResource(R.string.episode_info_title), scale) {
         rows.forEachIndexed { index, (label, value, onClick) ->
             if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = colors.divider)
@@ -512,6 +513,21 @@ private fun EpisodeInformation(entry: QueueListEntry, downloaded: Boolean, scale
                     modifier = Modifier.weight(1f),
                 )
                 if (onClick != null) Icon(NookIcons.ChevronRight, null, tint = colors.textSecondary, modifier = Modifier.size(14.dp))
+            }
+        }
+        if (labels.isNotEmpty()) {
+            if (rows.isNotEmpty()) HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = colors.divider)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 46.dp * scale)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(stringResource(R.string.episode_info_labels), style = ru.e1173.nookast.designsystem.NookType.body.scaled(scale), color = colors.textSecondary)
+                EpisodeLabelCapsules(labels, scale, Modifier.weight(1f))
             }
         }
     }
@@ -540,7 +556,7 @@ private fun MoreEpisodes(podcast: String, episodes: List<QueueListEntry>, scale:
                     fallbackUrl = podcastArtworkFallback(episode.podcastName),
                     downloaded = false,
                     badgeSize = 0.dp,
-                    cornerRadius = 8.dp,
+                    cornerRadius = ru.e1173.nookast.designsystem.NookShapes.coverSmallRadius,
                     decodeSize = 52.dp,
                     modifier = Modifier.size(52.dp * scale),
                 )

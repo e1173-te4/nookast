@@ -3,6 +3,7 @@ package ru.e1173.nookast.designsystem
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 
 /**
  * Colour themes of DEC-017 and DEC-061. A theme changes colours, the night glow and the timeline
@@ -77,9 +78,17 @@ data class NookastColors(
      * The unplayed part of the player's timeline, apart from [track], which also paints switches and
      * skeletons (BL-048, 18.12.2026). By day about 1.45:1 on the background in every theme, with the passed
      * part at least as strong; a translucent ink in the theme's own hue, so it
-     * keeps its distance on the cover light too.
+     * keeps its distance on the cover light too. At night a step lighter than [track], or the gaps between
+     * chapters are lost (DEC-098).
      */
-    val timelineTrack: Color = track,
+    val timelineTrack: Color = if (isDark) lerp(track, textSecondary, 0.3f) else track,
+    /**
+     * The strip of a list row (DEC-098): its quiet track and the two colours of the heard part. Never
+     * [success]: green in a list means only «downloaded» and «played».
+     */
+    val stripStart: Color = lerp(accent, Color.White, if (isDark) 0.35f else 0.28f),
+    val stripEnd: Color = accent,
+    val stripTrack: Color = textSecondary.copy(alpha = if (isDark) 0.3f else 0.2f),
 )
 
 val LocalNookastColors = staticCompositionLocalOf { nookastColors(ThemePalette.SIGNATURE, dark = false) }
@@ -289,6 +298,8 @@ private val SignatureLight = NookastColors(
     isDark = false,
     cardOutline = Color(0x1F5A3A8C),
     timelineTrack = Color(0x2E1F0838),
+    stripStart = Color(0xFF8E6CC6),
+    stripEnd = Color(0xFFE07A58),
 )
 
 private val SignatureDark = NookastColors(
@@ -310,6 +321,7 @@ private val SignatureDark = NookastColors(
     divider = Color(0xFF34224A),
     isDark = true,
     tileBase = Color(0xFFC9B2F0),
+    stripStart = Color(0xFFC9B2F0),
 )
 
 // The three themes of the eight-theme mock (user, 13.11.2026, DEC-061): values of its THEMES array;

@@ -7,7 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -111,8 +110,8 @@ fun NookSegmentedToggle(
 }
 
 /**
- * Text choices of equal width in the same backing, for switching what a screen shows (BL-070: «Inbox |
- * All»). As wide as its longest word needs, never wider than its place.
+ * Text choices in the same backing, for switching what a screen shows (BL-070: «Inbox | All»). Each is as
+ * wide as its own word, so the pair fits beside a screen's name on a phone (DEC-098).
  */
 @Composable
 fun NookTextSegments(labels: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier, scale: Float = 1f) {
@@ -120,10 +119,9 @@ fun NookTextSegments(labels: List<String>, selectedIndex: Int, onSelect: (Int) -
     val haptics = rememberNookHaptics()
     Row(
         modifier
-            .width(IntrinsicSize.Max)
             .heightIn(min = 48.dp * scale)
-            .background(colors.surface, NookShapes.m)
-            .border(HAIRLINE, colors.cardOutline, NookShapes.m)
+            .background(colors.surface, NookShapes.full)
+            .border(HAIRLINE, colors.cardOutline, NookShapes.full)
             .padding(INSET)
             .selectableGroup(),
     ) {
@@ -133,10 +131,9 @@ fun NookTextSegments(labels: List<String>, selectedIndex: Int, onSelect: (Int) -
             val fill by animateColorAsState(if (chosen) colors.tintContainer else colors.tintContainer.copy(alpha = 0f), label = "segmentFill")
             Box(
                 Modifier
-                    .weight(1f)
                     .heightIn(min = 40.dp * scale)
-                    .focusRing(NookShapes.s)
-                    .background(fill, NookShapes.s)
+                    .focusRing(NookShapes.full)
+                    .background(fill, NookShapes.full)
                     .selectable(chosen, interaction, indication = null, role = Role.RadioButton) {
                         if (!chosen) {
                             haptics.tick()
@@ -144,7 +141,7 @@ fun NookTextSegments(labels: List<String>, selectedIndex: Int, onSelect: (Int) -
                         }
                     }
                     .nookPressable(interaction, NookPress.DISC)
-                    .padding(horizontal = 18.dp * scale),
+                    .padding(horizontal = 12.dp * scale),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

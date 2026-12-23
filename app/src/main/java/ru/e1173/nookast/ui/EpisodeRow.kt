@@ -24,7 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,6 +55,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.e1173.nookast.R
+import ru.e1173.nookast.designsystem.NookRowMeta
+import ru.e1173.nookast.designsystem.NookRowMetaLine
+import ru.e1173.nookast.designsystem.NookRowMetrics
+import ru.e1173.nookast.designsystem.NookRowText
+import ru.e1173.nookast.designsystem.currentRowCard
+import ru.e1173.nookast.designsystem.listenedShare
+import ru.e1173.nookast.designsystem.listenedStrip
+import ru.e1173.nookast.designsystem.quietUnits
+import ru.e1173.nookast.designsystem.rememberNookRowMetrics
 import ru.e1173.nookast.designsystem.LocalNookastColors
 import ru.e1173.nookast.designsystem.NookIcons
 import ru.e1173.nookast.designsystem.NookMiniPlayButton
@@ -63,18 +72,17 @@ import ru.e1173.nookast.designsystem.NookMiniPlayButton
 internal data class EpisodeMenuItem(val label: String, val onClick: () -> Unit, val destructive: Boolean = false)
 
 /**
- * The one episode row of the app (user, 29.10.2026): every list takes the Dashboard's «Continue
- * listening» row as its template — [EpisodeStackText] with the season, number and date on top, the
- * title in two lines and the time left with the download mark — and only adds or leaves out the
- * cover ([showArtwork]: Dashboard, smart playlists, queue) and the Play and "⋯" controls
- * ([showControls]: podcast pages, Feed, smart playlists). [meta] is the quiet top line. Without
- * controls the menu opens on a long press; in selection mode the controls become a check mark.
+ * The one episode row of every list (redesign 1.2.10, DEC-098), straight on the background: the strip
+ * with the heard part, the cover where the list shows it ([showArtwork]), the title first and one quiet
+ * line under it, then Play and "⋯". Only the episode in the player stands on a lit card with a filled
+ * Play. All rows of a list have one height ([rememberNookRowMetrics]). In selection mode the controls
+ * become a check mark.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun EpisodeRow(
     title: String,
-    meta: String,
+    date: String?,
     artworkUrl: String,
     podcastName: String?,
     durationSeconds: Int?,
@@ -89,116 +97,145 @@ internal fun EpisodeRow(
     onPlay: () -> Unit,
     menu: List<EpisodeMenuItem>,
     modifier: Modifier = Modifier,
-    /** The podcast before [meta], where the list mixes podcasts. */
-    metaLead: String? = null,
+    /** The podcast in the quiet line, where the list mixes podcasts and shows no covers. */
+    name: String? = null,
     showArtwork: Boolean = false,
-    showControls: Boolean = true,
-    /** The episode that is loaded in the player, playing or paused: its Play lights the row (4.12). */
+    /** The episode that is loaded in the player, playing or paused. */
     current: Boolean = false,
     selected: Boolean = false,
     selectionMode: Boolean = false,
     onLongPress: (() -> Unit)? = null,
     /** «Not listening», in a list that shows its hidden episodes. */
     hidden: Boolean = false,
+    /** The user's server labels as dots after the time (BL-081). */
+    labels: List<ru.e1173.nookast.core.sync.EpisodeLabel> = emptyList(),
 ) {
     val colors = LocalNookastColors.current
-    val scale = if (largeControls) 4f / 3f else 1f
-    // Touch targets grow by a third for the car; text only a little, so a row stays one glance.
-    val textScale = if (largeControls) 1.12f else 1f
-    val timing = episodeTiming(durationSeconds, listenedSeconds, completed)
-    val shape = RoundedCornerShape(ru.e1173.nookast.designsystem.NookShapes.lRadius * scale)
-    val trailing = selectionMode || showControls
-    // Rows shrink a little and take the press wash (design audit 4.4).
-    val rowPress = remember { MutableInteractionSource() }
-    val rowLight = ru.e1173.nookast.designsystem.rememberLightSource()
-    var menuOpen by remember { mutableStateOf(false) }
-    Box(modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .nookPressable(rowPress)
-                .then(hiddenLook(hidden))
-                .nookCard(
-                    selected,
-                    ru.e1173.nookast.designsystem.NookShapes.lRadius * scale,
-                    light = rowLight.takeIf { current && showControls },
-                    lightPlaying = playing,
-                )
-                .focusRing(shape)
-                .combinedClickable(
-                    interactionSource = rowPress,
-                    indication = androidx.compose.foundation.LocalIndication.current,
-                    role = androidx.compose.ui.semantics.Role.Button,
-                    onClick = onOpen,
-                    onLongClick = onLongPress ?: if (!showControls && menu.isNotEmpty()) ({ menuOpen = true }) else null,
-                )
-                .padding(
-                    start = (if (showArtwork) 6.dp else 14.dp) * scale,
-                    end = (if (trailing) 2.dp else 10.dp) * scale,
-                    top = 5.dp * scale,
-                    bottom = 5.dp * scale,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (showArtwork) {
-                Artwork(
-                    url = artworkUrl,
-                    title = title,
-                    fallbackUrl = podcastArtworkFallback(podcastName),
-                    downloaded = false,
-                    badgeSize = 0.dp,
-                    cornerRadius = 12.dp * scale,
-                    decodeSize = 56.dp * scale,
-                    modifier = Modifier.size(56.dp * scale),
-                )
-                Spacer(Modifier.size(10.dp * scale))
-            }
-            // The text gives way to the controls: it narrows, it is never cut by them.
-            EpisodeStackText(
-                meta = meta,
-                metaLead = metaLead,
-                title = title,
-                timeText = timing.text,
-                started = timing.started,
-                completed = completed,
-                downloaded = downloaded,
-                downloading = downloading,
-                downloadProgress = downloadProgress,
-                textScale = textScale,
-                progress = timing.progress,
-                modifier = Modifier.weight(1f),
+    val metrics = rememberNookRowMetrics(largeControls)
+    val shape = RoundedCornerShape(metrics.cardRadius)
+    val press = remember { MutableInteractionSource() }
+    val playSlot = maxOf(metrics.play, 44.dp)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(metrics.height)
+            .nookPressable(press)
+            .then(hiddenLook(hidden))
+            .then(
+                when {
+                    selected -> Modifier.clip(shape).background(colors.tintContainer)
+                    current -> Modifier.currentRowCard(
+                        metrics,
+                        playing,
+                        lightX = if (showArtwork) metrics.contentStart + metrics.cover / 2 else metrics.moreWidth + playSlot / 2,
+                        fromEnd = !showArtwork,
+                    )
+                    else -> Modifier.clip(shape)
+                },
             )
-            if (trailing) Spacer(Modifier.size(6.dp))
-            if (selectionMode) {
-                Box(
-                    Modifier
-                        .size(48.dp * scale)
-                        .clip(CircleShape)
-                        .combinedClickable(role = androidx.compose.ui.semantics.Role.Checkbox, onClick = onOpen),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        Modifier
-                            .size(22.dp * scale)
-                            .background(if (selected) colors.accent else Color.Transparent, CircleShape)
-                            .border(1.5.dp, if (selected) colors.accent else colors.textSecondary, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (selected) Icon(NookIcons.CheckBold, null, tint = colors.onAccent, modifier = Modifier.size(12.dp * scale))
-                    }
-                }
-            } else if (showControls) {
-                NookMiniPlayButton(
-                    playing = playing,
-                    contentDescription = stringResource(if (playing) R.string.pause else R.string.play),
-                    onClick = onPlay,
-                    size = 38.dp * scale,
-                    modifier = if (current) Modifier.lightEmitter(rowLight) else Modifier,
-                )
-                EpisodeMoreButton(menu, scale)
-            }
+            .listenedStrip({ listenedShare(durationSeconds, listenedSeconds, completed) }, metrics, current)
+            .focusRing(shape)
+            .combinedClickable(
+                interactionSource = press,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                role = Role.Button,
+                onClick = onOpen,
+                onLongClick = onLongPress,
+            )
+            .padding(start = metrics.contentStart),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (showArtwork) {
+            Artwork(
+                url = artworkUrl,
+                title = title,
+                fallbackUrl = podcastArtworkFallback(podcastName),
+                downloaded = false,
+                badgeSize = 0.dp,
+                cornerRadius = metrics.coverRadius,
+                decodeSize = metrics.cover,
+                modifier = Modifier.size(metrics.cover),
+            )
+            Spacer(Modifier.width(metrics.coverGap))
         }
-        if (!showControls) EpisodeMenu(menu, menuOpen, onDismiss = { menuOpen = false })
+        NookRowText(cleanEpisodeTitle(title).composed(), metrics, Modifier.weight(1f), current = current, dimmed = completed) {
+            EpisodeRowMetaLine(durationSeconds, listenedSeconds, completed, downloaded, downloading, downloadProgress, current, name, date, labels, metrics)
+        }
+        Spacer(Modifier.width(4.dp))
+        if (selectionMode) {
+            EpisodeSelectionMark(selected, metrics.scale, onOpen)
+        } else {
+            NookMiniPlayButton(
+                playing = playing,
+                contentDescription = stringResource(if (playing) R.string.pause else R.string.play),
+                onClick = onPlay,
+                size = metrics.play,
+                filled = current,
+            )
+            EpisodeMoreButton(menu, metrics.scale, width = metrics.moreWidth / metrics.scale)
+        }
+    }
+}
+
+/** The quiet line of an episode: its mark, the length or what is left, the podcast and the date. */
+@Composable
+internal fun EpisodeRowMetaLine(
+    durationSeconds: Int?,
+    listenedSeconds: Double?,
+    completed: Boolean,
+    downloaded: Boolean,
+    downloading: Boolean,
+    downloadProgress: Float?,
+    current: Boolean,
+    name: String?,
+    date: String?,
+    labels: List<ru.e1173.nookast.core.sync.EpisodeLabel>,
+    metrics: NookRowMetrics,
+) {
+    val colors = LocalNookastColors.current
+    val timing = episodeTiming(durationSeconds, listenedSeconds, completed)
+    val text = timing.text.orEmpty()
+    NookRowMetaLine(
+        NookRowMeta(
+            lead = if (completed || timing.started) androidx.compose.ui.text.AnnotatedString(text) else remember(text) { quietUnits(text) },
+            name = name,
+            date = date,
+        ),
+        metrics,
+        leadColor = when {
+            completed -> colors.success
+            current -> colors.accentText
+            else -> Color.Unspecified
+        },
+        leadStrong = current && !completed,
+        trailing = { EpisodeLabelDots(labels, metrics.scale) },
+        mark = {
+            val size = 13.dp * metrics.scale
+            if (completed) Icon(NookIcons.CheckBold, null, tint = colors.success, modifier = Modifier.size(size))
+            EpisodeDownloadMark(downloaded, downloading, downloadProgress, size)
+        },
+    )
+}
+
+@Composable
+private fun EpisodeSelectionMark(selected: Boolean, scale: Float, onToggle: () -> Unit) {
+    val colors = LocalNookastColors.current
+    Box(
+        Modifier
+            .size(48.dp * scale)
+            .clip(CircleShape)
+            .combinedClickable(role = Role.Checkbox, onClick = onToggle),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(22.dp * scale)
+                .background(if (selected) colors.accent else Color.Transparent, CircleShape)
+                .border(1.5.dp, if (selected) colors.accent else colors.textSecondary, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) Icon(NookIcons.CheckBold, null, tint = colors.onAccent, modifier = Modifier.size(12.dp * scale))
+        }
     }
 }
 
@@ -220,12 +257,18 @@ internal fun EpisodeRowText(
     textScale: Float,
     modifier: Modifier = Modifier,
     titleLines: Int = 1,
+    /** Beside the title; the time under them has the whole width. */
+    trailing: @Composable () -> Unit = {},
+    /** The user's server labels as dots after the time (BL-081). */
+    labels: List<ru.e1173.nookast.core.sync.EpisodeLabel> = emptyList(),
 ) {
     val colors = LocalNookastColors.current
     // Car (user, 28.10.2026): the whole title should fit, so the large profile gives it two lines
     // and shrinks the type down to 12 sp before an ellipsis; the row height stays the same.
     val fitTitle = textScale > 1f
     Column(modifier) {
+        Row(verticalAlignment = Alignment.Top) {
+        Column(Modifier.weight(1f)) {
         Text(
             cleanEpisodeTitle(title).composed(),
             style = ru.e1173.nookast.designsystem.NookType.rowTitle.scaled(textScale),
@@ -250,19 +293,26 @@ internal fun EpisodeRowText(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        }
+        trailing()
+        }
+        // The marks come first: a long time ends in an ellipsis instead of pushing them out.
         Row(
             Modifier.padding(top = 1.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
+            EpisodeDownloadMark(downloaded, downloading, downloadProgress, 12.dp * textScale)
             Text(
                 timeText.orEmpty(),
+                Modifier.weight(1f, fill = false),
                 style = ru.e1173.nookast.designsystem.NookType.meta.scaled(textScale),
-                color = if (started) colors.accent else colors.textSecondary,
+                color = if (started) colors.accentText else colors.textSecondary,
                 fontWeight = ru.e1173.nookast.designsystem.NookType.markedWeight(started),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            EpisodeDownloadMark(downloaded, downloading, downloadProgress, 12.dp * textScale)
+            EpisodeLabelDots(labels, textScale)
         }
         // The progress hairline's slot exists for every row; only started episodes fill it.
         Box(
@@ -279,109 +329,6 @@ internal fun EpisodeRowText(
     }
 }
 
-/**
- * The stacked text of the Dashboard and queue rows, one design for both (user, 29.10.2026): a quiet
- * line with season, episode and date; the title in a two-line slot, centred when it takes one
- * line; then the time left with the download mark. [progress] adds the Dashboard's hairline;
- * null leaves it out (the queue).
- */
-@Composable
-internal fun EpisodeStackText(
-    meta: String,
-    title: String,
-    timeText: String?,
-    started: Boolean,
-    completed: Boolean,
-    downloaded: Boolean,
-    downloading: Boolean,
-    downloadProgress: Float?,
-    textScale: Float,
-    modifier: Modifier = Modifier,
-    progress: Float? = null,
-    timeColor: Color? = null,
-    metaLead: String? = null,
-) {
-    val colors = LocalNookastColors.current
-    val titleStyle = ru.e1173.nookast.designsystem.NookType.rowTitle.scaled(textScale)
-    val titleSlot = with(LocalDensity.current) { (titleStyle.lineHeight * 2).toDp() }
-    Column(modifier) {
-        EpisodeMetaText(meta, metaLead, ru.e1173.nookast.designsystem.NookType.meta.scaled(textScale), colors.textSecondary)
-        Box(Modifier.fillMaxWidth().heightIn(min = titleSlot), contentAlignment = Alignment.CenterStart) {
-            Text(
-                cleanEpisodeTitle(title).composed(),
-                style = ru.e1173.nookast.designsystem.NookType.rowTitle,
-                color = if (completed) colors.textSecondary else colors.textPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Text(
-                timeText.orEmpty(),
-                style = ru.e1173.nookast.designsystem.NookType.meta.scaled(textScale),
-                color = timeColor ?: if (started) colors.accent else colors.textSecondary,
-                fontWeight = ru.e1173.nookast.designsystem.NookType.markedWeight(started || timeColor != null),
-                maxLines = 1,
-            )
-            EpisodeDownloadMark(downloaded, downloading, downloadProgress, 12.dp * textScale)
-        }
-        if (progress != null) {
-            Box(
-                Modifier
-                    .padding(top = 4.dp)
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .background(if (started && progress > 0f) colors.track else Color.Transparent, CircleShape),
-            ) {
-                if (started && progress > 0f) {
-                    Box(Modifier.fillMaxWidth(progress).height(3.dp).background(colors.trackFill, CircleShape))
-                }
-            }
-        }
-    }
-}
-
-private const val META_WHOLE_DATE_MAX_FONT_SCALE = 1.4f
-
-/**
- * The quiet line of a row. A long podcast name gives way and ends in an ellipsis; the number and the date
- * stay whole (design audit DP-5: «Name • E845 …» lost the date on a phone).
- */
-@Composable
-private fun EpisodeMetaText(meta: String, lead: String?, style: androidx.compose.ui.text.TextStyle, color: Color) {
-    if (lead.isNullOrBlank() || meta.isBlank()) {
-        Text(lead?.takeIf(String::isNotBlank) ?: meta, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        return
-    }
-    // Very large type: the date alone may fill the line, so the name keeps its place and the end is cut.
-    if (LocalDensity.current.fontScale > META_WHOLE_DATE_MAX_FONT_SCALE) {
-        Text(lead + META_SEPARATOR + meta, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        return
-    }
-    // A cut text takes its whole slot, so the separator stood off by the rest of the last letter.
-    val textEnd = remember { intArrayOf(Int.MAX_VALUE) }
-    Row {
-        Text(
-            lead,
-            Modifier
-                .weight(1f, fill = false)
-                .layout { measurable, constraints ->
-                    val placeable = measurable.measure(constraints)
-                    layout(minOf(placeable.width, textEnd[0]), placeable.height) { placeable.place(0, 0) }
-                },
-            style = style,
-            color = color,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            onTextLayout = { textEnd[0] = kotlin.math.ceil(it.getLineRight(0)).toInt() },
-        )
-        Text(META_SEPARATOR + meta, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
 /** What an episode row or tile says about time: progress, whether started, the compact label. */
 internal data class EpisodeTiming(val progress: Float, val started: Boolean, val text: String?)
 
@@ -391,11 +338,10 @@ internal fun episodeTiming(durationSeconds: Int?, listenedSeconds: Double?, comp
     val listened = listenedSeconds?.takeIf { it > 0 } ?: 0.0
     val progress = if (duration != null) (listened / duration).toFloat().coerceIn(0f, 1f) else 0f
     val started = listened > 0 && !completed
-    // Like the queue: time left once started, the length otherwise; nothing for an unknown length.
     val text = when {
         completed -> stringResource(R.string.played)
         duration == null -> null
-        started -> minutesLabel(kotlin.math.ceil((duration - listened).coerceAtLeast(0.0) / 60.0).toInt().coerceAtLeast(1))
+        started -> minutesLeftLabel(kotlin.math.ceil((duration - listened).coerceAtLeast(0.0) / 60.0).toInt().coerceAtLeast(1))
         else -> minutesLabel((duration / 60).coerceAtLeast(1))
     }
     return EpisodeTiming(progress, started, text)
@@ -446,7 +392,7 @@ internal fun EpisodeMenu(menu: List<EpisodeMenuItem>, expanded: Boolean, onDismi
     }
 }
 
-/** The queue's download mark: a green disc with an arrow when on the device, a ring while loading. */
+/** The download mark of every list: a green arrow when the episode is on the device, a ring while loading. */
 @Composable
 internal fun EpisodeDownloadMark(
     downloaded: Boolean,
@@ -456,12 +402,7 @@ internal fun EpisodeDownloadMark(
 ) {
     val colors = LocalNookastColors.current
     when {
-        downloaded -> Box(
-            Modifier.size(size).background(colors.success, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            DownloadGlyph(Modifier.size(size * 0.56f), color = Color.White)
-        }
+        downloaded -> Icon(NookIcons.Download, stringResource(R.string.episode_downloaded_state), Modifier.size(size), tint = colors.success)
         downloading -> CircularProgressIndicator(
             progress = { progress?.coerceIn(0f, 1f) ?: 0f },
             modifier = Modifier.size(size),
@@ -538,6 +479,8 @@ internal fun EpisodeTile(
     /** Loaded in the player: its Play lights the tile (4.12). */
     current: Boolean = false,
     hidden: Boolean = false,
+    /** The user's server labels as dots after the time (BL-081). */
+    labels: List<ru.e1173.nookast.core.sync.EpisodeLabel> = emptyList(),
 ) {
     val colors = LocalNookastColors.current
     val scale = if (largeControls) 4f / 3f else 1f
@@ -570,7 +513,7 @@ internal fun EpisodeTile(
                 fallbackUrl = podcastArtworkFallback(podcastName),
                 downloaded = false,
                 badgeSize = 0.dp,
-                cornerRadius = 12.dp * scale,
+                cornerRadius = ru.e1173.nookast.designsystem.NookShapes.coverRadius,
                 modifier = Modifier.fillMaxSize(),
             )
             NookMiniPlayButton(
@@ -581,7 +524,6 @@ internal fun EpisodeTile(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp).then(if (current) Modifier.lightEmitter(tileLight) else Modifier),
             )
         }
-        Row(Modifier.padding(top = 8.dp * scale), verticalAlignment = Alignment.Top) {
             EpisodeRowText(
                 title = title,
                 subtitle = subtitle,
@@ -594,10 +536,10 @@ internal fun EpisodeTile(
                 downloadProgress = downloadProgress,
                 textScale = textScale,
                 titleLines = 2,
-                modifier = Modifier.weight(1f).padding(start = 2.dp),
+                labels = labels,
+                trailing = { EpisodeMoreButton(menu, scale, width = 40.dp) },
+                modifier = Modifier.padding(start = 2.dp, top = 8.dp * scale),
             )
-            EpisodeMoreButton(menu, scale)
-        }
     }
 }
 

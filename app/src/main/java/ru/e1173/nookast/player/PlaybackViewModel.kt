@@ -98,6 +98,8 @@ data class PlaybackUiState(
     val cachedHostDown: Boolean = false,
     val isLocalSource: Boolean = false,
     val isMarkedPlayed: Boolean = false,
+    /** What «Not going to listen» just took away, while it can still come back (DEC-098). */
+    val setAside: SetAsideEpisode? = null,
     val mediaSizeBytes: Long? = null,
     val bitrateKbps: Int? = null,
     val nativeChapters: List<PlaybackChapter> = emptyList(),
@@ -319,6 +321,12 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
     private var pendingOpenTimeout: Job? = null
     private var openJob: Job? = null
 
+    /** Counts every wish to open an episode, also one the player already holds. */
+    private var openCount = 0
+
+    /** Whether the open under way will play. */
+    private var pendingPlay = false
+
     private fun showPendingOpen(entry: QueueListEntry) {
         pendingOpen = entry
         pendingOpenTimeout?.cancel()
@@ -360,8 +368,10 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         selectedIndex: Int,
         autoPlay: Boolean,
         startPositionMs: Long? = null,
+        completePrevious: Boolean = true,
     ) {
         val selected = entries.getOrNull(selectedIndex) ?: return
+        openCount++
         // The newest tap wins: an open still resolving its items must not replace this one.
         openJob?.cancel()
         val active = controller
@@ -378,6 +388,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
             return
         }
         showPendingOpen(selected)
+        pendingPlay = autoPlay
         openJob = actionScope.launch {
             val session = withContext(Dispatchers.IO) { sessionStore.load() }
             // "Download started episodes" is handled by the player service on the item transition;
@@ -411,12 +422,14 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 _state.update { it.copy(error = PlaybackError.CONTROLLER) }
                 return@launch
             }
-            if (autoPlay) autoCompletePreviousEpisodeIfEligible(selected.episodeId)
+            val leavesSetAside = asideInPlayer != null && mediaController.currentMediaItem?.mediaId == asideInPlayer.toString()
+            if (autoPlay && completePrevious && !leavesSetAside) autoCompletePreviousEpisodeIfEligible(selected.episodeId)
             val startPosition = startPositionMs ?: withContext(Dispatchers.IO) {
                 itemFactory.startPositionMs(playableEntries[playableIndex], items[playableIndex].resumePositionMs())
             }
             mediaController.pause()
             mediaController.setMediaItems(items, playableIndex, startPosition)
+            asideInPlayer = null
             mediaController.prepare()
             if (autoPlay) mediaController.play()
             publishPlayerState(mediaController)
@@ -506,6 +519,125 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    private var asideJob: Job? = null
+    private var asideWindow: Job? = null
+
+    // Set aside with nothing to follow, it stays in the player: leaving it later does not complete it.
+    private var asideInPlayer: Int? = null
+
+    /**
+     * «Not going to listen» in the player: keeps the place, hides [entry], takes it out of Up Next and opens
+     * what follows, playing if this one was. With nothing to follow the player stays, paused. For
+     * [SET_ASIDE_MS] [returnSetAside] brings it back.
+     */
+    fun setCurrentAside(entry: QueueListEntry, next: List<QueueListEntry>) {
+        val current = _state.value
+        val episodeId = current.currentEpisodeId?.takeIf { it > 0 && it == entry.episodeId } ?: return
+        // The second of two quick taps must not take the next episode too.
+        if (asideJob?.isActive == true || current.setAside != null) return
+        val playlistIds = controller?.let { player ->
+            (0 until player.mediaItemCount).mapNotNull { player.getMediaItemAt(it).mediaId.toIntOrNull() }
+        }.orEmpty()
+        val positionMs = controller?.let { placeInPlayer(episodeId, it.currentMediaItem?.mediaId, it.currentPosition) }
+        val opening = openJob?.isActive == true && pendingOpen?.episodeId == episodeId
+        val wasPlaying = if (opening) pendingPlay else controller?.playbackIntended() ?: current.isPlaying
+        // At once, not after the write: an episode that began to play meanwhile would be brought back to the lists.
+        if (opening) openJob?.cancel()
+        val opensAtTap = openCount
+        controller?.pause()
+        // Known from the tap, not from the write: an episode opened meanwhile must not mark this one played.
+        if (controller?.currentMediaItem?.mediaId == episodeId.toString()) asideInPlayer = episodeId
+
+        // Nothing was hidden, so nothing changes: it goes on as before the tap.
+        fun goOn() {
+            // It stays after all: nothing about it is set aside.
+            if (asideInPlayer == episodeId) asideInPlayer = null
+            if (openCount != opensAtTap) return
+            if (opening) {
+                val entries = if (next.any { it.episodeId == episodeId }) next else listOf(entry) + next
+                openQueue(entries, entries.indexOfFirst { it.episodeId == episodeId }, autoPlay = wasPlaying, completePrevious = false)
+            } else if (wasPlaying) {
+                controller?.play()
+            }
+        }
+        asideJob = actionScope.launch {
+            val undo = try {
+                withContext(Dispatchers.IO) {
+                    syncStore.setAside(
+                        episodeId,
+                        positionMs?.let {
+                            ProgressMutation(
+                                episodeId = episodeId,
+                                positionMs = it,
+                                durationMs = current.durationMs.takeIf { duration -> duration > 0 },
+                                cause = ProgressCause.PAUSE,
+                                recordedAtEpochMs = clock.millis(),
+                            )
+                        },
+                    )
+                }
+            } catch (failure: android.database.SQLException) {
+                goOn()
+                // The action scope tells the user and writes the log (BL-055).
+                throw failure
+            }
+            if (undo == null) {
+                goOn()
+                return@launch
+            }
+            // Another episode opened during the write is a newer wish: it stays.
+            val openedAnother = openCount != opensAtTap
+            if (controller?.currentMediaItem?.mediaId == episodeId.toString()) asideInPlayer = episodeId
+            val following = next.filter { it.episodeId != episodeId }
+            val offer = offerMs()
+            val until = SystemClock.elapsedRealtime() + offer
+            _state.update { it.copy(setAside = SetAsideEpisode(entry, undo, positionMs, wasPlaying, until, offer)) }
+            asideWindow?.cancel()
+            asideWindow = actionScope.launch {
+                delay(offer)
+                _state.update { it.copy(setAside = null) }
+            }
+            if (openedAnother) {
+                // Nothing to open.
+            } else if (following.isNotEmpty()) {
+                val nextId = episodeAfterMarkedPlayed(episodeId, next.map(QueueListEntry::episodeId), playlistIds)
+                val nextIndex = following.indexOfFirst { it.episodeId == nextId }.coerceAtLeast(0)
+                openQueue(following, nextIndex, autoPlay = wasPlaying, completePrevious = false)
+            } else {
+                clearPendingOpen()
+            }
+            SyncWorkScheduler.enqueueImmediate(getApplication())
+        }
+    }
+
+    /** The offer to return lasts longer for those who asked the system for more time (TalkBack). */
+    private fun offerMs(): Long {
+        if (android.os.Build.VERSION.SDK_INT < 29) return SET_ASIDE_MS
+        val manager = getApplication<Application>().getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+        return manager?.getRecommendedTimeoutMillis(SET_ASIDE_MS.toInt(), android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS)?.toLong() ?: SET_ASIDE_MS
+    }
+
+    /** «Return» after [setCurrentAside]: the same episode at the same position and place in [queue]. */
+    fun returnSetAside(queue: List<QueueListEntry>) {
+        val aside = _state.value.setAside ?: return
+        if (asideJob?.isActive == true) return
+        asideWindow?.cancel()
+        asideInPlayer = null
+        _state.update { it.copy(setAside = null) }
+        asideJob = actionScope.launch {
+            withContext(Dispatchers.IO) { syncStore.v8.undoHide(aside.undo) }
+            val entries = queue.withReturned(aside.entry, aside.undo.queueIndex)
+            openQueue(
+                entries,
+                entries.indexOfFirst { it.episodeId == aside.entry.episodeId },
+                autoPlay = aside.wasPlaying,
+                startPositionMs = aside.positionMs,
+                completePrevious = false,
+            )
+            SyncWorkScheduler.enqueueImmediate(getApplication())
+        }
+    }
+
     /**
      * Marks the current episode played. Now Playing then shows the next queued episode, playing on
      * if it was playing (user, 29.10.2026); with nothing queued the player empties and closes.
@@ -567,6 +699,8 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
+        // Played again, it is an ordinary episode: the service has brought it back to the lists.
+        if (player.isPlaying && player.currentMediaItem?.mediaId == asideInPlayer?.toString()) asideInPlayer = null
         publishPlayerState(player)
         if (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING) {
             scheduleStreamProbe(force = true)

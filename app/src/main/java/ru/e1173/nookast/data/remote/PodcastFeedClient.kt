@@ -12,7 +12,7 @@ import ru.e1173.nookast.auth.ServerAddress
 import ru.e1173.nookast.core.network.HttpClients
 
 /** Why the server could not read a feed (PinePods 0.9.1+ `FeedErrorKind`). */
-enum class ServerFeedError { GONE, AUTH, NOT_FEED, UNREACHABLE, SERVER, THROTTLED, OTHER }
+enum class ServerFeedError { GONE, AUTH, NOT_FEED, UNREACHABLE, SERVER, THROTTLED, BLOCKED, OTHER }
 
 /** A subscription whose feed the server keeps failing to read. */
 data class ServerFeedProblem(
@@ -21,7 +21,7 @@ data class ServerFeedProblem(
     val failingSinceEpochMs: Long?,
     /** Past the server's own reporting threshold (a day, or three tries for a feed that is gone). */
     val reported: Boolean,
-    /** The server refused the address itself: it resolves to a home-network address (0.9.1+ guard). */
+    /** The server refused the address itself: it resolves to a home-network address (0.9.1+ guard; 0.9.3 also says [ServerFeedError.BLOCKED]). */
     val privateAddress: Boolean = false,
 )
 
@@ -135,6 +135,8 @@ internal fun parseFeedProblems(body: String): List<ServerFeedProblem> {
                 "unreachable" -> ServerFeedError.UNREACHABLE
                 "server" -> ServerFeedError.SERVER
                 "throttled" -> ServerFeedError.THROTTLED
+                // 0.9.3+: a private address outside the trusted networks of the server.
+                "blocked" -> ServerFeedError.BLOCKED
                 else -> ServerFeedError.OTHER
             },
             failingSinceEpochMs = item.optLong("failing_since", 0L).takeIf { it > 0 }?.times(1_000),

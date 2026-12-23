@@ -3,7 +3,9 @@ package ru.e1173.nookast.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import ru.e1173.nookast.designsystem.drawCssShadow
+import ru.e1173.nookast.designsystem.NookBarItem
 import ru.e1173.nookast.designsystem.NookIcons
+import ru.e1173.nookast.designsystem.NookLensBar
 import ru.e1173.nookast.designsystem.focusRing
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -337,96 +339,30 @@ internal fun ConnectedHome(
 internal fun AppNavigationBar(
     selected: AppDestination,
     onSelected: (AppDestination) -> Unit,
+    size: ru.e1173.nookast.designsystem.NookBarSize,
     modifier: Modifier = Modifier,
 ) {
     // Frosted bar (the caller adds the glass): transparent surface and a hairline on top.
     val hairline = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
     Surface(
-        modifier = modifier.drawBehind { drawLine(hairline, androidx.compose.ui.geometry.Offset.Zero, androidx.compose.ui.geometry.Offset(size.width, 0f), 1.dp.toPx()) },
+        modifier = modifier.drawBehind { drawLine(hairline, androidx.compose.ui.geometry.Offset.Zero, androidx.compose.ui.geometry.Offset(this.size.width, 0f), 1.dp.toPx()) },
         color = Color.Transparent,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
-        // The selected tab's capsule flows between tabs (design audit 4.7); a soft glow at night.
-        val colors = ru.e1173.nookast.designsystem.LocalNookastColors.current
-        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().height(57.dp)) {
-            val count = PrimaryNavigationDestinations.size
-            val tabWidth = maxWidth / count
-            val index = PrimaryNavigationDestinations.indexOf(selected).coerceAtLeast(0)
-            val capsuleX by androidx.compose.animation.core.animateDpAsState(
-                tabWidth * index + (tabWidth - NAV_CAPSULE_WIDTH) / 2,
-                ru.e1173.nookast.designsystem.NookMotion.spatial(),
-                label = "navCapsule",
-            )
-            if (PrimaryNavigationDestinations.contains(selected)) {
-                Box(
-                    Modifier
-                        .offset { androidx.compose.ui.unit.IntOffset(capsuleX.roundToPx(), NAV_CAPSULE_TOP.roundToPx()) }
-                        .size(NAV_CAPSULE_WIDTH, NAV_CAPSULE_HEIGHT)
-                        .drawBehind {
-                            if (colors.isDark) {
-                                drawCssShadow(colors.accent.copy(alpha = NAV_GLOW_ALPHA), NAV_GLOW_BLUR, size.height / 2f)
-                            }
-                        }
-                        .background(colors.tintContainer, ru.e1173.nookast.designsystem.NookShapes.full),
-                )
+        // Outline when idle, filled under the lens (audit 3.7).
+        val places = PrimaryNavigationDestinations.map { destination ->
+            val label = stringResource(destination.labelResource)
+            when (destination) {
+                AppDestination.HOME -> NookBarItem(NookIcons.Home, NookIcons.HomeFilled, label)
+                AppDestination.PODCASTS -> NookBarItem(NookIcons.Library, NookIcons.LibraryFilled, label)
+                AppDestination.FEED -> NookBarItem(NookIcons.Feed, NookIcons.FeedFilled, label)
+                AppDestination.QUEUE -> NookBarItem(NookIcons.UpNextOutline, NookIcons.UpNextFilled, label)
+                AppDestination.SETTINGS -> NookBarItem(NookIcons.Settings, NookIcons.SettingsFilled, label)
             }
         }
-        Row(Modifier.fillMaxWidth().height(57.dp)) {
-            PrimaryNavigationDestinations.forEach { destination ->
-                val isSelected = destination == selected
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .focusRing(ru.e1173.nookast.designsystem.NookShapes.m)
-                        .clip(ru.e1173.nookast.designsystem.NookShapes.m)
-                        // A tab for TalkBack, with its selected state (plan 5.5).
-                        .selectable(selected = isSelected, role = androidx.compose.ui.semantics.Role.Tab) { onSelected(destination) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    // Outline to filled over Fast (design audit 4.7).
-                    androidx.compose.animation.Crossfade(isSelected, animationSpec = ru.e1173.nookast.designsystem.NookMotion.fast(), label = "navIcon") { shown ->
-                        AppNavigationGlyph(
-                            destination = destination,
-                            selected = shown,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        stringResource(destination.labelResource),
-                        // 11 sp / 600 (design audit 1.4: 9 sp was too small); the bar keeps its 57 dp.
-                        style = ru.e1173.nookast.designsystem.NookType.navLabel,
-                        color = if (isSelected) ru.e1173.nookast.designsystem.LocalNookastColors.current.accentText
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
+        NookLensBar(places, PrimaryNavigationDestinations.indexOf(selected), { onSelected(PrimaryNavigationDestinations[it]) }, size)
     }
-}
-
-@Composable
-private fun AppNavigationGlyph(
-    destination: AppDestination,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val color = if (selected) ru.e1173.nookast.designsystem.LocalNookastColors.current.accentText
-    else MaterialTheme.colorScheme.onSurfaceVariant
-    // Outline when idle, filled when selected (audit 3.7; the change animates in 4.7).
-    val icon = when (destination) {
-        AppDestination.HOME -> if (selected) NookIcons.HomeFilled else NookIcons.Home
-        AppDestination.PODCASTS -> if (selected) NookIcons.LibraryFilled else NookIcons.Library
-        AppDestination.FEED -> if (selected) NookIcons.FeedFilled else NookIcons.Feed
-        AppDestination.QUEUE -> if (selected) NookIcons.UpNextFilled else NookIcons.UpNextOutline
-        AppDestination.SETTINGS -> if (selected) NookIcons.SettingsFilled else NookIcons.Settings
-    }
-    androidx.compose.material3.Icon(icon, contentDescription = null, tint = color, modifier = modifier)
 }
 
 internal fun PlaybackError.stringResource(): Int = when (this) {
@@ -438,12 +374,6 @@ internal fun PlaybackError.stringResource(): Int = when (this) {
     PlaybackError.UNSUPPORTED -> R.string.player_error_unsupported
     PlaybackError.NO_CONNECTION -> R.string.player_error_no_connection
 }
-
-private val NAV_CAPSULE_WIDTH = 56.dp
-private val NAV_CAPSULE_HEIGHT = 28.dp
-private val NAV_CAPSULE_TOP = 6.5.dp
-private const val NAV_GLOW_ALPHA = 0.25f
-private val NAV_GLOW_BLUR = 12.dp
 
 /** A refresh that failed without internet runs again when it returns, so its error does not outlive the label (BL-029). */
 @Composable

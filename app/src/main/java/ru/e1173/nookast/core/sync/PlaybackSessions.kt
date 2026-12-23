@@ -52,7 +52,15 @@ object PlaybackSessions {
      */
     fun forSeek(): String? = current?.let { if (soundRun == null) seekOf(it) else it }
 
-    fun seekOf(session: String): String = "seek:$session"
+    fun seekOf(session: String): String = "$SEEK_MARK$session"
+
+    /** The session a seek on a pause was made in, or null when [session] is no such mark. */
+    fun ofSeek(session: String): String? = if (session.startsWith(SEEK_MARK)) session.removePrefix(SEEK_MARK) else null
+
+    /** Session of a write that is not tied to engaged playback; the engine checks it first. */
+    const val DETACHED = "detached"
+
+    private const val SEEK_MARK = "seek:"
 
     /** Starts a new session for [episode] unless one is already open for it. */
     fun engage(episode: Int): String {

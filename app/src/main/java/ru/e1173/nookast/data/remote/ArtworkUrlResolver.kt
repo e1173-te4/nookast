@@ -41,13 +41,23 @@ object ArtworkUrlResolver {
         )
     }
 
-    fun sourcesForRequest(serverUrl: String, artworkUrl: String): Sources {
+    /**
+     * [sources] of a URL that may be proxied already. With [width] the image proxy is asked for a
+     * thumbnail (`w`, PinePods 0.9.3; 0.9.2 ignores it and sends the original). Only the request
+     * carries `w`: the URLs the app stores and hashes into cache keys never do.
+     */
+    fun sourcesForRequest(serverUrl: String, artworkUrl: String, width: Int? = null): Sources {
         val proxyFallback = fallbackFromProxiedUrl(artworkUrl)
-        return if (proxyFallback != null && isPinePodsOriginRequest(serverUrl, artworkUrl)) {
+        val sources = if (proxyFallback != null && isPinePodsOriginRequest(serverUrl, artworkUrl)) {
             Sources(primaryUrl = artworkUrl, fallbackUrl = proxyFallback)
         } else {
             sources(serverUrl, artworkUrl)
         }
+        val primary = sources.primaryUrl
+        if (width == null || primary == null || !isPinePodsImageProxyRequest(serverUrl, primary)) return sources
+        return sources.copy(
+            primaryUrl = primary.toHttpUrlOrNull()?.newBuilder()?.setQueryParameter("w", width.toString())?.build()?.toString() ?: primary,
+        )
     }
 
     /** The key goes only to the image proxy of the configured server (X-09), never elsewhere. */

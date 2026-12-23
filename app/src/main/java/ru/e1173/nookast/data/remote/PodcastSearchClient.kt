@@ -28,6 +28,9 @@ enum class SearchSource { SERVER, APPLE }
 
 data class PodcastSearchResult(val podcasts: List<FoundPodcast>, val source: SearchSource)
 
+/** The server's owner turned the search off (`SEARCH_ENABLED=false`, 0.9.3): nobody else is asked instead (DEC-095). */
+class SearchTurnedOff : Exception()
+
 /**
  * Finding and adding podcasts (user, 1.11.2026). The search goes through PinePods
  * (`/api/data/proxy_search`, the server's search service, Podcast Index); when the server cannot
@@ -40,7 +43,9 @@ class PodcastSearchClient(
     private val appleSearchUrl: String = APPLE_SEARCH_URL,
 ) {
     fun search(session: AuthSession, query: String): PodcastSearchResult {
-        val fromServer = runCatching { serverSearch(session, query) }.getOrNull()
+        val fromServer = runCatching { serverSearch(session, query) }
+            .onFailure { if (it is SearchTurnedOff) throw it }
+            .getOrNull()
         if (fromServer != null) return PodcastSearchResult(fromServer, SearchSource.SERVER)
         return PodcastSearchResult(appleSearch(query), SearchSource.APPLE)
     }
@@ -53,6 +58,8 @@ class PodcastSearchClient(
             .build()
         val request = Request.Builder().url(url).header("Api-Key", session.apiKey).header("Accept", "application/json").get().build()
         return serverClient.newCall(request).execute().use { response ->
+            // A search service that is down also gives 503; only the text tells the refusal (`require_search`).
+            if (response.code == 503 && response.peekBody(REFUSAL_BYTES).string().contains(TURNED_OFF, ignoreCase = true)) throw SearchTurnedOff()
             check(response.isSuccessful) { "search service: ${response.code}" }
             parse(response.body.string())
         }
@@ -115,6 +122,8 @@ class PodcastSearchClient(
     companion object {
         const val APPLE_SEARCH_URL = "https://itunes.apple.com/search"
         private const val SEARCH_LIMIT = 30
+        private const val TURNED_OFF = "Search is turned off"
+        private const val REFUSAL_BYTES = 4_096L
 
         /** Apple's `results` or Podcast Index's `feeds`; results without a feed are left out. */
         internal fun parse(body: String): List<FoundPodcast> {

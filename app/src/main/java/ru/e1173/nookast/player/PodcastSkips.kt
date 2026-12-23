@@ -65,13 +65,17 @@ class PodcastSkipStore(private val preferences: SharedPreferences) {
             putBoolean(key(account, podcastId, PENDING), true)
             remove(key(account, podcastId, REFUSED))
         }
+        version++
     }
 
     /** The server's value, asked for when [choices] was [asked]; ignored while a choice made here has not reached it. */
     @Synchronized
     fun adopt(account: String, podcastId: Int, skip: PodcastSkip, asked: Int) {
         if (asked != choices || isPending(account, podcastId) || refused(account, podcastId)) return
-        if (get(account, podcastId) != skip.normalized()) preferences.edit { write(account, podcastId, skip.normalized()) }
+        if (get(account, podcastId) != skip.normalized()) {
+            preferences.edit { write(account, podcastId, skip.normalized()) }
+            version++
+        }
     }
 
     /** The server took [sent]; a newer choice made meanwhile keeps waiting. */
@@ -109,6 +113,11 @@ class PodcastSkipStore(private val preferences: SharedPreferences) {
         key.takeIf { it.startsWith("$PREFIX$account.") && it.endsWith(PENDING) }
             ?.removePrefix("$PREFIX$account.")?.removeSuffix(PENDING)?.toIntOrNull()
     }.sorted()
+
+    /** Moves on with every stored skip, so a reader may keep what it read until then. */
+    @Volatile
+    var version = 0
+        private set
 
     private fun SharedPreferences.Editor.write(account: String, podcastId: Int, skip: PodcastSkip) {
         putOrRemove(key(account, podcastId, START), skip.startSeconds)

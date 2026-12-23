@@ -1,14 +1,19 @@
 package ru.e1173.nookast.core.sync
 
 import android.os.SystemClock
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
 import kotlin.random.Random
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import ru.e1173.nookast.auth.AuthSession
+import ru.e1173.nookast.data.local.EpisodeLabelEntity
 import ru.e1173.nookast.data.local.HiddenLabelEntity
 
 /** The key of a failed queue read in [SyncReport.failures]; no intent waits for it. */
@@ -64,7 +69,7 @@ class SyncEngine(
     private val hiddenReadEveryMs: Long = HIDDEN_READ_EVERY_MS,
 ) {
     /** When the label list was last applied, for which account and label text. */
-    private data class HiddenRead(val atElapsedMs: Long, val account: String, val labelName: String?)
+    private data class HiddenRead(val atElapsedMs: Long, val account: String, val generation: Int, val labelName: String?)
 
     @Volatile
     private var hiddenRead: HiddenRead? = null
@@ -132,7 +137,11 @@ class SyncEngine(
                 held = held || repository.queueIntents().isNotEmpty()
                 false
             }
-            held = deliverSaved(current, failures) || held
+            held = deliverSaved(current, generation, failures) || held
+            // The data of this account is gone: the rest of the pass would work on the next one with an old session.
+            if (generation != repository.databaseGeneration) {
+                return@withContext SyncReport(delivered, queueDelivered, null, failures, held = true)
+            }
             held = deliverPodcastRemovals(current, failures) || held
             // One pass at a time: a rename may move marks that another pass is still setting.
             val returning = repository.pendingHidden(Int.MAX_VALUE).filterNot { it.hidden }.mapTo(HashSet()) { it.episodeId }
@@ -163,12 +172,15 @@ class SyncEngine(
         // Whatever is sent, trust in the episode comes back only with a delivery that succeeds; a
         // rewind never brings it, because it may end in a conflict (§5.6).
         val lastContact = inContact.remove(state.episodeId)
-        return when (state.kind) {
+        val delivered = when (state.kind) {
             ProgressIntentKind.PASSIVE -> deliverPassive(session, state, acs, lastContact)
             ProgressIntentKind.REWIND, ProgressIntentKind.UNCOMPLETE -> deliverRewind(session, state, acs)
             ProgressIntentKind.COMPLETE -> deliverComplete(session, state)
             ProgressIntentKind.NONE -> false
         }
+        // The old calls count the time by themselves, or not at all: it must not wait for a newer server.
+        if (!hasTime(state)) repository.takeListened(state.episodeId)
+        return delivered
     }
 
     private suspend fun deliverPassive(session: AuthSession, state: ProgressState, acs: Int, lastContact: Contact?): Boolean {
@@ -178,9 +190,12 @@ class SyncEngine(
         val run = soundRun()
         val contact = if (run != null && open != null && state.intentSession == open) Contact(open, run) else null
         val live = contact != null
-        val trusted = live && contact == lastContact
+        // Much played since the last report means the network was away without a failed pass: the read
+        // before the report also finds a dead connection before the played time leaves the row (BL-064).
+        val trusted = live && contact == lastContact && state.listenedMs < TRUSTED_LISTENED_MS
         // A forward seek on a pause is a choice made here, not a report left over from the past.
         val chosenHere = open != null && state.intentSession == PlaybackSessions.seekOf(open)
+        val timed = hasTime(state)
         if (!trusted) {
             // §5.5: another device may have gone on meanwhile. PinePods 0.9.3 takes a lower position
             // over the last report of the same key, and all devices share one, so the app must check.
@@ -189,7 +204,8 @@ class SyncEngine(
             repository.observeProgress(ticket, server)
             val base = state.baseServerPositionSeconds
             // Somebody rewound after our knowledge: only playback going on now may push it forward again.
-            if (!live && !chosenHere && base != null && server.listenSeconds < base) {
+            // A server that is told the time of our place decides that itself (BL-064).
+            if (!timed && !live && !chosenHere && base != null && server.listenSeconds < base) {
                 val dropped = repository.dropProgressIntent(state, "stale passive after a rewind elsewhere")
                 observeAfterWrite(session, state.episodeId) // the row is clean now and takes the server's place
                 return dropped
@@ -199,6 +215,14 @@ class SyncEngine(
             }
         }
         repository.noteSent(state.episodeId, state.positionMs)
+        val answer = if (timed) report(session, state) else null
+        if (answer != null) {
+            if (!answer.applied) return yieldToNewer(session, state)
+            val confirmed = repository.confirmProgress(state.episodeId, state.intentCounter, answer.knowledge())
+            if (answer.completed || inAutoCompleteWindow(state, acs) || needsMergeCheck(state.episodeId)) observeAfterWrite(session, state.episodeId)
+            if (contact != null) inContact[state.episodeId] = contact
+            return confirmed
+        }
         // The next tick repairs a report the server skipped; a paused or unsure one has no next tick.
         val repaired = !trusted && recordAndVerify(session, state.episodeId, seconds)
         if (trusted) api.recordListen(session, state.episodeId, seconds)
@@ -221,7 +245,120 @@ class SyncEngine(
      */
     private val inContact = ConcurrentHashMap<Int, Contact>()
 
+    /** Whether the server can be told when the place of [state] was observed (`POST /progress`, 0.9.3). */
+    private suspend fun hasTime(state: ProgressState): Boolean = state.observed != null && takesTimes()
+
+    private suspend fun takesTimes(): Boolean = serverAtLeast(repository.serverVersion(), 9, 3) ?: false
+
     /**
+     * A place this process stored, or may have stored ([updatedAt] is null: the answer was lost), to
+     * tell it from one of another device: all share one key. The server dated it no later than
+     * [datedByMs], so an intent made after that cannot lose to it.
+     */
+    private data class OwnPlace(val position: Long, val updatedAt: Long?, val madeAtMs: Long, val datedByMs: Long, val generation: Int)
+
+    private val ownPlaces = ConcurrentHashMap<Int, List<OwnPlace>>()
+
+    private fun knownPlaces(episodeId: Int): List<OwnPlace> =
+        ownPlaces[episodeId].orEmpty().filter { it.generation == repository.databaseGeneration }
+
+    private fun noteOwnPlace(episodeId: Int, position: Long, madeAtMs: Long) {
+        // A report whose answer was lost may still arrive. 0 is what any device's reset looks like.
+        val datedBy = if (position == 0L) repository.nowMs() + DATE_STEP_MS else Long.MAX_VALUE
+        // A retry of the same intent must not push the other places out.
+        val others = knownPlaces(episodeId).filterNot { it.position == position && abs(it.madeAtMs - madeAtMs) < DATE_STEP_MS }
+        ownPlaces[episodeId] = (others + OwnPlace(position, null, madeAtMs, datedBy, repository.databaseGeneration)).takeLast(OWN_PLACES)
+    }
+
+    /**
+     * Whether the place on the server is a report of ours that the user has moved back from since, and
+     * not one of a device that went further. After a restart only the furthest sent place is known.
+     */
+    private fun isOwnPlace(state: ProgressState, server: ServerEpisode): Boolean {
+        val madeAt = state.observed?.let(repository::madeAtMs) ?: return false
+        return state.maxSentPositionMs / 1_000 == server.listenSeconds ||
+            knownPlaces(state.episodeId).any { it.position == server.listenSeconds && it.madeAtMs <= madeAt }
+    }
+
+    /**
+     * Reports the place of [state] with its age and the time played since the last report (BL-064).
+     * Null when the server turned out to have no such endpoint. With [asOfNow] the place counts as
+     * chosen now: after our own reset, which the server dated later than the intent.
+     *
+     * The server dates a place on arrival, so a report that travelled long may look newer than what the
+     * user did meanwhile. When the stored place is ours and was made before this one, nobody else wrote
+     * since, and this one goes again as of now.
+     */
+    private suspend fun report(session: AuthSession, state: ProgressState, asOfNow: Boolean = false): PinePodsSyncApi.ProgressAnswer? {
+        val id = state.episodeId
+        val seconds = state.positionMs / 1_000
+        val observed = state.observed ?: return null
+        val ageMs = if (asOfNow) null else repository.ageMs(observed)
+        val madeAt = repository.madeAtMs(observed)
+        val generation = repository.databaseGeneration
+        val known = knownPlaces(id)
+        val answer = try {
+            val first = sendListened(id) { listened -> api.reportProgress(session, id, seconds, ageMs, listened) } ?: return null
+            val lostToOurselves = !first.applied && known.any {
+                it.position == first.position && (it.updatedAt == null || it.updatedAt == first.updatedAt) &&
+                    madeAt in it.madeAtMs..it.datedByMs
+            }
+            (if (lostToOurselves) api.reportProgress(session, id, seconds, ageMs = null, listened = 0) else first) ?: return null
+        } catch (error: SyncCallException) {
+            if (!error.neverProcessed()) noteOwnPlace(id, seconds, madeAt)
+            throw error
+        }
+        if (answer.applied) {
+            ownPlaces[id] = listOf(OwnPlace(answer.position, answer.updatedAt, madeAt, repository.nowMs() + DATE_STEP_MS, generation))
+        } else {
+            ownPlaces.remove(id)
+        }
+        return answer
+    }
+
+    /** The played time leaves the row before the request and returns only if the server surely did not take it. */
+    private suspend fun <T> sendListened(episodeId: Int, send: (Long) -> T): T {
+        val listened = repository.takeListened(episodeId)
+        return try {
+            send(listened)
+        } catch (error: SyncCallException) {
+            if (error.neverProcessed()) repository.returnListened(episodeId, listened)
+            throw error
+        }
+    }
+
+    private fun SyncCallException.neverProcessed(): Boolean =
+        (httpCode != null && httpCode in 400..499 && httpCode != 408) ||
+            cause is ConnectException || cause is UnknownHostException || cause is NoRouteToHostException
+
+    private fun PinePodsSyncApi.ProgressAnswer.knowledge() = SyncRepository.ServerKnowledge.Exactly(position, completed)
+
+    /** The server holds a place observed after ours: it is the one to go on from. */
+    private suspend fun yieldToNewer(session: AuthSession, state: ProgressState): Boolean {
+        val dropped = repository.dropProgressIntent(state, "a newer place is on the server")
+        observeAfterWrite(session, state.episodeId)
+        return dropped
+    }
+
+    /**
+     * Time played before a completion, which itself sends no time. It goes with the server's place and
+     * is older than the completion, so nothing moves; a failure only loses the count, never the delivery.
+     */
+    private suspend fun creditListened(session: AuthSession, state: ProgressState, server: ServerEpisode) {
+        val observed = state.observed ?: return
+        if (!takesTimes()) return
+        try {
+            sendListened(state.episodeId) { listened ->
+                if (listened > 0) api.reportProgress(session, state.episodeId, server.listenSeconds, repository.ageMs(observed), listened)
+            }
+        } catch (error: SyncCallException) {
+            repository.log("progress.listened", "episode=${state.episodeId} ${error.failure} ${error.httpCode ?: ""}")
+        }
+    }
+
+    /**
+     * The way of a server before 0.9.3, and of a place whose time is unknown.
+     *
      * Sends a position and makes sure it is there. PinePods 0.9.3 answers 200 but skips a position
      * equal to the key's previous report, which it remembers even when the database write failed
      * (handlers/progress.rs `record_untimed_position`, BL-062). Then the position goes through
@@ -256,17 +393,43 @@ class SyncEngine(
         }
         var current = state
         // The reset is done, by this pass or by an earlier one whose second half did not get through.
-        val resumed = current.rewindPhase != 0
+        var resumed = current.rewindPhase == RESET_DONE
+        val ticket = repository.reserveTicket()
+        val server = api.episode(session, current.episodeId) ?: throw deleted()
         if (!resumed) {
-            val ticket = repository.reserveTicket()
-            val server = api.episode(session, current.episodeId) ?: throw deleted()
+            // Our reset left, its answer never came, and the episode is at 0: it was done.
+            if (current.rewindPhase == RESET_SENT && !server.completed && server.listenSeconds == 0L) {
+                repository.advanceRewindPhase(current.episodeId, requireNotNull(current.rewindBaseCounter))
+                current = repository.progress(current.episodeId) ?: return false
+                resumed = true
+            }
+        }
+        if (!resumed) {
             repository.observeProgress(ticket, server)
             val base = current.baseServerPositionSeconds
             if (base != null && server.listenSeconds > base + AHEAD_TOLERANCE_S && !server.completed &&
-                current.kind == ProgressIntentKind.REWIND
+                current.kind == ProgressIntentKind.REWIND && !isOwnPlace(current, server)
             ) {
                 // §5.6: another device went further after our knowledge; do not roll it back.
                 throw SyncCallException(SyncFailure.PERMANENT, excerpt = CONFLICT_AHEAD)
+            }
+            if (current.kind == ProgressIntentKind.REWIND && !server.completed && hasTime(current)) {
+                // A place with a time may go back by itself: no reset, the server is never at 0 (BL-064).
+                repository.noteSent(current.episodeId, current.positionMs)
+                val answer = report(session, current)
+                if (answer != null && !answer.applied) {
+                    if (base != null && answer.position > base + AHEAD_TOLERANCE_S && !answer.completed) {
+                        // §5.6, in the moment since the read.
+                        observeAfterWrite(session, current.episodeId)
+                        throw SyncCallException(SyncFailure.PERMANENT, excerpt = CONFLICT_AHEAD)
+                    }
+                    return yieldToNewer(session, current)
+                }
+                if (answer != null) {
+                    val confirmed = repository.confirmProgress(current.episodeId, current.intentCounter, answer.knowledge())
+                    if (answer.completed || needsMergeCheck(current.episodeId)) observeAfterWrite(session, current.episodeId)
+                    return confirmed
+                }
             }
             if (current.kind == ProgressIntentKind.REWIND && !server.completed &&
                 current.positionMs / 1_000 >= server.listenSeconds
@@ -282,15 +445,21 @@ class SyncEngine(
                 if (repaired) observeAfterWrite(session, current.episodeId)
                 return confirmed
             }
-            api.markUncompleted(session, current.episodeId)
+            reset(session, current)
             repository.advanceRewindPhase(current.episodeId, requireNotNull(current.rewindBaseCounter))
             current = repository.progress(current.episodeId) ?: return false
         }
-        val ahead = if (resumed && current.positionMs > 0) wentFurther(session, current) else null
+        val found = server.takeIf { resumed && current.positionMs > 0 }
+        // After our reset another device listened past the rewind's position: that is newer (BL-068).
+        val ahead = found?.takeIf { it.completed || it.listenSeconds >= current.positionMs / 1_000 }
         // Phase 1, in the same pass (§5.4): the window with 0 on the server stays minimal.
         if (current.positionMs > 0 && ahead == null) {
             repository.noteSent(current.episodeId, current.positionMs)
-            recordAndVerify(session, current.episodeId, current.positionMs / 1_000)
+            // The reset is dated later than the intent, so the place goes without its time, unless
+            // another device has left 0 since: then the time decides (BL-064).
+            val answer = if (hasTime(current)) report(session, current, asOfNow = found == null || found.listenSeconds == 0L) else null
+            if (answer == null) recordAndVerify(session, current.episodeId, current.positionMs / 1_000)
+            if (answer != null && !answer.applied) return yieldToNewer(session, current)
         }
         val confirmed = repository.confirmProgress(
             current.episodeId,
@@ -301,10 +470,23 @@ class SyncEngine(
         return confirmed
     }
 
-    /** After our reset another device listened past the rewind's position: that is newer (BL-068). */
-    private fun wentFurther(session: AuthSession, state: ProgressState): ServerEpisode? {
-        val server = api.episode(session, state.episodeId) ?: throw deleted()
-        return server.takeIf { it.completed || it.listenSeconds >= state.positionMs / 1_000 }
+    /** Phase 0 of a rewind. The row says it left, so a lost answer or a dead process does not hide it. */
+    private suspend fun reset(session: AuthSession, state: ProgressState) {
+        val base = requireNotNull(state.rewindBaseCounter)
+        val madeAt = state.observed?.let(repository::madeAtMs)
+        repository.markResetSent(state.episodeId, base, sent = true)
+        try {
+            api.markUncompleted(session, state.episodeId)
+        } catch (error: SyncCallException) {
+            if (error.neverProcessed()) {
+                repository.markResetSent(state.episodeId, base, sent = false)
+            } else if (madeAt != null) {
+                noteOwnPlace(state.episodeId, 0, madeAt)
+            }
+            throw error
+        }
+        // The user may have moved on while the reset travelled; that choice is older than its date.
+        if (madeAt != null) noteOwnPlace(state.episodeId, 0, madeAt)
     }
 
     private suspend fun deliverComplete(session: AuthSession, state: ProgressState): Boolean {
@@ -318,6 +500,7 @@ class SyncEngine(
             state.intentCounter,
             SyncRepository.ServerKnowledge.AtLeast((state.durationMs ?: state.positionMs) / 1_000, completed = true),
         )
+        creditListened(session, state, read) // before the row may move to a merged id
         observeAfterWrite(session, state.episodeId)
         return confirmed
     }
@@ -581,25 +764,33 @@ class SyncEngine(
 
     // --- Saved episodes and subscriptions (§7) ---
 
-    /** Returns true when something was left to its backoff. */
-    private suspend fun deliverSaved(session: AuthSession, failures: MutableMap<String, SyncFailure>): Boolean {
+    /**
+     * Returns true when something was left for later. Stops when the data of this account is gone: what
+     * waits then was chosen in the next one, and [session] is not its session.
+     */
+    private suspend fun deliverSaved(session: AuthSession, generation: Int, failures: MutableMap<String, SyncFailure>): Boolean {
         var held = false
-        for (item in repository.pendingSaved()) {
-            val aggregate = "saved:${item.episodeId}"
+        for (listed in repository.pendingSaved()) {
+            val aggregate = "saved:${listed.episodeId}"
             if (!repository.isReady(aggregate)) {
                 held = true
                 continue
             }
             lock(aggregate).withLock {
+                // Another pass may have delivered a newer choice since the list was read.
+                val item = repository.savedChoice(listed.episodeId) ?: return@withLock
+                if (generation != repository.databaseGeneration) return true
                 try {
                     if (item.desiredSaved) {
                         api.saveEpisode(session, item.episodeId)
                     } else {
                         api.removeSavedEpisode(session, item.episodeId)
                     }
-                    repository.confirmSaved(item.episodeId, item.sequence)
+                    repository.confirmSaved(item.episodeId, item.sequence, generation)
+                    if (generation != repository.databaseGeneration) return true
                     repository.clearFailure(aggregate)
                 } catch (error: SyncCallException) {
+                    if (generation != repository.databaseGeneration) return true
                     failures[aggregate] = handle(session, aggregate, error) { category, reason ->
                         repository.deadLetterOutboxRow(aggregate, item.episodeId.toString(), item.sequence, category, reason) {
                             repository.dropSaved(item.episodeId, item.sequence)
@@ -781,10 +972,18 @@ class SyncEngine(
         return missing
     }
 
-    /** Our label by its name, then by the id this device remembers, for a label renamed elsewhere (DEC-092). */
     private suspend fun findHiddenLabel(session: AuthSession, generation: Int): HiddenLabelEntity? {
+        // Before the request: a label chosen during it must be noticed.
         val own = repository.hiddenLabel()
-        val labels = api.labels(session)
+        return findHiddenLabel(generation, own, api.labels(session))
+    }
+
+    /** Our label by its name, then by the id this device remembers, for a label renamed elsewhere (DEC-092). */
+    private suspend fun findHiddenLabel(
+        generation: Int,
+        own: HiddenLabelEntity?,
+        labels: List<ServerLabel>,
+    ): HiddenLabelEntity? {
         val found = labels.named(own?.name?.let(::listOf) ?: defaultHiddenLabelNames) ?: labels.firstOrNull { it.id == own?.labelId }
         return repository.rememberHiddenLabel(generation, own, found?.id, found?.name)
     }
@@ -807,13 +1006,23 @@ class SyncEngine(
         if (!keepsHiddenEpisodes(repository.serverVersion())) return
         val chosen = repository.hiddenLabel()?.name
         val now = SystemClock.elapsedRealtime()
-        if (hiddenRead?.let { it.account == account && it.labelName == chosen && now - it.atElapsedMs < hiddenReadEveryMs } == true) return
+        // A cleared database has a new generation: what was read before it is gone with it.
+        val fresh = hiddenRead?.let {
+            it.account == account && it.generation == generation && it.labelName == chosen && now - it.atElapsedMs < hiddenReadEveryMs
+        }
+        if (fresh == true) return
         try {
             val ticket = repository.reserveTicket()
             val labelled = api.labelledEpisodes(session)
-            val label = if (labelled.isEmpty()) null else findHiddenLabel(session, generation) ?: return
+            val own = repository.hiddenLabel()
+            val labels = if (labelled.isEmpty()) emptyList() else api.labels(session)
+            val label = if (labelled.isEmpty()) null else findHiddenLabel(generation, own, labels) ?: return
             val ours = labelled.filter { it.labelId == label?.labelId }.mapTo(mutableSetOf()) { it.episodeId }
-            if (repository.observeHidden(generation, ticket, ours)) hiddenRead = HiddenRead(now, account, repository.hiddenLabel()?.name)
+            val byId = labels.associateBy { it.id }
+            val shown = labelled.mapNotNull { row -> byId[row.labelId]?.let { EpisodeLabelEntity(row.episodeId, it.id, it.name, it.color) } }
+            if (repository.observeHidden(generation, ticket, ours, shown)) {
+                hiddenRead = HiddenRead(now, account, generation, repository.hiddenLabel()?.name)
+            }
         } catch (error: SyncCallException) {
             if (error.failure == SyncFailure.AUTH) throw AuthStop()
             // A server put back to an older version has no labels; that is not a failed pass.
@@ -1080,5 +1289,17 @@ class SyncEngine(
         private const val INITIAL_BACKOFF_MS = 5_000L
         private const val MAX_BACKOFF_MS = 5 * 60_000L
         private const val AHEAD_TOLERANCE_S = 15L
+
+        private const val OWN_PLACES = 3
+
+        /** The server compares whole seconds. */
+        private const val DATE_STEP_MS = 1_000L
+
+        /** `rewind_phase`: the reset is confirmed, or it left and the answer has not come. */
+        private const val RESET_DONE = 1
+        private const val RESET_SENT = 2
+
+        /** Three polls of steady playback; longer without a report is an outage. */
+        private const val TRUSTED_LISTENED_MS = 90_000L
     }
 }

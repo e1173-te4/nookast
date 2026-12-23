@@ -79,10 +79,10 @@ by side.<br>
   <tr>
     <td width="50%" valign="top">
       <img src="screenshots/phone-dashboard-week.png" alt="Home scrolled to Your week in the dark On Air theme">
-      <sub>Your week in the On Air theme 📊 Listening time, days in a row and
-      the podcast of the week come from your server's history.<br>
-      <i>Ваша неделя в теме «Эфир»: сколько вы слушали, сколько дней подряд и какой подкаст
-      звучал чаще всего.</i></sub>
+      <sub>Your week in the On Air theme 📊 Listening time, a bar for each day
+      and the podcast of the week come from your server.<br>
+      <i>Ваша неделя в теме «Эфир»: сколько вы слушали, как это разложилось по дням и какой
+      подкаст звучал чаще всего.</i></sub>
     </td>
     <td width="50%" valign="top">
       <img src="screenshots/phone-feed.png" alt="The Feed with the newest episodes in the light Beacon theme">

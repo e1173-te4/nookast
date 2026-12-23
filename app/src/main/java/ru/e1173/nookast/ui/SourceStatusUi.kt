@@ -504,8 +504,4 @@ internal fun downloadLabelWithSize(context: android.content.Context, r: Resource
     return r.getString(R.string.dock_download_size, size)
 }
 
-/** «144 МБ» for a dock without room for the whole label; the arrow beside it says the rest. */
-internal fun downloadShortLabel(r: Resources, s: PlaybackUiState): String? =
-    sizeMb(s)?.let { r.getString(R.string.src_mb, it.first.roundToInt().coerceAtLeast(1).toString()) }
-
 private const val SPACE_MARGIN_BYTES = 100L * 1000 * 1000

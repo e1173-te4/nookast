@@ -42,8 +42,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         InboxSaveEntity::class,
         InboxUnqueuedEntity::class,
         PodcastInboxEntity::class,
+        EpisodeLabelEntity::class,
     ],
-    version = 13,
+    version = 15,
     exportSchema = true,
 )
 @TypeConverters(SyncTypeConverters::class)
@@ -67,6 +68,8 @@ abstract class SyncDatabase : RoomDatabase() {
     abstract fun hiddenEpisodeDao(): HiddenEpisodeDao
 
     abstract fun inboxDao(): InboxDao
+
+    abstract fun episodeLabelDao(): EpisodeLabelDao
 
     companion object {
         const val DATABASE_NAME = "nookast-sync.db"
@@ -99,6 +102,8 @@ abstract class SyncDatabase : RoomDatabase() {
                     MIGRATION_10_11,
                     MIGRATION_11_12,
                     MIGRATION_12_13,
+                    MIGRATION_13_14,
+                    MIGRATION_14_15,
                 )
                 .addCallback(
                     boundStoredTextsCallback(
@@ -384,6 +389,25 @@ abstract class SyncDatabase : RoomDatabase() {
                     "CREATE TABLE IF NOT EXISTS podcast_inbox (podcast_id INTEGER NOT NULL, shown INTEGER NOT NULL, " +
                         "dirty INTEGER NOT NULL, intent_counter INTEGER NOT NULL, confirmed_counter INTEGER NOT NULL, " +
                         "PRIMARY KEY(podcast_id))",
+                )
+            }
+        }
+
+        /** Time of each progress intent and played seconds (BL-064). Waiting intents keep no time: it was not stored. */
+        internal val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playback_progress ADD COLUMN `observed_at_epoch_ms` INTEGER")
+                db.execSQL("ALTER TABLE playback_progress ADD COLUMN `observed_elapsed_ms` INTEGER")
+                db.execSQL("ALTER TABLE playback_progress ADD COLUMN `observed_boot` INTEGER")
+                db.execSQL("ALTER TABLE playback_progress ADD COLUMN `listened_ms` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        internal val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS episode_labels (episode_id INTEGER NOT NULL, label_id INTEGER NOT NULL, " +
+                        "name TEXT NOT NULL, color TEXT NOT NULL, PRIMARY KEY(episode_id, label_id))",
                 )
             }
         }

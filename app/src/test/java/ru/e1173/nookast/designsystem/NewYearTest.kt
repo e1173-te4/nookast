@@ -1,6 +1,7 @@
 package ru.e1173.nookast.designsystem
 
 import java.time.LocalDate
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,5 +22,20 @@ class NewYearTest {
         assertTrue(newYearActive(NewYearMode.ALWAYS, summer))
         assertFalse(newYearActive(NewYearMode.DATES, summer))
         assertFalse(newYearActive(NewYearMode.OFF, LocalDate.of(2027, 1, 1)))
+    }
+
+    @Test
+    fun `by dates the mood belongs to the winter theme`() {
+        val newYear = LocalDate.of(2027, 1, 1)
+        assertTrue(newYearActive(NewYearMode.DATES, newYear, winterTheme = true))
+        assertFalse(newYearActive(NewYearMode.DATES, newYear, winterTheme = false))
+        assertTrue(newYearActive(NewYearMode.ALWAYS, newYear, winterTheme = false))
+    }
+
+    @Test
+    fun `an unknown stored mode falls back to the dates`() {
+        assertEquals(NewYearMode.DATES, NewYearMode.fromStoredValue(null))
+        assertEquals(NewYearMode.DATES, NewYearMode.fromStoredValue("GONE"))
+        assertEquals(NewYearMode.OFF, NewYearMode.fromStoredValue("OFF"))
     }
 }

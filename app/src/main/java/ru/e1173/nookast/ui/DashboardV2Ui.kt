@@ -1,6 +1,5 @@
 package ru.e1173.nookast.ui
 
-import ru.e1173.nookast.designsystem.nookSkeleton
 import ru.e1173.nookast.designsystem.NookType.scaled
 import ru.e1173.nookast.designsystem.nookCard
 import ru.e1173.nookast.designsystem.focusRing
@@ -16,10 +15,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.material3.HorizontalDivider
 import ru.e1173.nookast.offline.EpisodeDownloadState
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,22 +44,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -82,7 +71,6 @@ import ru.e1173.nookast.R
 import ru.e1173.nookast.data.local.DashboardContinueLocalEntry
 import ru.e1173.nookast.data.local.QueueListEntry
 import ru.e1173.nookast.data.remote.DashboardAnalytics
-import ru.e1173.nookast.data.remote.DashboardDay
 import ru.e1173.nookast.data.remote.DashboardEpisode
 import ru.e1173.nookast.data.remote.DashboardPlaylist
 import ru.e1173.nookast.offline.LocalDownloadedEpisode
@@ -183,8 +171,9 @@ internal fun DashboardScreen(
     onOpenPodcast: (Int) -> Unit = {},
 ) {
     val dashboard = state.dashboard
+    val hiddenIds = LocalHiddenEpisodes.current.ids
     val continueItems = rememberStableOrder(
-        selectDashboardContinueEpisodes(state.dashboardContinueEntries),
+        selectDashboardContinueEpisodes(state.dashboardContinueEntries.filterNot { it.episodeId in hiddenIds }),
         key = { it.entry.episodeId },
     )
     val continueQueue = continueItems.map(DashboardContinueItem::entry)
@@ -215,37 +204,39 @@ internal fun DashboardScreen(
         }
     }
     val analyticsSection: @Composable () -> Unit = {
+        val analytics = dashboard?.analytics ?: DashboardAnalytics()
         DashboardWeekCard(
-            analytics = dashboard?.analytics ?: DashboardAnalytics(),
+            analytics = analytics,
             loading = loading,
             large = largeControls,
-            onOpenPodcast = onOpenPodcast,
-            onOpenPodcastNamed = { name ->
-                state.podcasts.firstOrNull { it.name.trim().equals(name.trim(), ignoreCase = true) }
-                    ?.podcastId?.let(onOpenPodcast)
+            onOpenPodcast = (
+                state.podcasts.firstOrNull { it.podcastId == analytics.weekPodcastId }
+                    ?: state.podcasts.firstOrNull { it.name.trim().equals(analytics.weekPodcastName.trim(), ignoreCase = true) }
+                )?.podcastId?.let { id -> { onOpenPodcast(id) } },
+        )
+    }
+    val continueSection: @Composable () -> Unit = {
+        DashboardEpisodeSection(
+            title = stringResource(R.string.dashboard_continue_listening),
+            emptyText = R.string.dashboard_continue_empty,
+            entries = if (continueExpanded) continueQueue else continueQueue.take(3),
+            allEntries = continueQueue,
+            action = if (continueQueue.size > 3) {
+                stringResource(if (continueExpanded) R.string.dashboard_collapse else R.string.dashboard_all)
+            } else {
+                null
             },
+            onAction = { continueExpanded = !continueExpanded },
+            actionExpanded = continueExpanded,
+            state = state,
+            currentEpisodeId = currentEpisodeId,
+            isPlaying = isPlaying,
+            largeControls = largeControls,
+            actions = listActions,
         )
     }
     val listsSection: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
-            DashboardEpisodeSection(
-                title = stringResource(R.string.dashboard_continue_listening),
-                emptyText = R.string.dashboard_continue_empty,
-                entries = if (continueExpanded) continueQueue else continueQueue.take(3),
-                allEntries = continueQueue,
-                action = if (continueQueue.size > 3) {
-                    stringResource(if (continueExpanded) R.string.dashboard_collapse else R.string.dashboard_all)
-                } else {
-                    null
-                },
-                onAction = { continueExpanded = !continueExpanded },
-                actionExpanded = continueExpanded,
-                state = state,
-                currentEpisodeId = currentEpisodeId,
-                isPlaying = isPlaying,
-                largeControls = largeControls,
-                actions = listActions,
-            )
             DashboardEpisodeSection(
                 title = stringResource(R.string.dashboard_liked),
                 emptyText = R.string.dashboard_liked_empty,
@@ -291,16 +282,21 @@ internal fun DashboardScreen(
         state.dashboardError?.takeIf { dashboard == null }?.let {
             DashboardMessage(stringResource(R.string.dashboard_error_no_cache))
         }
+        // «Continue listening» comes first (DEC-090).
         if (wide) {
             // A wide screen adapts the same screen: two columns (user, 26.10.2026).
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                    continueSection()
+                    listsSection()
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     playlistsSection()
                     analyticsSection()
                 }
-                Column(Modifier.weight(1f)) { listsSection() }
             }
         } else {
+            continueSection()
             playlistsSection()
             analyticsSection()
             listsSection()
@@ -353,12 +349,7 @@ internal fun DashboardHeader(
             else -> null
         }
         Column(Modifier.weight(1f)) {
-            Text(
-                text = stringResource(R.string.app_name),
-                style = ru.e1173.nookast.designsystem.NookType.display.scaled(if (large) 1.25f else 1f),
-                color = colors.textPrimary,
-                maxLines = 1,
-            )
+            ru.e1173.nookast.designsystem.NookScreenTitle(stringResource(R.string.app_name), scale = if (large) 1.25f else 1f)
             androidx.compose.animation.Crossfade(status, label = "dashboardStatus") { shown ->
                 if (shown == null) {
                     Text(
@@ -402,6 +393,8 @@ internal fun DashboardHeader(
             stringResource(R.string.dashboard_search),
             onOpenSearch,
             discSize = disc,
+            // Calm, as Settings beside it: colour is for what acts (DEC-098).
+            tint = colors.textPrimary,
             iconSize = if (large) 24.dp else 18.dp,
         )
         ru.e1173.nookast.designsystem.NookHeaderDisc(
@@ -489,7 +482,8 @@ private fun DashboardPlaylistCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    playlist.episodeCount?.let { pluralStringResource(R.plurals.dashboard_episode_count, it, it) } ?: playlist.summary(),
+                    playlist.episodeCount?.let { ru.e1173.nookast.designsystem.quietUnits(pluralStringResource(R.plurals.dashboard_episode_count, it, it)) }
+                        ?: androidx.compose.ui.text.AnnotatedString(playlist.summary()),
                     style = countStyle,
                     color = colors.textSecondary,
                     // A narrow tile wrapped «1000 выпусков» and showed the number alone (BL-042).
@@ -500,329 +494,6 @@ private fun DashboardPlaylistCard(
                 )
             }
         }
-    }
-}
-
-/**
- * «Your week» (APK-3.6 review: the analytics looked like a placeholder and the chart was empty):
- * the week's listening time large, the daily average, a bar per day with today in the accent and
- * the average as a dashed line, three small figures, the podcast of the week and observations.
- */
-@Composable
-private fun DashboardWeekCard(
-    analytics: DashboardAnalytics,
-    loading: Boolean,
-    large: Boolean,
-    onOpenPodcast: (Int) -> Unit,
-    onOpenPodcastNamed: (String) -> Unit = {},
-) {
-    val colors = LocalNookastColors.current
-    val locale = LocalConfiguration.current.locales[0]
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        DashboardSectionHeader(stringResource(R.string.dashboard_week_title))
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .snowDusted(ru.e1173.nookast.designsystem.NookShapes.lRadius, seed = 7)
-                .nookCard(radius = ru.e1173.nookast.designsystem.NookShapes.lRadius)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            if (loading && analytics.recentDays.isEmpty()) {
-                // The week's placeholders: the total, the average and the bars (5.4).
-                Box(Modifier.fillMaxWidth(0.55f).height(40.dp).nookSkeleton())
-                Box(Modifier.fillMaxWidth(0.4f).height(16.dp).nookSkeleton())
-                ru.e1173.nookast.designsystem.NookSkeletonBlock(150.dp)
-                return@Column
-            }
-            // Only what the server knows, so phone and car agree (user, 29.10.2026); the bars are
-            // the real last 7 days from the history, not the all-time weekday sums of PinePods.
-            val days = analytics.recentDays
-            val weekSeconds = days.sumOf { it.listenSeconds }.takeIf { days.isNotEmpty() }
-                ?: analytics.weeklyListenSeconds
-            val shownWeekSeconds by androidx.compose.animation.core.animateIntAsState(weekSeconds.toInt(), ru.e1173.nookast.designsystem.NookMotion.slow(), label = "weekTotal")
-            Column {
-                Text(
-                    // Counts on from the previous total over Slow, in table figures (design audit 5.5).
-                    listeningTime(shownWeekSeconds.toLong()),
-                    style = ru.e1173.nookast.designsystem.NookType.display.scaled(if (large) 1.2f else 1f).copy(fontFeatureSettings = "tnum"),
-                    color = colors.textPrimary,
-                )
-                Text(
-                    stringResource(R.string.dashboard_week_average, listeningTime(weekSeconds / 7)),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary,
-                )
-            }
-            if (days.size == 7) {
-                DashboardWeekChart(
-                    minutes = days.map { it.listenSeconds / 60f },
-                    large = large,
-                    dayLabels = days.map { day ->
-                        runCatching { java.time.LocalDate.parse(day.label) }.getOrNull()
-                            ?.dayOfWeek?.getDisplayName(java.time.format.TextStyle.SHORT_STANDALONE, locale)
-                            ?.replaceFirstChar { it.titlecase(locale) }
-                            .orEmpty()
-                    },
-                    highlight = 6,
-                    caption = stringResource(R.string.dashboard_history_caption),
-                )
-            }
-            HorizontalDivider(color = colors.cardOutline)
-            Row(Modifier.fillMaxWidth()) {
-                WeekFigure(analytics.weeklyCompletedEpisodes.toString(), stringResource(R.string.dashboard_completed_short), Modifier.weight(1f))
-                WeekFigure(analytics.currentStreakDays.toString(), stringResource(R.string.dashboard_streak_short), Modifier.weight(1f))
-                WeekFigure(
-                    days.count { it.listenSeconds > 0 }.toString(),
-                    stringResource(R.string.dashboard_active_days_short),
-                    Modifier.weight(1f),
-                )
-            }
-            // All time, and apart from it what was listened in PinePods itself: the import of older
-            // listening on one morning would otherwise outweigh it (user, 29.10.2026).
-            val totalSeconds = analytics.listeningByDay.sumOf { it.listenSeconds }
-            if (totalSeconds > 0 || analytics.pinePodsSeconds >= 0) {
-                Row(Modifier.fillMaxWidth()) {
-                    WeekFigure(
-                        stringResource(R.string.duration_hours, (totalSeconds / 3_600L).toInt()),
-                        stringResource(R.string.dashboard_total_label),
-                        Modifier.weight(1f),
-                    )
-                    // The same hours twice say nothing: then only the total (user, 6.11.2026).
-                    val sameHours = analytics.pinePodsSeconds / 3_600L == totalSeconds / 3_600L
-                    if (analytics.pinePodsSeconds >= 0 && !sameHours) {
-                        val since = runCatching { java.time.LocalDate.parse(analytics.pinePodsSince) }.getOrNull()
-                            ?.format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", locale))
-                        WeekFigure(
-                            stringResource(R.string.duration_hours, (analytics.pinePodsSeconds / 3_600L).toInt()),
-                            if (since != null) stringResource(R.string.dashboard_pinepods_since_label, since)
-                            else stringResource(R.string.dashboard_pinepods_label),
-                            Modifier.weight(2f),
-                        )
-                    }
-                }
-            }
-            if (analytics.weekPodcastName.isNotBlank()) {
-                WeekPodcastRow(
-                    name = analytics.weekPodcastName,
-                    seconds = analytics.weekPodcastSeconds,
-                    artworkUrl = analytics.topPodcasts.firstOrNull { it.name == analytics.weekPodcastName }?.artworkUrl,
-                    onClick = { onOpenPodcastNamed(analytics.weekPodcastName) },
-                )
-            }
-            DashboardInsights(analytics, onOpenPodcast)
-        }
-    }
-}
-
-@Composable
-private fun WeekPodcastRow(name: String, seconds: Long, artworkUrl: String?, onClick: () -> Unit) {
-    val colors = LocalNookastColors.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(ru.e1173.nookast.designsystem.NookShapes.m)
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Artwork(
-            url = artworkUrl ?: podcastArtworkFallback(name).orEmpty(),
-            title = name,
-            fallbackUrl = podcastArtworkFallback(name),
-            downloaded = false,
-            badgeSize = 0.dp,
-            cornerRadius = 8.dp,
-            modifier = Modifier.size(32.dp),
-        )
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.dashboard_week_podcast), style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
-            Text(name, style = ru.e1173.nookast.designsystem.NookType.rowTitle, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Text(listeningTime(seconds), style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
-        androidx.compose.material3.Icon(
-            ru.e1173.nookast.designsystem.NookIcons.ChevronDown,
-            contentDescription = null,
-            tint = colors.textSecondary,
-            modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = -90f },
-        )
-    }
-}
-
-/**
- * A few plain observations from the server's own figures instead of badges (user, 29.10.2026):
- * when the account usually listens, how much of what it starts it finishes, its favourite topic,
- * all-time favourite podcast and the longest episode it has played.
- */
-@Composable
-private fun DashboardInsights(analytics: DashboardAnalytics, onOpenPodcast: (Int) -> Unit) {
-    val colors = LocalNookastColors.current
-    val lines = buildList {
-        if (analytics.usualListeningHour >= 0) {
-            add(stringResource(R.string.insight_usual_time, "%d:00".format(analytics.usualListeningHour)) to null)
-        }
-        if (analytics.completionRatePercent > 0) {
-            add(stringResource(R.string.insight_completion, analytics.completionRatePercent.toInt().coerceIn(0, 100)) to null)
-        }
-        analytics.favoriteCategories.firstOrNull()?.let {
-            add(stringResource(R.string.insight_category, it.name) to null)
-        }
-        analytics.topPodcasts.firstOrNull()?.let {
-            add(stringResource(R.string.insight_all_time, it.name, listeningTime(it.listenSeconds)) to it.podcastId)
-        }
-        analytics.longestEpisode?.let {
-            add(stringResource(R.string.insight_longest, cleanEpisodeTitle(it.title), listeningTime(it.durationSeconds)) to null)
-        }
-    }
-    if (lines.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            stringResource(R.string.dashboard_insights),
-            style = MaterialTheme.typography.labelLarge,
-            color = colors.textSecondary,
-            modifier = Modifier.padding(bottom = 4.dp),
-        )
-        lines.forEach { (text, podcastId) ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(ru.e1173.nookast.designsystem.NookShapes.s)
-                    .then(if (podcastId != null) Modifier.clickable { onOpenPodcast(podcastId) } else Modifier)
-                    .padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("•", style = MaterialTheme.typography.bodyMedium, color = colors.accentText)
-                Text(
-                    text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun WeekFigure(value: String, label: String, modifier: Modifier) {
-    val colors = LocalNookastColors.current
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = ru.e1173.nookast.designsystem.NookType.sectionTitle, color = colors.textPrimary)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1)
-    }
-}
-
-@Composable
-private fun DashboardWeekChart(
-    minutes: List<Float>,
-    large: Boolean,
-    dayLabels: List<String>,
-    highlight: Int,
-    caption: String,
-) {
-    val colors = LocalNookastColors.current
-    val today = highlight
-    val peak = (minutes.maxOrNull() ?: 0f).coerceAtLeast(1f)
-    val average = minutes.average().toFloat()
-    val labels = dayLabels
-    // Interactive (user, 28.10.2026): tap or slide over the bars to read a day's minutes; the bars
-    // grow in when the card appears.
-    var selected by remember { mutableIntStateOf(-1) }
-    val grow = remember { androidx.compose.animation.core.Animatable(0f) }
-    // Bars rise from zero left to right, 30 ms apart, each over Emphasized; once per visit (design audit 5.5).
-    val reducedMotion = ru.e1173.nookast.designsystem.rememberReducedMotion()
-    LaunchedEffect(Unit) {
-        if (reducedMotion) grow.snapTo(1f) else grow.animateTo(1f, androidx.compose.animation.core.tween(WEEK_GROW_MS, easing = androidx.compose.animation.core.LinearEasing))
-    }
-    val haptics = ru.e1173.nookast.designsystem.rememberNookHaptics()
-    fun select(x: Float, width: Int, toggle: Boolean) {
-        val index = (x / width * 7).toInt().coerceIn(0, 6)
-        val next = if (toggle && index == selected) -1 else index
-        if (next != selected && next >= 0) {
-            haptics.tick()
-        }
-        selected = next
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.fillMaxWidth()) {
-            Text(
-                if (selected >= 0) {
-                    stringResource(
-                        R.string.dashboard_day_minutes,
-                        labels[selected],
-                        listeningTime((minutes[selected] * 60).toLong()),
-                    )
-                } else {
-                    // All-time sums reach thousands of minutes (user saw «79578 мин»): hours read better.
-                    listeningTime((peak * 60).toLong())
-                },
-                modifier = Modifier.align(Alignment.TopEnd),
-                style = ru.e1173.nookast.designsystem.NookType.meta,
-                color = if (selected >= 0) colors.accent else colors.textSecondary,
-                fontWeight = ru.e1173.nookast.designsystem.NookType.highlightWeight(selected >= 0),
-            )
-            Canvas(
-                Modifier
-                    .fillMaxWidth()
-                    .height(if (large) 160.dp else 110.dp)
-                    .padding(top = 16.dp)
-                    .pointerInput(Unit) {
-                        detectTapGestures { select(it.x, size.width, toggle = true) }
-                    }
-                    .pointerInput(Unit) {
-                        detectHorizontalDragGestures { change, _ -> select(change.position.x, size.width, toggle = false) }
-                    },
-            ) {
-                val slot = size.width / 7f
-                val barWidth = slot * 0.46f
-                val radius = androidx.compose.ui.geometry.CornerRadius(barWidth / 2f)
-                minutes.forEachIndexed { index, value ->
-                    val left = slot * index + (slot - barWidth) / 2f
-                    drawRoundRect(colors.track, Offset(left, 0f), androidx.compose.ui.geometry.Size(barWidth, size.height), radius)
-                    if (value > 0f) {
-                        val elapsed = grow.value * WEEK_GROW_MS - index * WEEK_STAGGER_MS
-                        val rise = androidx.compose.animation.core.FastOutSlowInEasing.transform((elapsed / ru.e1173.nookast.designsystem.NookMotion.EMPHASIZED_MS).coerceIn(0f, 1f))
-                        val h = (value / peak * size.height).coerceAtLeast(barWidth) * rise
-                        val strong = if (selected >= 0) index == selected else index == today
-                        drawRoundRect(
-                            if (strong) colors.accent else colors.accent.copy(alpha = 0.45f),
-                            Offset(left, size.height - h),
-                            androidx.compose.ui.geometry.Size(barWidth, h),
-                            radius,
-                        )
-                    }
-                }
-                if (average > 0f) {
-                    val y = size.height - average / peak * size.height
-                    drawLine(
-                        colors.textSecondary.copy(alpha = 0.7f),
-                        Offset(0f, y),
-                        Offset(size.width, y),
-                        strokeWidth = 1.dp.toPx(),
-                        pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx())),
-                    )
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth()) {
-            labels.forEachIndexed { index, label ->
-                Text(
-                    label,
-                    modifier = Modifier.weight(1f),
-                    style = ru.e1173.nookast.designsystem.NookType.meta,
-                    color = if (index == (if (selected >= 0) selected else today)) colors.accent else colors.textSecondary,
-                    fontWeight = ru.e1173.nookast.designsystem.NookType.highlightWeight(index == (if (selected >= 0) selected else today)),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-            }
-        }
-        Text(
-            caption,
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.textSecondary.copy(alpha = 0.8f),
-        )
     }
 }
 
@@ -852,11 +523,8 @@ private fun DashboardEpisodeSection(
             val index = allEntries.indexOfFirst { it.episodeId == entry.episodeId }.coerceAtLeast(0)
             val download = state.downloadStates[entry.episodeId]
             val downloaded = downloadedAll || download == EpisodeDownloadState.DOWNLOADED
-            val current = entry.episodeId == currentEpisodeId
-            EpisodeRow(
+            DashboardEpisodeCard(
                 title = entry.episodeTitle.orEmpty(),
-                showArtwork = true,
-                showControls = false,
                 artworkUrl = entry.artworkUrl.orEmpty(),
                 podcastName = entry.podcastName,
                 durationSeconds = entry.durationSeconds,
@@ -865,12 +533,9 @@ private fun DashboardEpisodeSection(
                 downloaded = downloaded,
                 downloading = download == EpisodeDownloadState.QUEUED || download == EpisodeDownloadState.DOWNLOADING,
                 downloadProgress = state.downloadProgress[entry.episodeId],
-                playing = current && isPlaying,
                 largeControls = largeControls,
+                labels = LocalEpisodeLabels.current[entry.episodeId].orEmpty(),
                 onOpen = { actions.onOpen(allEntries, index) },
-                onPlay = { if (current) actions.onTogglePlayback() else actions.onPlay(allEntries, index) },
-                meta = episodeMetaLine(entry.episodeId, entry.episodeTitle.orEmpty(), entry.publishedAt)
-                    .ifBlank { entry.podcastName.orEmpty() },
                 menu = standardEpisodeMenu(
                     downloaded = downloaded,
                     completed = entry.completed == true,
@@ -879,6 +544,8 @@ private fun DashboardEpisodeSection(
                     onMarkUnplayed = null,
                     onDownload = { actions.onDownload(entry) },
                     onDeleteDownload = { actions.onDeleteDownload(entry.episodeId) },
+                    onHide = LocalHiddenEpisodes.current.onHide(entry.episodeId),
+                    onRestore = LocalHiddenEpisodes.current.onRestore(entry.episodeId),
                 ),
             )
         }
@@ -949,7 +616,7 @@ private fun DashboardEmpty(resource: Int) {
 
 @Composable
 private fun DashboardSettingsGlyph(modifier: Modifier) {
-    val color = ru.e1173.nookast.designsystem.LocalNookastColors.current.accentText
+    val color = ru.e1173.nookast.designsystem.LocalNookastColors.current.textPrimary
     // Drawn from NookIcons (design audit 3.7).
     androidx.compose.material3.Icon(ru.e1173.nookast.designsystem.NookIcons.Settings, contentDescription = null, tint = color, modifier = modifier)
 }
@@ -996,18 +663,6 @@ private fun LocalDownloadedEpisode.toQueueEntry(index: Int) = QueueListEntry(
 )
 
 @Composable
-private fun listeningTime(seconds: Long): String {
-    val safe = seconds.coerceAtLeast(0L)
-    val hours = safe / 3_600L
-    val minutes = safe % 3_600L / 60L
-    return if (hours > 0L) {
-        stringResource(R.string.dashboard_hours_minutes, hours, minutes)
-    } else {
-        stringResource(R.string.dashboard_minutes, minutes)
-    }
-}
-
-@Composable
 private fun remaining(duration: Int, listened: Int): String {
     val minutes = (duration - listened).coerceAtLeast(0) / 60
     return if (minutes > 0) {
@@ -1023,6 +678,3 @@ private fun formatBytes(bytes: Long): String = when {
     bytes >= 1024L -> String.format(Locale.getDefault(), "%.0f KB", bytes / 1024.0)
     else -> "$bytes B"
 }
-
-private const val WEEK_STAGGER_MS = 30f
-private const val WEEK_GROW_MS = ru.e1173.nookast.designsystem.NookMotion.EMPHASIZED_MS + 6 * 30

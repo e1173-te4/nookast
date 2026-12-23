@@ -75,9 +75,6 @@ class DockBoost(
     /** What a press does, for TalkBack. */
     val openLabel: String,
     val closeLabel: String,
-    val settingsLabel: String,
-    /** Everything else the podcast has of its own. */
-    val onSettings: (() -> Unit)?,
     /** Why the sound of this episode cannot be changed, instead of the slider. */
     val unavailable: String? = null,
 )
@@ -120,44 +117,6 @@ internal fun rememberFocusGuided(): () -> Boolean {
     return { accessibility?.isTouchExplorationEnabled == true || input.inputMode == InputMode.Keyboard }
 }
 
-/** The middle of the dock: the same disc as Download has; a boost that is on grows it into a capsule with its value. */
-@Composable
-internal fun DockBoostButton(boost: DockBoost, scale: Float, focus: FocusRequester) {
-    val colors = LocalNookastColors.current
-    val on = boost.valueDb > 0
-    Box(
-        Modifier
-            // Large type makes the value wider than the button's usual room.
-            .widthIn(min = BUTTON_WIDTH * scale)
-            .heightIn(min = 36.dp * scale)
-            .alpha(if (boost.unavailable == null) 1f else 0.4f)
-            .clip(NookShapes.m)
-            .focusRing(NookShapes.m)
-            .focusRequester(focus)
-            .focusProperties { canFocus = true }
-            .clickable(onClickLabel = boost.openLabel, role = Role.Button) { boost.onExpandedChange(true) }
-            .semantics {
-                contentDescription = boost.label
-                stateDescription = boost.unavailable ?: boost.valueText
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            Modifier
-                .heightIn(min = 24.dp * scale)
-                .widthIn(min = 24.dp * scale)
-                .background(colors.tintContainer, CircleShape)
-                .padding(horizontal = if (on) 6.dp * scale else 0.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp * scale, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // The value has its own plus.
-            Icon(if (on) NookIcons.Volume else NookIcons.VolumeBoost, null, Modifier.size(14.dp * scale), tint = colors.accentText)
-            if (on) Text("+${boost.valueDb}", style = NookType.label.scaled(scale), color = colors.accentText, maxLines = 1, softWrap = false)
-        }
-    }
-}
-
 /** The dock while the boost is set: what it is, the slider, its value, and the way to the podcast's other settings. */
 @Composable
 internal fun DockBoostPanel(boost: DockBoost, scale: Float, modifier: Modifier = Modifier) {
@@ -169,7 +128,10 @@ internal fun DockBoostPanel(boost: DockBoost, scale: Float, modifier: Modifier =
     val guided = rememberFocusGuided()
     if (boost.unavailable == null) LaunchedEffect(Unit) { if (guided()) sliderFocus.requestFocus() }
     var width by remember { mutableIntStateOf(0) }
-    Row(modifier.fillMaxWidth().heightIn(min = 36.dp * scale).onSizeChanged { width = it.width }, verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 36.dp * scale).padding(horizontal = 6.dp * scale).onSizeChanged { width = it.width },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Box(
             Modifier
                 .graphicsLayer { translationX = travel.value * (width - size.width) / 2f }
@@ -182,9 +144,7 @@ internal fun DockBoostPanel(boost: DockBoost, scale: Float, modifier: Modifier =
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.size(24.dp * scale).background(colors.tintContainer, CircleShape), contentAlignment = Alignment.Center) {
-                Icon(NookIcons.VolumeBoost, null, Modifier.size(14.dp * scale), tint = colors.accentText)
-            }
+            Icon(NookIcons.VolumeBoost, null, Modifier.size(22.dp * scale), tint = colors.accentText)
         }
         if (boost.unavailable != null) {
             Text(
@@ -211,18 +171,16 @@ internal fun DockBoostPanel(boost: DockBoost, scale: Float, modifier: Modifier =
                 softWrap = false,
             )
         }
-        if (boost.onSettings != null) {
-            Box(Modifier.padding(start = 12.dp * scale, end = 4.dp * scale).width(1.dp).height(24.dp * scale).background(colors.divider))
-            Box(
-                Modifier
-                    .size(36.dp * scale)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = boost.onSettings)
-                    .semantics { contentDescription = boost.settingsLabel },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(NookIcons.Settings, null, Modifier.size(19.dp * scale), tint = colors.textPrimary)
-            }
+        Box(
+            Modifier
+                .padding(start = 6.dp * scale)
+                .size(40.dp * scale)
+                .clip(CircleShape)
+                .clickable(role = Role.Button) { boost.onExpandedChange(false) }
+                .semantics { contentDescription = boost.closeLabel },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(NookIcons.Check, null, Modifier.size(22.dp * scale), tint = colors.textPrimary)
         }
     }
 }
@@ -287,5 +245,4 @@ private fun DockBoostSlider(boost: DockBoost, modifier: Modifier) {
 }
 
 private val THUMB = 14.dp
-private val BUTTON_WIDTH = 56.dp
 private val VALUE_WIDTH = 54.dp

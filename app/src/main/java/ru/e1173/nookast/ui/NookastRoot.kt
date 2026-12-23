@@ -368,6 +368,25 @@ fun NookastRoot(
     } else {
         MaterialTheme.colorScheme.background
     }
+    val playingPodcast = remember(playbackState.currentEpisodeId, playbackState.podcastName, playbackState.isPlaying) {
+        if (playbackState.currentEpisodeId == null) PlayingPodcast() else PlayingPodcast(playbackState.podcastName, playbackState.isPlaying)
+    }
+    // The queue's times leave out the skipped ends. They ask twice a second for every row, and a read costs a
+    // hash of the account, so the answers are kept until a skip changes.
+    val podcastSkips = remember(queueState.podcasts, numbersContext) {
+        val ids = queueState.podcasts.associate { it.name.trim().lowercase() to it.podcastId }
+        val graph = numbersContext.appGraph
+        val known = HashMap<String, ru.e1173.nookast.player.PodcastSkip>()
+        var version = -1
+        val none = ru.e1173.nookast.player.PodcastSkip()
+        return@remember { name: String? ->
+            if (graph.podcastSkips.version != version) {
+                version = graph.podcastSkips.version
+                known.clear()
+            }
+            if (name == null) none else known.getOrPut(name) { ids[name.trim().lowercase()]?.let(graph::podcastSkipOf) ?: none }
+        }
+    }
     // No internet: the lists say they show what is saved (BL-029).
     val offline by remember(numbersContext) { numbersContext.offlineStatus() }.collectAsStateWithLifecycle(initialValue = false)
     CompositionLocalProvider(
@@ -385,7 +404,10 @@ fun NookastRoot(
             winterTheme = displayPreferences.palette == ru.e1173.nookast.designsystem.ThemePalette.WINTER,
         ),
         LocalPodcastArtworkByName provides podcastArtworkByName,
+        LocalPodcastSkips provides podcastSkips,
+        LocalPlayingPodcast provides playingPodcast,
         LocalEpisodeNumbers provides episodeNumbers,
+        LocalEpisodeLabels provides queueState.episodeLabels,
         LocalHiddenEpisodes provides rememberHiddenEpisodesUi(queueState, playbackState.currentEpisodeId, queueViewModel),
         ru.e1173.nookast.designsystem.LocalSkyState provides effectiveSky,
     ) {
@@ -455,7 +477,7 @@ fun NookastRoot(
                 } else {
                     contentPadding
                 }
-                val navigationBarHeight = if (largeControls) 64.dp else 57.dp
+                val navigationBarHeight = if (largeControls) 64.dp else if (wide) 58.dp else 57.dp
                 val currentEpisodeId = playbackState.currentEpisodeId
                     ?: stagedNowPlayingEntry?.episodeId
                 // With nothing playing the bar shows the queue instead (user, 31.10.2026: Up Next could only be
@@ -494,6 +516,10 @@ fun NookastRoot(
                 var previewEntry by remember { mutableStateOf<ru.e1173.nookast.data.local.QueueListEntry?>(null) }
                 LaunchedEffect(playbackState.currentEpisodeId) {
                     if (previewEntry?.episodeId == playbackState.currentEpisodeId) previewEntry = null
+                }
+                // Out of the queue (removed, played, set aside) its page has no Play of its own: back to what plays.
+                LaunchedEffect(queueState.entries) {
+                    if (previewEntry != null && queueState.entries.none { it.episodeId == previewEntry?.episodeId }) previewEntry = null
                 }
                 // Closing Now Playing ends the preview.
                 LaunchedEffect(playerExpanded) { if (!playerExpanded) previewEntry = null }
@@ -884,6 +910,11 @@ fun NookastRoot(
                         // A tab tap switches tabs; the shown tab again returns to its root, as on iOS
                         // (a smart playlist closes with Home, user 29.10.2026).
                         onSelected = navigator::selectTab,
+                        size = when {
+                            largeControls -> ru.e1173.nookast.designsystem.NookBarSize.CAR
+                            wide -> ru.e1173.nookast.designsystem.NookBarSize.WIDE
+                            else -> ru.e1173.nookast.designsystem.NookBarSize.PHONE
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .appGlass(hazeState)
@@ -1039,6 +1070,21 @@ fun NookastRoot(
                                         queueState.entries.filter { it.episodeId != currentEpisodeId && it.completed != true },
                                     )
                                 },
+                                shelf = playerShelf(
+                                    preview = previewEntry,
+                                    current = currentEntry,
+                                    aside = playbackState.setAside,
+                                    saved = shownSaved,
+                                    available = queueState.hiddenEpisodes.available,
+                                    onHidePreview = {
+                                        queueViewModel.hideEpisode(it.episodeId)
+                                        previewEntry = null
+                                    },
+                                    onSetAside = { entry ->
+                                        playbackViewModel.setCurrentAside(entry, queueState.entries.filter { it.episodeId != entry.episodeId && it.completed != true })
+                                    },
+                                    onReturn = { playbackViewModel.returnSetAside(queueState.entries.filter { it.completed != true }) },
+                                ),
                                 isSaved = shownSaved,
                                 onToggleSaved = {
                                     queueViewModel.toggleSavedEpisode(

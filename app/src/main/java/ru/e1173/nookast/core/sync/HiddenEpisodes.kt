@@ -50,6 +50,9 @@ data class HiddenEpisodes(val available: Boolean = false, val ids: Set<Int> = em
 /** Labels and the inbox came with PinePods 0.9.3; an unknown version is taken for an older one. */
 internal fun keepsHiddenEpisodes(version: String?): Boolean = serverAtLeast(version, 9, 3) ?: false
 
+/** `listening_report` came with PinePods 0.9.3; an unknown version is taken for an older one. */
+internal fun keepsListeningReport(version: String?): Boolean = serverAtLeast(version, 9, 3) ?: false
+
 /** Whether PinePods [version] is 0.[minor].[patch] or later; null when it cannot be read. */
 internal fun serverAtLeast(version: String?, minor: Int, patch: Int): Boolean? {
     val parts = version?.trim()?.removePrefix("v")?.split('.')?.map { it.takeWhile(Char::isDigit).toIntOrNull() } ?: return null

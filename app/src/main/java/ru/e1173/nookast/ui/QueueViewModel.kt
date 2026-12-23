@@ -115,6 +115,10 @@ data class QueueUiState(
     // Podcasts whose feed the server is reading now at the user's request, and those whose last such read failed.
     val podcastFeedRefreshing: Set<Int> = emptySet(),
     val podcastFeedRefreshFailed: Set<Int> = emptySet(),
+    /** False when the server does not search podcasts (0.9.3): they are added by feed link. */
+    val searchEnabled: Boolean = true,
+    /** Which number the podcast tiles show, as chosen on the server; null on a server without the setting. */
+    val podcastCount: ru.e1173.nookast.data.remote.PodcastCountDisplay? = null,
     val podcastsRefreshing: Boolean = false,
     val podcastsError: QueueLoadError? = null,
     val pendingPodcastCount: Int = 0,
@@ -122,6 +126,8 @@ data class QueueUiState(
     val savedEpisodeOverrides: Map<Int, Boolean> = emptyMap(),
     /** «Not listening» (BL-071) as Room has it. */
     val hiddenEpisodes: HiddenEpisodes = HiddenEpisodes(),
+    /** The user's server labels by episode (BL-081). */
+    val episodeLabels: Map<Int, List<ru.e1173.nookast.core.sync.EpisodeLabel>> = emptyMap(),
     val podcastDetailsById: Map<Int, PodcastDetails> = emptyMap(),
     val podcastDetailsByIdLoading: Set<Int> = emptySet(),
     val podcastActionsInProgress: Set<Int> = emptySet(),
@@ -231,8 +237,17 @@ class QueueViewModel(
             }
         }
         actionScope.launch {
+            val options = application.appGraph.serverOptions
+            launch(Dispatchers.IO) { sessionStore.state.collect { state -> state.session?.let(options::show) } }
+            options.values.collect { values -> _state.update { it.copy(searchEnabled = values.searchEnabled, podcastCount = values.podcastCount) } }
+        }
+        actionScope.launch {
             application.appGraph.syncRepository.observeHiddenEpisodes().survivingStorageErrors(application, "library")
                 .collect { hidden -> _state.update { it.copy(hiddenEpisodes = hidden) } }
+        }
+        actionScope.launch {
+            application.appGraph.syncRepository.observeEpisodeLabels().survivingStorageErrors(application, "library")
+                .collect { labels -> _state.update { it.copy(episodeLabels = labels) } }
         }
         actionScope.launch {
             database.syncV8Dao().observeDirtyProgress().survivingStorageErrors(application, "library").collect { pending ->
@@ -759,6 +774,15 @@ class QueueViewModel(
         undo?.also { notices.show(R.string.episode_hidden_message) { changeHidden { undoHide(it) } } } != null
     }
 
+    fun hideEpisodes(episodeIds: List<Int>) = changeHidden {
+        val undos = hideEpisodes(episodeIds)
+        if (undos.isNotEmpty()) {
+            val message = if (undos.size == 1) R.string.episode_hidden_message else R.string.episodes_hidden_message
+            notices.show(message) { changeHidden { undoHide(undos) } }
+        }
+        undos.isNotEmpty()
+    }
+
     fun unhideEpisode(episodeId: Int) = changeHidden { unhideEpisode(episodeId) }
 
     private fun changeHidden(change: suspend SyncRepository.() -> Boolean) {
@@ -952,6 +976,7 @@ class QueueViewModel(
                         session = session,
                         cached = previous,
                         refreshedAtEpochMs = clock.millis(),
+                        serverVersion = getApplication<Application>().appGraph.syncRepository.serverVersion(),
                     )
                 }
             }
@@ -1498,11 +1523,7 @@ internal fun DashboardSnapshot.withPodcastArtwork(
     }
     return copy(
         analytics = analytics.copy(
-            topPodcasts = analytics.topPodcasts.map { podcast ->
-                podcast.copy(
-                    artworkUrl = artwork(podcast.podcastId, podcast.name, podcast.artworkUrl),
-                )
-            },
+            weekPodcastArtworkUrl = artwork(analytics.weekPodcastId, analytics.weekPodcastName, analytics.weekPodcastArtworkUrl),
         ),
         savedEpisodes = savedEpisodes.map { episode ->
             episode.copy(

@@ -392,7 +392,6 @@ class Server092ScenariosTest {
         phone.secondPass()
         assertEquals(0, phone.repository.deadLetterCount())
         phone.elapsedMs += 31 * 60_000L
-        phone.wallMs += 31 * 60_000L
         phone.sync()
 
         assertEquals(1, phone.repository.deadLetterCount())
@@ -408,7 +407,6 @@ class Server092ScenariosTest {
 
     private suspend fun SyncDevice.secondPass() {
         elapsedMs += 6 * 60_000L
-        wallMs += 6 * 60_000L
         sync()
     }
 

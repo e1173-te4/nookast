@@ -19,6 +19,7 @@ class BaselineProfileGenerator {
         if (signedIn()) {
             scrollCurrentList()
             openFirstPodcast()
+            scrollEpisodeLists()
             openNowPlaying()
         }
     }

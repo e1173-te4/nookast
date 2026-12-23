@@ -34,12 +34,14 @@
     <string name="copy_report">Скопировать отчёт</string>
     <string name="device_report">Отчёт об устройстве Нукаста</string>
     <string name="refresh">Обновить</string>
-    <string name="queue_title">Следующие</string>
+    <string name="queue_title">Очередь</string>
     <string name="tab_queue">Очередь</string>
     <string name="dashboard_search">Найти и добавить подкаст</string>
     <string name="search_placeholder">Подкасты или ссылка на ленту</string>
+    <string name="search_placeholder_link">Ссылка на ленту</string>
     <string name="search_clear">Очистить</string>
     <string name="search_hint">Найдите подкаст по названию или автору или вставьте ссылку на его RSS-ленту.</string>
+    <string name="search_hint_link">На вашем сервере PinePods поиск выключен. Вставьте ссылку на RSS-ленту подкаста.</string>
     <string name="search_failed">Поиск недоступен. Проверьте соединение и попробуйте снова.</string>
     <string name="search_nothing">Ничего не нашлось.</string>
     <string name="search_source_server">Поиск: сервер PinePods (Podcast Index).</string>
@@ -63,10 +65,10 @@
     <string name="search_preview_website">Сайт</string>
     <string name="search_preview_recent">Последние выпуски</string>
     <plurals name="queue_episode_count">
-        <item quantity="one">%1$d эпизод</item>
-        <item quantity="few">%1$d эпизода</item>
-        <item quantity="many">%1$d эпизодов</item>
-        <item quantity="other">%1$d эпизода</item>
+        <item quantity="one">%1$d выпуск</item>
+        <item quantity="few">%1$d выпуска</item>
+        <item quantity="many">%1$d выпусков</item>
+        <item quantity="other">%1$d выпуска</item>
     </plurals>
     <string name="queue_empty">Очередь пуста</string>
     <string name="duration_minutes">%1$d мин</string>
@@ -118,8 +120,8 @@
     <string name="diagnostics_running">Проверка…</string>
     <string name="diagnostic_available">%1$s — доступен, %2$d мс</string>
     <string name="diagnostic_unavailable">%1$s — недоступен</string>
-    <string name="playback_tab">Воспроизведение</string>
-    <string name="description_tab">Описание</string>
+    <string name="playback_tab">Плеер</string>
+    <string name="description_tab">О выпуске</string>
     <string name="collapse_player">Свернуть проигрыватель</string>
     <string name="freshness_half_year">Полгода тишины</string>
     <string name="freshness_year">Год тишины</string>
@@ -131,8 +133,7 @@
     <string name="preview_play">Слушать этот выпуск</string>
     <string name="queue_next_marker">Следующий</string>
     <string name="queue_playing_outside">Текущего выпуска нет в очереди</string>
-    <string name="queue_next_with_time">Следующий • %1$s</string>
-    <string name="open_up_next">Открыть следующие</string>
+    <string name="open_up_next">Открыть очередь</string>
     <string name="current_chapter">Текущая глава</string>
     <string name="previous_chapter">Предыдущая глава</string>
     <string name="next_chapter">Следующая глава</string>
@@ -163,7 +164,7 @@
     <string name="episode_description_title">Описание</string>
     <string name="about_podcast">О подкасте</string>
     <string name="description_unavailable">Описание пока недоступно.</string>
-    <string name="played">Прослушан</string>
+    <string name="played">Прослушано</string>
     <string name="podcasts_title">Подкасты</string>
     <string name="home_title">Главная</string>
     <string name="settings_title">Настройки</string>
@@ -293,12 +294,6 @@
         <item quantity="many">%1$d выпусков</item>
         <item quantity="other">%1$d выпуска</item>
     </plurals>
-    <plurals name="podcast_unplayed_episodes">
-        <item quantity="one">%1$d непрослушанный</item>
-        <item quantity="few">%1$d непрослушанных</item>
-        <item quantity="many">%1$d непрослушанных</item>
-        <item quantity="other">%1$d непрослушанного</item>
-    </plurals>
     <string name="podcast_select_prompt">Выберите подкаст, чтобы открыть его выпуски.</string>
     <string name="podcast_continue">Продолжить</string>
     <string name="podcast_settings">Настройки подкаста</string>
@@ -324,6 +319,13 @@
     <string name="podcast_episodes">Выпуски</string>
     <string name="podcast_played">Прослушано</string>
     <string name="podcast_minutes_remaining">Осталось %1$d мин</string>
+    <string name="podcast_left">Осталось %1$d</string>
+    <string name="podcast_left_of">Осталось %1$d из %2$d</string>
+    <string name="queue_starts_at">начнётся в %1$s</string>
+    <string name="queue_summary">%1$s, доиграет к %2$s</string>
+    <string name="settings_queue_swipe_hide_description">Убирает выпуск из очереди и из списков на всех ваших устройствах. «Вернуть» возвращает его.</string>
+    <string name="episode_downloaded_state">Скачано</string>
+    <string name="podcast_hours_remaining">Осталось %1$d ч</string>
     <string name="podcast_hours_minutes_remaining">Осталось %1$d ч %2$d мин</string>
     <string name="add_episode_to_favorites">Добавить выпуск в избранное</string>
     <string name="remove_episode_from_favorites">Убрать выпуск из избранного</string>
@@ -353,7 +355,7 @@
         <item quantity="many">%1$d выпусков</item>
         <item quantity="other">%1$d выпуска</item>
     </plurals>
-    <string name="dashboard_continue_listening">Продолжить прослушивание</string>
+    <string name="dashboard_continue_listening">Продолжить</string>
     <string name="dashboard_continue_empty">Здесь появятся начатые выпуски.</string>
     <string name="dashboard_collapse">Свернуть</string>
     <string name="dashboard_liked">Понравившиеся</string>
@@ -362,11 +364,11 @@
     <string name="dashboard_downloaded_empty">На этом устройстве пока нет готовых офлайн-выпусков.</string>
     <string name="dashboard_hours_minutes">%1$d ч %2$d мин</string>
     <string name="dashboard_minutes">%1$d мин</string>
-    <string name="podcast_add_to_queue">Добавить в «Следующие»</string>
-    <string name="podcast_add_to_queue_short">В «Следующие»</string>
-    <string name="settings_queue_insertion">СЛЕДУЮЩИЕ</string>
+    <string name="podcast_add_to_queue">Добавить в очередь</string>
+    <string name="podcast_add_to_queue_short">В очередь</string>
+    <string name="settings_queue_insertion">ОЧЕРЕДЬ</string>
     <string name="settings_queue_on_playback_title">При начале воспроизведения</string>
-    <string name="settings_queue_on_playback_description">Куда добавить выпуск, запущенный не из списка «Следующие».</string>
+    <string name="settings_queue_on_playback_description">Куда добавить выпуск, запущенный не из очереди.</string>
     <string name="settings_queue_manual_title">Кнопка «Добавить в очередь»</string>
     <string name="settings_queue_manual_description">Куда поместить выпуск, добавленный кнопкой очереди.</string>
     <string name="settings_queue_after_current">После текущего</string>
@@ -374,17 +376,17 @@
     <string name="settings_queue_last">Последним</string>
     <string name="settings_queue_swipe_actions">ДЕЙСТВИЯ СМАХИВАНИЯ</string>
     <string name="settings_queue_swipe_start_title">Смахивание вправо</string>
-    <string name="settings_queue_swipe_start_description">Показывает выбранное действие справа. Оно выполняется только после нажатия открывшейся кнопки.</string>
+    <string name="settings_queue_swipe_start_description">Действие открывается справа. «Не буду слушать» и «Убрать из очереди» срабатывают сразу, остальные после нажатия кнопки.</string>
     <string name="settings_queue_swipe_end_title">Смахивание влево</string>
-    <string name="settings_queue_swipe_end_description">Показывает выбранное действие слева. Оно выполняется только после нажатия открывшейся кнопки.</string>
+    <string name="settings_queue_swipe_end_description">Действие открывается слева. «Не буду слушать» и «Убрать из очереди» срабатывают сразу, остальные после нажатия кнопки.</string>
     <string name="settings_queue_swipe_none">Без действия</string>
     <string name="settings_queue_swipe_none_description">В этом направлении строка не сдвигается.</string>
     <string name="settings_queue_swipe_download">Скачать или удалить</string>
     <string name="settings_queue_swipe_download_description">Скачивает выпуск либо удаляет локальный файл, если он уже доступен офлайн.</string>
     <string name="settings_queue_swipe_mark_played">Пометить прослушанным</string>
     <string name="settings_queue_swipe_mark_played_description">Отмечает выпуск через синхронизируемую очередь прогресса.</string>
-    <string name="settings_queue_swipe_remove">Убрать из «Следующих»</string>
-    <string name="settings_queue_swipe_remove_description">Удаляет выпуск из «Следующих» после подтверждения.</string>
+    <string name="settings_queue_swipe_remove">Убрать из очереди</string>
+    <string name="settings_queue_swipe_remove_description">Убирает выпуск из очереди. «Вернуть» возвращает его на место.</string>
     <string name="delete_download">Удалить</string>
     <string name="podcast_author_label">Автор: %1$s</string>
     <string name="feed_title">Лента</string>
@@ -422,7 +424,22 @@
     <string name="episode_hide">Не буду слушать</string>
     <string name="episode_unhide">Вернуть в список</string>
     <string name="episode_hidden_message">Выпуск скрыт из списков</string>
+    <string name="episodes_hidden_message">Выпуски скрыты из списков</string>
+    <string name="podcast_hide_short">Не буду слушать</string>
+    <string name="podcast_hide_selected">Не буду слушать выбранные</string>
     <string name="undo_action">Вернуть</string>
+    <string name="chapters_place">%1$d из %2$d</string>
+    <plurals name="chapters_all">
+        <item quantity="one">Все %1$d глава</item>
+        <item quantity="few">Все %1$d главы</item>
+        <item quantity="many">Все %1$d глав</item>
+        <item quantity="other">Все %1$d главы</item>
+    </plurals>
+    <string name="chapters_fewer">Свернуть главы</string>
+    <string name="player_more">Ещё</string>
+    <string name="player_start_over">Начать сначала</string>
+    <string name="player_labels">Метки</string>
+    <string name="player_skip_ends">Пропуск начала и конца</string>
     <string name="episode_hidden_state">Скрыт</string>
     <string name="hidden_episodes_show">Показать скрытые</string>
     <string name="hidden_episodes_conceal">Не показывать скрытые</string>
@@ -437,20 +454,20 @@
     <string name="dashboard_status_pending">Ждёт отправки</string>
     <string name="dashboard_week_title">Ваша неделя</string>
     <string name="dashboard_week_average">в среднем %1$s в день</string>
-    <string name="dashboard_completed_short">завершено</string>
-    <string name="dashboard_total_label">всего</string>
-    <string name="dashboard_pinepods_label">в PinePods</string>
-    <string name="dashboard_pinepods_since_label">в PinePods с %1$s</string>
-    <string name="dashboard_streak_short">дней подряд</string>
     <string name="dashboard_week_podcast">Подкаст недели</string>
-    <string name="dashboard_history_caption">Последние 7 дней по истории на сервере · нажмите на столбец</string>
-    <string name="dashboard_active_days_short">дней со слушанием</string>
-    <string name="dashboard_insights">Наблюдения</string>
-    <string name="insight_usual_time">Чаще всего вы слушаете около %1$s</string>
-    <string name="insight_completion">Вы дослушиваете %1$d%% начатых выпусков</string>
-    <string name="insight_category">Любимая тема: %1$s</string>
-    <string name="insight_all_time">Любимый подкаст за всё время: %1$s, %2$s</string>
-    <string name="insight_longest">Самый длинный выпуск: %1$s, %2$s</string>
+    <plurals name="dashboard_week_finished">
+        <item quantity="one">%d дослушан</item>
+        <item quantity="few">%d дослушано</item>
+        <item quantity="many">%d дослушано</item>
+        <item quantity="other">%d дослушано</item>
+    </plurals>
+    <plurals name="dashboard_week_active_days">
+        <item quantity="one">%d день с\u00A0прослушиванием</item>
+        <item quantity="few">%d дня с\u00A0прослушиванием</item>
+        <item quantity="many">%d дней с\u00A0прослушиванием</item>
+        <item quantity="other">%d дня с\u00A0прослушиванием</item>
+    </plurals>
+    <string name="dashboard_week_summary">%1$s · %2$s</string>
     <string name="dashboard_day_minutes">%1$s · %2$s</string>
     <string name="list_play_all">Слушать</string>
     <string name="rule_duration_between">%1$d–%2$d мин</string>
@@ -621,7 +638,7 @@
     <!-- Медиабиблиотека для внешних контроллеров (2b.2). -->
     <string name="library_root">Нукаст</string>
     <string name="library_continue">Продолжить</string>
-    <string name="library_queue">Следующие</string>
+    <string name="library_queue">Очередь</string>
     <string name="library_downloads">Загрузки</string>
     <string name="sync_cancel">Отмена</string>
     <string name="control_read_jumped">Продолжено с %1$s — с другого устройства</string>
@@ -742,6 +759,8 @@
     <string name="episode_info_progress">Прогресс</string>
     <string name="episode_info_percent">Прослушано %1$d%%</string>
     <string name="episode_info_file">Файл</string>
+    <string name="episode_info_labels">Метки</string>
+    <string name="episode_labels_spoken">Метки: %1$s</string>
     <string name="episode_info_on_device">На устройстве</string>
     <string name="settings_transfer">Перенос в другую версию</string>
     <string name="settings_transfer_help">Настройки и RSS-изменения, которые ещё ждут сервера, сохраняются в файл. Экспортируйте здесь, затем войдите в новой версии и импортируйте файл там. Загрузки скачаются заново.</string>
@@ -778,6 +797,7 @@
     <string name="feed_error_not_feed">это не лента подкаста</string>
     <string name="feed_error_unreachable">хост недоступен</string>
     <string name="feed_error_throttled">хост просит подождать</string>
+    <string name="feed_error_blocked">она в частной сети, которой сервер не доверяет</string>
     <string name="feed_error_other">хост отвечает ошибками</string>
     <string name="feed_url_invalid">Введите адрес, начинающийся с https:// или http://.</string>
     <string name="feed_url_offline">Нет связи. Попробуйте, когда появится сеть.</string>
@@ -790,6 +810,8 @@
     <string name="freshness_server_cannot_update">Сервер не обновляет</string>
     <string name="feed_problem_server_only">Лента работает: телефон её читает. Сервер не может её обновить: %1$s. Новые выпуски приходят в приложение прямо из ленты; на сервере их не будет, пока он не сможет её прочитать.</string>
     <string name="feed_problem_private_address">Лента работает: телефон её читает. С версии 0.9.1 PinePods не читает ленты, адрес которых ведёт в вашу домашнюю сеть, — как здесь (сервер в той же сети, например audiobookshelf). Новые выпуски приходят в приложение прямо из ленты; для сервера дайте ленте публичный адрес.</string>
+    <string name="feed_problem_blocked">Сервер не читает эту ленту: она в частной сети, которой PinePods не доверяет. Администратор может разрешить эту сеть в настройках PinePods, в разделе администратора «Trusted networks».</string>
+    <string name="feed_problem_blocked_server_only">Лента работает: телефон её читает. Сервер её не читает, потому что она в частной сети, которой PinePods не доверяет. Администратор может разрешить эту сеть в настройках PinePods, в разделе администратора «Trusted networks». До этого новые выпуски приходят в приложение прямо из ленты.</string>
     <string name="feed_problem">Сервер не может обновить ленту: %1$s.</string>
     <!-- Пустые состояния и ошибки (аудит дизайна 5.6). -->
     <string name="empty_feed_title">Новых выпусков нет</string>
@@ -799,8 +821,10 @@
     <string name="empty_queue_message">Добавьте выпуск пунктом «Добавить в очередь» в его меню.</string>
     <string name="empty_library_title">Подписок пока нет</string>
     <string name="empty_library_message">Найдите подкаст и подпишитесь — он появится здесь.</string>
+    <string name="empty_library_message_link">Вставьте ссылку на RSS-ленту подкаста и подпишитесь: он появится здесь.</string>
     <string name="empty_find_podcast">Найти подкаст</string>
     <string name="empty_search_title">Поиск подкастов</string>
+    <string name="empty_search_link_title">Добавить по ссылке</string>
     <string name="empty_search_nothing_message">Попробуйте другое название или вставьте ссылку на RSS-ленту.</string>
     <string name="empty_search_failed_title">Поиск недоступен</string>
     <string name="device_cleanup_delete_played">Удалять прослушанные загрузки</string>

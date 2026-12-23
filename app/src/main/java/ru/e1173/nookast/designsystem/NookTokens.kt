@@ -44,6 +44,14 @@ object NookShapes {
     val xl = RoundedCornerShape(xlRadius)
     val full = CircleShape
 
+    /**
+     * Covers stay whole, their corners barely round (user, 23.12.2026, DEC-098): the picture is the podcast's,
+     * not ours to cut. By the size of the cover: rows, grids and cards, the open player.
+     */
+    val coverSmallRadius: Dp = 6.dp
+    val coverRadius: Dp = 8.dp
+    val coverPlayerRadius: Dp = 12.dp
+
     /** The 15 dp check box: 3 dp keeps it square (6 dp read as a radio button). */
     val checkbox = RoundedCornerShape(3.dp)
 
@@ -98,17 +106,22 @@ object NookType {
         lineHeight = line.sp,
     )
 
-    val display = role(32f, 700, 38f)
-    val heroTitle = role(26f, 700, 30f)
+    // Five sizes for the whole app (redesign 1.2.10, DEC-098): 30 a screen, 20 a section, 15 a name or
+    // running text, 13 details, 11 a caption. Weight and colour tell the rest apart.
+    val display = role(30f, 750, 36f)
+    val heroTitle = role(20f, 700, 25f)
     val sectionTitle = role(20f, 700, 25f)
-    val barTitle = role(17f, 600, 22f)
-    val rowTitle = role(14.5f, 600, 18f)
+    val barTitle = role(15f, 600, 20f)
+
+    /** Two lines of a title share the words evenly: no lonely word below. */
+    val rowTitle = role(15f, 600, 19f).copy(lineBreak = androidx.compose.ui.text.style.LineBreak.Heading)
     val body = role(15f, 500, 22f)
     val bodySmall = role(13f, 500, 18f)
-    val meta = role(11.5f, 500, 14f)
+    val rowMeta = role(13f, 500, 17f)
+    val meta = role(13f, 500, 17f)
     val label = role(13f, 600, 17f)
-    val button = role(14f, 600, 18f)
-    val buttonLarge = role(16f, 600, 20f)
+    val button = role(15f, 600, 19f)
+    val buttonLarge = role(15f, 600, 20f)
     val navLabel = role(11f, 600, 13f)
 
     /** A state shown by weight as well as colour (independent review of audit 3): selected tabs and chips. */

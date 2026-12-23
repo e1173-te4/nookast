@@ -113,6 +113,21 @@ class ArtworkUrlResolverTest {
     }
 
     @Test
+    fun `a thumbnail width goes to the image proxy only, once, and never into the stored URL (BL-065)`() {
+        val server = "https://pinepods.example/"
+        val proxied = "https://pinepods.example/api/proxy/image?url=https%3A%2F%2Fcdn.example%2Fcover.jpg"
+        for (url in listOf("https://cdn.example/cover.jpg", proxied, "$proxied&w=64")) {
+            val sources = ArtworkUrlResolver.sourcesForRequest(server, url, width = 512)
+            assertEquals("$proxied&w=512", sources.primaryUrl)
+            assertEquals("https://cdn.example/cover.jpg", sources.fallbackUrl)
+        }
+        assertEquals(proxied, ArtworkUrlResolver.sourcesForRequest(server, "https://cdn.example/cover.jpg").primaryUrl)
+        for (own in listOf("https://pinepods.example/local/42.jpg", "http://192.168.1.5/cover.jpg")) {
+            assertEquals(own, ArtworkUrlResolver.sourcesForRequest(server, own, width = 512).primaryUrl)
+        }
+    }
+
+    @Test
     fun `private feed addresses are never proxied and the key goes only to the proxy (X-09)`() {
         val local = ArtworkUrlResolver.sources("https://pinepods.example/", "http://192.168.1.5/cover.jpg")
         org.junit.Assert.assertEquals("http://192.168.1.5/cover.jpg", local.primaryUrl)

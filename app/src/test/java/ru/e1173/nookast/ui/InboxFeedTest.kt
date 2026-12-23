@@ -323,11 +323,11 @@ class InboxFeedTest {
             for (state in listOf(EpisodeDownloadState.NOT_DOWNLOADED, EpisodeDownloadState.DOWNLOADING, EpisodeDownloadState.DOWNLOADED)) {
                 states += queueSwipeAction(QueueSwipeAction.DOWNLOAD_OR_DELETE, state) {}?.let { it.immediate to it.leaves }
             }
-            for (action in listOf(QueueSwipeAction.REMOVE_FROM_QUEUE, QueueSwipeAction.MARK_PLAYED, QueueSwipeAction.NONE)) {
+            for (action in listOf(QueueSwipeAction.REMOVE_FROM_QUEUE, QueueSwipeAction.MARK_PLAYED, QueueSwipeAction.HIDE_EPISODE, QueueSwipeAction.NONE)) {
                 states += queueSwipeAction(action, EpisodeDownloadState.NOT_DOWNLOADED) {}?.let { it.immediate to it.leaves }
             }
         }
         compose.waitForIdle()
-        assertEquals(listOf(true to false, null, false to false, true to true, false to false, null), states)
+        assertEquals(listOf(true to false, null, false to false, true to true, false to false, true to true, null), states)
     }
 }

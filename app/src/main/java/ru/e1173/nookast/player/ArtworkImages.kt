@@ -20,11 +20,13 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.size.Precision
 import coil3.size.Size
+import coil3.size.pxOrElse
 import coil3.toBitmap
 import com.google.common.util.concurrent.ListenableFuture
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 import com.google.common.util.concurrent.MoreExecutors
 import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
@@ -43,9 +45,10 @@ data class ArtworkData(val url: String)
 class ArtworkFetcher(
     private val data: ArtworkData,
     private val repository: ArtworkBitmapRepository,
+    private val size: Size,
 ) : Fetcher {
     override suspend fun fetch(): FetchResult {
-        val file = runInterruptible(Dispatchers.IO) { repository.cachedFile(data.url) }
+        val file = runInterruptible(Dispatchers.IO) { repository.cachedFile(data.url, size.longestPx()) }
             ?: throw IOException("Artwork is unavailable")
         return SourceFetchResult(
             source = ImageSource(file.toOkioPath(), FileSystem.SYSTEM),
@@ -56,9 +59,12 @@ class ArtworkFetcher(
 
     class Factory(private val repository: ArtworkBitmapRepository) : Fetcher.Factory<ArtworkData> {
         override fun create(data: ArtworkData, options: Options, imageLoader: ImageLoader): Fetcher =
-            ArtworkFetcher(data, repository)
+            ArtworkFetcher(data, repository, options.size)
     }
 }
+
+/** The longest side asked for; [Int.MAX_VALUE] when a side is left to the image ([Size.ORIGINAL]). */
+internal fun Size.longestPx(): Int = maxOf(width.pxOrElse { Int.MAX_VALUE }, height.pxOrElse { Int.MAX_VALUE })
 
 private class ArtworkKeyer : Keyer<ArtworkData> {
     override fun key(data: ArtworkData, options: Options): String = data.url
@@ -69,16 +75,18 @@ object ArtworkImages {
 
     /** The app's one image loader: covers only, our disk cache, no second cache of Coil's own. */
     fun loader(context: Context): ImageLoader = loader ?: synchronized(this) {
-        loader ?: ImageLoader.Builder(context.applicationContext)
+        loader ?: newLoader(context, ArtworkBitmapRepository.get(context)).also { loader = it }
+    }
+
+    internal fun newLoader(context: Context, repository: ArtworkBitmapRepository): ImageLoader =
+        ImageLoader.Builder(context.applicationContext)
             .components {
                 add(ArtworkKeyer())
-                add(ArtworkFetcher.Factory(ArtworkBitmapRepository.get(context)))
+                add(ArtworkFetcher.Factory(repository))
             }
             .memoryCache { MemoryCache.Builder().maxSizePercent(context.applicationContext, MEMORY_SHARE).build() }
             .diskCache(null)
             .build()
-            .also { loader = it }
-    }
 
     /** The key a cover of [url] decoded at [maxPx] has in memory, to show it without waiting. */
     fun memoryKey(url: String, maxPx: Int) = MemoryCache.Key("$url@$maxPx")
@@ -94,7 +102,18 @@ object ArtworkImages {
 
     /** The decoded cover, or null when neither source gives one. */
     suspend fun load(context: Context, url: String, maxPx: Int): Bitmap? =
-        (loader(context).execute(request(context, url, maxPx)) as? SuccessResult)?.image?.toBitmap()
+        load(loader(context), ArtworkBitmapRepository.get(context), request(context, url, maxPx), url, maxPx)
+
+    internal suspend fun load(loader: ImageLoader, repository: ArtworkBitmapRepository, request: ImageRequest, url: String, maxPx: Int): Bitmap? {
+        val result = loader.execute(request) as? SuccessResult ?: return null
+        // A thumbnail that stood in for a large cover offline must not stay after the network returns.
+        if (maxPx > ArtworkBitmapRepository.THUMBNAIL_PX && result.dataSource != DataSource.MEMORY_CACHE &&
+            !withContext(Dispatchers.IO) { repository.hasOriginal(url) }
+        ) {
+            loader.memoryCache?.remove(memoryKey(url, maxPx))
+        }
+        return result.image.toBitmap()
+    }
 
     /** Whatever is in memory already for [url] at [maxPx]. */
     fun peek(context: Context, url: String, maxPx: Int): Bitmap? =

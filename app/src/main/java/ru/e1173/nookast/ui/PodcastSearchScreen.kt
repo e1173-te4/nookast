@@ -78,6 +78,7 @@ internal fun PodcastSearchScreen(
     viewModel: PodcastSearchViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(viewModel) { viewModel.refreshOptions() }
     val colors = LocalNookastColors.current
     val listState = rememberLazyListState()
     val scrolled by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 } }
@@ -93,7 +94,7 @@ internal fun PodcastSearchScreen(
         headerHeight = 60.dp,
         scrolled = scrolled,
         modifier = Modifier.fillMaxSize(),
-        header = { SearchBar(state.query, viewModel::setQuery, onBack) },
+        header = { SearchBar(state.query, state.searchEnabled, viewModel::setQuery, onBack) },
     ) { topPadding ->
         LazyColumn(
             flingBehavior = deviceFling(),
@@ -104,10 +105,11 @@ internal fun PodcastSearchScreen(
             val link = PodcastSearchViewModel.feedLink(state.query)
             when {
                 link != null -> item(key = "link") {
-                    SearchGroup {
-                        val podcast = FoundPodcast(title = link.substringAfter("://").substringBefore('/'), author = link, artworkUrl = "", feedUrl = link)
-                        FoundRow(podcast, state, subscribed.find(podcast), scale, onAdd = { viewModel.add(podcast, onAdded) }, onOpenPodcast = onOpenPodcast, onOpenCard = openCard, title = stringResource(R.string.search_add_by_link))
-                    }
+                    val podcast = FoundPodcast(title = link.substringAfter("://").substringBefore('/'), author = link, artworkUrl = "", feedUrl = link)
+                    FoundRow(podcast, state, subscribed.find(podcast), largeControls, onAdd = { viewModel.add(podcast, onAdded) }, onOpenPodcast = onOpenPodcast, onOpenCard = openCard, title = stringResource(R.string.search_add_by_link))
+                }
+                !state.searchEnabled -> item(key = "hint-link") {
+                    ru.e1173.nookast.designsystem.NookEmptyState(stringResource(R.string.empty_search_link_title), message = stringResource(R.string.search_hint_link))
                 }
                 state.query.trim().length < 2 -> item(key = "hint") {
                     ru.e1173.nookast.designsystem.NookEmptyState(stringResource(R.string.empty_search_title), message = stringResource(R.string.search_hint))
@@ -123,13 +125,9 @@ internal fun PodcastSearchScreen(
                     ru.e1173.nookast.designsystem.NookEmptyState(stringResource(R.string.search_nothing), message = stringResource(R.string.empty_search_nothing_message))
                 }
                 else -> {
-                    item(key = "results") {
-                        SearchGroup {
-                            state.results.forEachIndexed { index, podcast ->
-                                if (index > 0) HorizontalDivider(Modifier.padding(start = 84.dp), thickness = 0.5.dp, color = colors.divider)
-                                FoundRow(podcast, state, subscribed.find(podcast), scale, onAdd = { viewModel.add(podcast, onAdded) }, onOpenPodcast = onOpenPodcast, onOpenCard = openCard, host = subscribed.twinHost(podcast, state.results), elsewhere = subscribed.sameShowElsewhere(podcast))
-                            }
-                        }
+                    items(state.results.size, key = { "result-$it" }) { index ->
+                        val podcast = state.results[index]
+                        FoundRow(podcast, state, subscribed.find(podcast), largeControls, onAdd = { viewModel.add(podcast, onAdded) }, onOpenPodcast = onOpenPodcast, onOpenCard = openCard, host = subscribed.twinHost(podcast, state.results), elsewhere = subscribed.sameShowElsewhere(podcast))
                     }
                     state.source?.let { source ->
                         item(key = "source") {
@@ -184,7 +182,7 @@ internal fun PodcastSearchScreen(
 
 /** The search field in the glass bar: Back, then a rounded field with a magnifier and a clear button. */
 @Composable
-private fun SearchBar(query: String, onQuery: (String) -> Unit, onBack: () -> Unit) {
+private fun SearchBar(query: String, searchEnabled: Boolean, onQuery: (String) -> Unit, onBack: () -> Unit) {
     val colors = LocalNookastColors.current
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { bestEffort { focus.requestFocus() } }
@@ -203,10 +201,10 @@ private fun SearchBar(query: String, onQuery: (String) -> Unit, onBack: () -> Un
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(NookIcons.Search, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+            if (searchEnabled) Icon(NookIcons.Search, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
             Box(Modifier.weight(1f)) {
                 if (query.isEmpty()) {
-                    Text(stringResource(R.string.search_placeholder), style = MaterialTheme.typography.bodyLarge, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(stringResource(if (searchEnabled) R.string.search_placeholder else R.string.search_placeholder_link), style = MaterialTheme.typography.bodyLarge, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 BasicTextField(
                     value = query,
@@ -233,11 +231,6 @@ private fun SearchBar(query: String, onQuery: (String) -> Unit, onBack: () -> Un
     }
 }
 
-@Composable
-private fun SearchGroup(content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth().nookCard()) { content() }
-}
-
 /** One found podcast: cover, title and author; the round button adds it or shows it is in the library.
  * A tap opens its card, or its page once it is in the library. */
 @Composable
@@ -245,7 +238,7 @@ private fun FoundRow(
     podcast: FoundPodcast,
     state: PodcastSearchUiState,
     subscription: PodcastSubscriptionEntity?,
-    scale: Float,
+    largeControls: Boolean,
     onAdd: () -> Unit,
     onOpenPodcast: (Int) -> Unit,
     onOpenCard: (FoundPodcast) -> Unit,
@@ -256,32 +249,29 @@ private fun FoundRow(
     val colors = LocalNookastColors.current
     val feed = podcast.feedUrl
     val inLibrary = subscription != null || feed in state.added
+    val metrics = ru.e1173.nookast.designsystem.rememberNookRowMetrics(largeControls)
+    val scale = metrics.scale
+    val cover = metrics.cover + 2.dp
     Row(
         Modifier
             .fillMaxWidth()
+            .height(metrics.height)
+            .clip(ru.e1173.nookast.designsystem.NookShapes.l)
             .clickable(role = Role.Button) { if (subscription != null) onOpenPodcast(subscription.podcastId) else onOpenCard(podcast) }
-            .heightIn(min = 72.dp * scale)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 4.dp * scale),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(metrics.coverGap),
     ) {
         Artwork(
             url = podcast.artworkUrl,
             title = podcast.title,
             downloaded = false,
             badgeSize = 0.dp,
-            cornerRadius = 10.dp,
-            decodeSize = 56.dp,
-            modifier = Modifier.size(56.dp * scale),
+            cornerRadius = metrics.coverRadius,
+            decodeSize = cover,
+            modifier = Modifier.size(cover),
         )
-        Column(Modifier.weight(1f)) {
-            Text(
-                title ?: podcast.title,
-                style = ru.e1173.nookast.designsystem.NookType.barTitle.scaled(scale),
-                color = colors.textPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+        ru.e1173.nookast.designsystem.NookRowText(title ?: podcast.title, metrics, Modifier.weight(1f)) {
             val secondLine = when {
                 feed in state.addFailed -> stringResource(addFailedText(state.addFailed[feed]))
                 subscription != null -> stringResource(R.string.search_in_library)
@@ -295,7 +285,7 @@ private fun FoundRow(
             if (secondLine.isNotBlank()) {
                 Text(
                     secondLine,
-                    style = ru.e1173.nookast.designsystem.NookType.bodySmall.scaled(scale),
+                    style = ru.e1173.nookast.designsystem.NookType.rowMeta.scaled(scale),
                     color = if (feed in state.addFailed) MaterialTheme.colorScheme.error else colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

@@ -138,14 +138,14 @@ class PodcastSettingsCardTest {
         compose.setContent {
             NookActionDock(
                 downloadState = DockDownloadState.IDLE, downloadProgress = null, downloadLabel = "Download · 144 MB", downloadEnabled = true,
-                playedLabel = "Played", played = false, onDownload = {}, onPlayed = {}, downloadShortLabel = "144 MB",
-                boost = DockBoost(db, 30, if (db == 0) "Off" else "+$db dB", "Volume boost", expanded, { expanded = it }, { db = it }, "Adjust", "Back", "Podcast settings", {}),
+                playedLabel = "Played", played = false, onDownload = {}, onPlayed = {},
+                boost = DockBoost(db, 30, if (db == 0) "Off" else "+$db dB", "Volume boost", expanded, { expanded = it }, { db = it }, "Adjust", "Back"),
                 modifier = Modifier.width(290.dp),
             )
         }
         compose.onNodeWithContentDescription("Volume boost").assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Off")).performClick()
-        compose.onNodeWithContentDescription("Podcast settings").assertExists()
-        compose.onNodeWithText("Played").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Back").assertExists()
+        compose.onNodeWithContentDescription("Played").assertDoesNotExist()
         val slider = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
         // The slider opens under the finger: a second tap there must not jump the volume.
         slider.performClick()
@@ -157,10 +157,8 @@ class PodcastSettingsCardTest {
             assertEquals(6, db)
             expanded = false
         }
-        compose.onNodeWithText("+6", useUnmergedTree = true).assertExists()
-        compose.onNodeWithText("Played").assertExists()
-        // Too narrow for the words: the size alone, the whole label for TalkBack.
-        compose.onNodeWithText("144 MB", useUnmergedTree = true).assertExists()
+        compose.onNodeWithContentDescription("Volume boost").assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "+6 dB"))
+        compose.onNodeWithContentDescription("Played").assertExists()
         compose.onNodeWithContentDescription("Download · 144 MB").assertExists()
     }
 

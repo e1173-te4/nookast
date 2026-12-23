@@ -1,13 +1,19 @@
 name: CodeQL
 
-# Static analysis of the Kotlin and Java code: on every commit of main (one per release) and once a
-# week, so new CodeQL queries also reach code that did not change.
+# Static analysis of the Kotlin code.
+#
+# Paused, started by hand only: the app is built with Kotlin 2.5.0, and CodeQL up to 2.27.7 stops the
+# compiler with "Kotlin version 2.5.0 is too recent". The build-mode "none" does not help, it leaves
+# Kotlin files out. Support for 2.5.0 was merged into github/codeql on 4 December 2026 and comes with
+# a later CodeQL release. Once codeql-action below brings it, put these triggers back: every commit of
+# main, and once a week, so that new queries also reach code that did not change.
+#
+#   push:
+#     branches: [main]
+#   schedule:
+#     - cron: '23 4 * * 1'
 
 on:
-  push:
-    branches: [main]
-  schedule:
-    - cron: '23 4 * * 1'
   workflow_dispatch:
 
 permissions:

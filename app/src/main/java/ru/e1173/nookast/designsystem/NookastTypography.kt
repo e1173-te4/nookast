@@ -39,22 +39,21 @@ private fun style(size: Float, weight: Int, lineHeight: Float, tracking: Float =
 )
 
 /**
- * Material type scale with the mockup face and weights. Sizes stay those the screens were laid out
- * with (already close to the mockup roles: titleLarge = npTitle 20/750, titleSmall = rowTitle 14/700);
- * the exact role table of proposal §4 lands with the components (D3) after Q-10.
+ * Material type scale with the mockup face and weights, on the same five sizes as [NookType]:
+ * 30, 20, 15, 13 and 11 (redesign 1.2.10, DEC-098).
  */
 val NookastTypography = Typography(
     displaySmall = style(30f, 700, 36f, -0.02f),
-    headlineLarge = style(26f, 700, 32f, -0.02f),
-    headlineMedium = style(23f, 700, 28f, -0.02f),
-    headlineSmall = style(21f, 700, 26f, -0.02f),
+    headlineLarge = style(30f, 700, 36f, -0.02f),
+    headlineMedium = style(20f, 700, 25f, -0.02f),
+    headlineSmall = style(20f, 700, 25f, -0.02f),
     titleLarge = style(20f, 750, 25f, -0.02f),
-    titleMedium = style(16f, 700, 21f, -0.015f),
-    titleSmall = style(14f, 700, 19f, -0.01f),
+    titleMedium = style(15f, 700, 20f, -0.015f),
+    titleSmall = style(15f, 700, 20f, -0.01f),
     bodyLarge = style(15f, 500, 21f),
     bodyMedium = style(13f, 500, 18f),
     bodySmall = style(11f, 500, 16f),
     labelLarge = style(13f, 600, 17f),
     labelMedium = style(11f, 600, 15f),
-    labelSmall = style(10f, 600, 13f),
+    labelSmall = style(11f, 600, 14f),
 )

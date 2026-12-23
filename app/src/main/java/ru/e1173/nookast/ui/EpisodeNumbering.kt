@@ -113,7 +113,7 @@ internal const val META_SEPARATOR = " • "
 /**
  * The quiet line over an episode title: the season and episode, a bullet, and the date with its year
  * (user, 29.10.2026); today, yesterday and the day before read as words (user, 29.10.2026). A list that
- * mixes podcasts puts the name before it, see [EpisodeStackText].
+ * mixes podcasts puts the name before it.
  */
 @Composable
 internal fun episodeMetaLine(
@@ -121,10 +121,16 @@ internal fun episodeMetaLine(
     title: String,
     publishedAt: String?,
 ): String {
-    val locale = LocalConfiguration.current.locales[0]
     val number = LocalEpisodeNumbers.current[episodeId]?.takeUnless(EpisodeNumber::isEmpty)
         ?: episodeTitleParts(title).number
-    val date = publishedAt?.takeIf(String::isNotBlank)?.let { value ->
+    return listOfNotNull(episodeNumberLabel(number), episodeDateLabel(publishedAt)).joinToString(META_SEPARATOR)
+}
+
+/** When an episode came out: today, yesterday and the day before as words, then [listDate]. */
+@Composable
+internal fun episodeDateLabel(publishedAt: String?): String? {
+    val locale = LocalConfiguration.current.locales[0]
+    return publishedAt?.takeIf(String::isNotBlank)?.let { value ->
         when (episodeDayOffset(value)) {
             0L -> stringResource(R.string.date_today)
             1L -> stringResource(R.string.date_yesterday)
@@ -132,7 +138,6 @@ internal fun episodeMetaLine(
             else -> listDate(value, locale)
         }
     }
-    return listOfNotNull(episodeNumberLabel(number), date).joinToString(META_SEPARATOR)
 }
 
 /** Whole days from the publication to today, in the device's zone; null when unreadable. */
@@ -145,10 +150,15 @@ private fun parseEpisodeDate(value: String): LocalDate? = runCatching {
     LocalDate.parse(value.take(10))
 }.getOrNull()
 
-/** A list date always with its year and the full month (user, 29.10.2026): «12 октября 2026». */
-internal fun listDate(value: String, locale: Locale): String =
-    parseEpisodeDate(value)?.format(DateTimeFormatter.ofPattern("d MMMM yyyy", locale))
-        ?: value.substringBefore('T')
+/**
+ * The one rule for a publication date in the app (user, 23.12.2026, DEC-098): «9 дек» this year, «9 дек 2025»
+ * for any other. The month is cut from its full name: «сент.» and «мая» would come out uneven.
+ */
+internal fun listDate(value: String, locale: Locale, today: LocalDate = LocalDate.now()): String {
+    val date = parseEpisodeDate(value) ?: return value.substringBefore('T')
+    val short = "${date.dayOfMonth} ${date.format(DateTimeFormatter.ofPattern("MMMM", locale)).take(3)}"
+    return if (date.year == today.year) short else "$short ${date.year}"
+}
 
 /** A length in minutes as lists show it: «45 мин», «1 ч 35 мин» from an hour on (user, 29.10.2026). */
 @Composable
@@ -160,8 +170,8 @@ internal fun minutesLabel(minutes: Int): String = when {
 
 /** «Осталось 45 мин», «Осталось 1 ч 35 мин». */
 @Composable
-internal fun minutesLeftLabel(minutes: Int): String = if (minutes >= 60) {
-    stringResource(R.string.podcast_hours_minutes_remaining, minutes / 60, minutes % 60)
-} else {
-    stringResource(R.string.podcast_minutes_remaining, minutes)
+internal fun minutesLeftLabel(minutes: Int): String = when {
+    minutes >= 60 && minutes % 60 == 0 -> stringResource(R.string.podcast_hours_remaining, minutes / 60)
+    minutes >= 60 -> stringResource(R.string.podcast_hours_minutes_remaining, minutes / 60, minutes % 60)
+    else -> stringResource(R.string.podcast_minutes_remaining, minutes)
 }

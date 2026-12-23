@@ -16,6 +16,51 @@ sealed interface ProgressIntent {
     data object Uncomplete : ProgressIntent
 }
 
+/**
+ * A moment on this device. Within one boot its age comes from the clock since boot, which a changed
+ * date does not touch; after a restart only the wall clock is left.
+ */
+data class ObservedAt(val wallMs: Long, val elapsedMs: Long? = null, val boot: Int? = null) {
+    fun ageMs(clock: SyncClock): Long {
+        // Boot 0 means the device does not count its boots.
+        val sinceBoot = elapsedMs?.takeIf { boot != 0 && boot == clock.bootCount() }?.let { clock.elapsedRealtimeMs() - it }
+        return sinceBoot?.takeIf { it >= 0 } ?: (clock.wallTimeMs() - wallMs).coerceAtLeast(0)
+    }
+}
+
+/**
+ * How long the player really played between two reports of one session: the time that passed, but no
+ * more than the position moved. Only time inside one unbroken stretch of sound counts (its number is
+ * `soundRun`, null in silence), and a seek adds no more than the time around it. When in doubt it is
+ * less than was played, never more.
+ */
+class ListenMeter {
+    private data class Mark(val episodeId: Int, val session: String, val positionMs: Long, val elapsedMs: Long, val soundRun: Int?)
+
+    private var last: Mark? = null
+
+    @Synchronized
+    fun played(episodeId: Int, session: String, positionMs: Long, elapsedMs: Long, soundRun: Int?): Long {
+        val from = last?.takeIf { it.episodeId == episodeId && it.session == session }
+        last = Mark(episodeId, session, positionMs, elapsedMs, soundRun)
+        // The report of a pause comes when the sound is already off; the next one starts anew.
+        val unbroken = from?.soundRun != null && (soundRun == null || soundRun == from.soundRun)
+        if (from == null || !unbroken) return 0
+        return minOf(positionMs - from.positionMs, elapsedMs - from.elapsedMs, MAX_GAP_MS).coerceAtLeast(0)
+    }
+
+    /** The user chose another place: the count goes on from there. */
+    @Synchronized
+    fun moved(episodeId: Int, session: String, positionMs: Long, elapsedMs: Long, soundRun: Int?) {
+        last = Mark(episodeId, session, positionMs, elapsedMs, soundRun)
+    }
+
+    private companion object {
+        /** The player reports every few seconds; a longer gap is not known to be playback. */
+        const val MAX_GAP_MS = 60_000L
+    }
+}
+
 /** Local state of one episode's progress, the in-memory form of `playback_progress` (§3.2). */
 data class ProgressState(
     val episodeId: Int,
@@ -36,6 +81,10 @@ data class ProgressState(
     val serverCompleted: Boolean? = null,
     val serverTicket: Long = 0,
     val migrated: Boolean = false,
+    /** When the last intent was made; null for one from before v14, whose time is unknown. */
+    val observed: ObservedAt? = null,
+    /** Time played here that the server has not been told yet. */
+    val listenedMs: Long = 0,
 ) {
     companion object {
         fun empty(episodeId: Int) = ProgressState(episodeId, positionMs = 0, durationMs = null, completed = false)

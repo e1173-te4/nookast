@@ -29,7 +29,6 @@ import ru.e1173.nookast.player.SoundSettingsModel
 internal fun dockBoost(
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
-    onSettings: (() -> Unit)?,
 ): DockBoost {
     val model: SoundSettingsModel = viewModel()
     val ui by model.ui.collectAsStateWithLifecycle()
@@ -44,8 +43,7 @@ internal fun dockBoost(
         onChange = model::setVolume,
         openLabel = stringResource(R.string.boost_open),
         closeLabel = stringResource(R.string.boost_close),
-        settingsLabel = stringResource(R.string.podcast_settings),
-        onSettings = onSettings,
+
         unavailable = if (ui.session.supported) null else stringResource(R.string.sound_unavailable),
     )
 }

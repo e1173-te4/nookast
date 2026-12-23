@@ -121,7 +121,58 @@ class SyncDatabaseMigrationTest {
         }
     }
 
+    /** BL-064: a waiting place stays as it is; when it was made is unknown and stays unknown. */
+    @Test
+    fun migrationThirteenToFourteenKeepsWaitingPlacesAndInventsNoTime() {
+        val databasePath = RuntimeEnvironment.getApplication().getDatabasePath(TEST_DATABASE).absolutePath
+        helper.createDatabase(databasePath, 13).apply {
+            execSQL(
+                "INSERT INTO playback_progress (episode_id, position_ms, completed, cause, local_sequence, updated_at_epoch_ms, dirty, intent_kind, " +
+                    "intent_counter, confirmed_counter, rewind_phase, max_sent_position_ms, migrated) " +
+                    "VALUES (42, 90000, 0, 'PERIODIC', 1, 5, 1, 'PASSIVE', 7, 3, 0, 0, 0)",
+            )
+            close()
+        }
+
+        helper.runMigrationsAndValidate(databasePath, 14, true, SyncDatabase.MIGRATION_13_14).use { migrated ->
+            migrated.query(
+                "SELECT position_ms, dirty, intent_counter, listened_ms, " +
+                    "observed_at_epoch_ms IS NULL AND observed_elapsed_ms IS NULL AND observed_boot IS NULL FROM playback_progress",
+            ).use { cursor ->
+                cursor.moveToFirst()
+                assertEquals(listOf(90_000, 1, 7, 0, 1), (0..4).map(cursor::getInt))
+            }
+        }
+    }
+
+    /** BL-081: the table of labels starts empty, marks stay. */
+    @Test
+    fun migrationFourteenToFifteenKeepsHiddenEpisodesAndAddsLabels() {
+        val databasePath = RuntimeEnvironment.getApplication().getDatabasePath(TEST_DATABASE).absolutePath
+        helper.createDatabase(databasePath, 14).apply {
+            execSQL("INSERT INTO hidden_episodes (episode_id, hidden, dirty, intent_counter, confirmed_counter) VALUES (42, 1, 1, 7, 0)")
+            close()
+        }
+
+        helper.runMigrationsAndValidate(databasePath, 15, true, SyncDatabase.MIGRATION_14_15).use { migrated ->
+            migrated.query("SELECT intent_counter, (SELECT COUNT(*) FROM episode_labels) FROM hidden_episodes").use { cursor ->
+                cursor.moveToFirst()
+                assertEquals(listOf(7, 0), listOf(cursor.getInt(0), cursor.getInt(1)))
+            }
+        }
+    }
+
+    /** From 1.2.8 straight to the version with timed places and labels. */
+    @Test
+    fun migrationThirteenToFifteenRunsBothSteps() {
+        val databasePath = RuntimeEnvironment.getApplication().getDatabasePath(TEST_DATABASE).absolutePath
+        helper.createDatabase(databasePath, 13).close()
+
+        helper.runMigrationsAndValidate(databasePath, 15, true, SyncDatabase.MIGRATION_13_14, SyncDatabase.MIGRATION_14_15).close()
+    }
+
     private companion object {
+
         const val TEST_DATABASE = "sync-migration-test"
     }
 }

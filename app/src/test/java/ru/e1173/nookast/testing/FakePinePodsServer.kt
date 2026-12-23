@@ -86,8 +86,15 @@ class FakePinePodsServer : Closeable {
     /** Last report per key and episode: `REPORTS` in handlers/progress.rs, lost with the process. */
     private val lastReports = mutableMapOf<Pair<String, Int>, Int>()
 
-    /** The database clock, in seconds; a write is never newer than it. */
-    var clockSeconds: Long = 1_000_000L
+    /** Time passed in the scenario. Every [SyncDevice] lives in the same time, whatever its date says. */
+    @Volatile
+    var timeMs: Long = 0
+
+    /** The database clock; a write is never newer than it. */
+    private val nowMs: Long get() = 1_000_000_000L + timeMs
+
+    /** Runs once right before the next request to the path is handled: another client gets in between. */
+    val beforeNext = java.util.concurrent.ConcurrentHashMap<String, () -> Unit>()
 
     /** This many position writes fail in the database, after the report was remembered. */
     var failProgressWrites: Int = 0
@@ -104,7 +111,7 @@ class FakePinePodsServer : Closeable {
         var listenSeconds: Int? = null,
         var completed: Boolean = false,
         val title: String = "Episode $id",
-        /** `ListenDate`: when the stored position was observed. */
+        /** `ListenDate`, in milliseconds: when the stored position was observed. */
         var listenDate: Long? = null,
         /** `ListenedSeconds`: time credited by `/progress`. */
         var creditedSeconds: Int = 0,
@@ -174,6 +181,8 @@ class FakePinePodsServer : Closeable {
 
     fun deleteEpisode(id: Int) = synchronized(lock) { episodes.remove(id) }
 
+    fun clearFaults() = synchronized(lock) { faults.clear() }
+
     fun failNext(path: String, vararg fault: Fault) = synchronized(lock) {
         faults.getOrPut(path) { ArrayDeque() }.addAll(fault)
     }
@@ -203,8 +212,8 @@ class FakePinePodsServer : Closeable {
         aliases[old] = into
     }
 
-    fun webLabel(name: String, owner: Int = USER_ID): Int = synchronized(lock) {
-        Label(nextLabelId++, owner, name).also { labels += it }.id
+    fun webLabel(name: String, owner: Int = USER_ID, color: String = "gray"): Int = synchronized(lock) {
+        Label(nextLabelId++, owner, name, color).also { labels += it }.id
     }
 
     fun webAssign(labelId: Int, episodeId: Int, youtube: Boolean = false) = synchronized(lock) {
@@ -214,6 +223,8 @@ class FakePinePodsServer : Closeable {
     fun webUnassign(labelId: Int, episodeId: Int) = synchronized(lock) { labelled -= Assignment(labelId, episodeId) }
 
     fun webRenameLabel(labelId: Int, name: String) = synchronized(lock) { labels.first { it.id == labelId }.name = name }
+
+    fun webRecolorLabel(labelId: Int, color: String) = synchronized(lock) { labels.first { it.id == labelId }.color = color }
 
     fun webDeleteLabel(labelId: Int) = synchronized(lock) {
         labels.removeAll { it.id == labelId }
@@ -227,6 +238,13 @@ class FakePinePodsServer : Closeable {
     fun webSetProgress(episodeId: Int, seconds: Int) = synchronized(lock) {
         recordListen(episodeId, seconds.toDouble())
     }
+
+    /** The next `/progress` that loses is answered, and the one after it fails. */
+    @Volatile
+    var failSecondProgress: Boolean = false
+
+    /** Another 0.9.3 client reports a place it sees right now. */
+    fun webSetNewest(episodeId: Int, seconds: Int) = synchronized(lock) { store(episodeId, seconds, nowMs) }
 
     fun webDismiss(episodeId: Int) = synchronized(lock) { inboxDismissed += episodeId }
 
@@ -299,6 +317,7 @@ class FakePinePodsServer : Closeable {
     private fun handle(request: RecordedRequest): MockResponse {
         val path = request.url.encodedPath
         if (offline) return dropped()
+        beforeNext.remove(path)?.invoke()
         val fault = synchronized(lock) { faults[path]?.removeFirstOrNull() }
         when (fault) {
             Fault.LoseRequest -> {
@@ -412,6 +431,10 @@ class FakePinePodsServer : Closeable {
                 val updates = json!!.optJSONArray("updates") ?: return missingField("updates")
                 val sentAt = json.optLong("sent_at", -1).takeIf { it >= 0 }
                 val results = JSONArray()
+                if (failProgressWrites > 0) {
+                    failProgressWrites -= 1
+                    return error(500, "Database error", "connection reset")
+                }
                 for (index in 0 until updates.length()) {
                     val update = updates.getJSONObject(index)
                     val id = update.requireInt("episode_id") ?: return missingField("episode_id")
@@ -420,7 +443,7 @@ class FakePinePodsServer : Closeable {
                     val age = if (sentAt != null && at != null) ((sentAt - at) / 1_000).coerceAtLeast(0) else 0
                     val applied = episodes[id]?.let { episode ->
                         episode.creditedSeconds += update.optInt("listened", 0)
-                        val observed = clockSeconds - age
+                        val observed = nowMs - age * 1_000
                         val newest = episode.listenSeconds == null || (episode.listenDate ?: 0) <= observed
                         if (newest) store(id, floor(update.getDouble("position")).toInt(), observed)
                         newest
@@ -428,8 +451,13 @@ class FakePinePodsServer : Closeable {
                     results.put(
                         JSONObject().put("episode_id", id).put("is_youtube", false).put("found", applied != null)
                             .put("applied", applied == true).put("position", episodes[id]?.listenSeconds ?: 0)
-                            .put("completed", episodes[id]?.completed == true),
+                            .put("completed", episodes[id]?.completed == true)
+                            .put("updated_at", episodes[id]?.listenDate?.let { it / 1_000 } ?: JSONObject.NULL),
                     )
+                }
+                if (failSecondProgress) {
+                    failSecondProgress = false
+                    failProgressWrites = 1
                 }
                 json(200, JSONObject().put("results", results))
             }
@@ -650,7 +678,11 @@ class FakePinePodsServer : Closeable {
             return false
         }
         val stored = episodes.getValue(id).listenSeconds
-        if (stored == null || position > stored || stored == previous) store(id, position, clockSeconds)
+        if (stored == null || position > stored || stored == previous) {
+            // 0.9.3 counts the way from the last report as listening (its limit by time is left out here).
+            episodes.getValue(id).creditedSeconds += (position - (previous ?: position)).coerceAtLeast(0)
+            store(id, position, nowMs)
+        }
         return true
     }
 
@@ -670,7 +702,7 @@ class FakePinePodsServer : Closeable {
         val duration = episode.durationSeconds ?: return // NULL duration: silent no-op
         episode.completed = true
         episode.listenSeconds = duration
-        episode.listenDate = clockSeconds
+        episode.listenDate = nowMs
     }
 
     /** The id-rewriting middleware: `episode_id`, `episodeid`, `episode_ids` at any depth. */
@@ -698,7 +730,7 @@ class FakePinePodsServer : Closeable {
         val episode = episodes[id] ?: return
         episode.completed = false
         episode.listenSeconds = 0
-        episode.listenDate = clockSeconds
+        episode.listenDate = nowMs
     }
 
     private fun queuePod(id: Int) {

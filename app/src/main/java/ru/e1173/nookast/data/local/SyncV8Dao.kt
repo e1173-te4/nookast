@@ -54,10 +54,19 @@ interface SyncV8Dao {
     @Query(
         """
         UPDATE playback_progress SET rewind_phase = 1
-        WHERE episode_id = :episodeId AND rewind_base_counter = :baseCounter AND rewind_phase = 0
+        WHERE episode_id = :episodeId AND rewind_base_counter = :baseCounter AND rewind_phase <> 1
         """,
     )
     suspend fun advanceRewindPhase(episodeId: Int, baseCounter: Long): Int
+
+    /** Marks a rewind whose reset leaves for the server: until the answer nobody knows if it was done (BL-064). */
+    @Query(
+        """
+        UPDATE playback_progress SET rewind_phase = CASE WHEN :sent THEN 2 ELSE 0 END
+        WHERE episode_id = :episodeId AND rewind_base_counter = :baseCounter AND rewind_phase <> 1
+        """,
+    )
+    suspend fun markResetSent(episodeId: Int, baseCounter: Long, sent: Boolean): Int
 
     @Query(
         """
@@ -66,6 +75,10 @@ interface SyncV8Dao {
         """,
     )
     suspend fun noteSent(episodeId: Int, positionMs: Long)
+
+    /** Adds played time, or takes it with a negative [deltaMs] (BL-064). */
+    @Query("UPDATE playback_progress SET listened_ms = MAX(0, listened_ms + :deltaMs) WHERE episode_id = :episodeId")
+    suspend fun addListened(episodeId: Int, deltaMs: Long)
 
     // --- Queue (§3.3, §6) ---
 

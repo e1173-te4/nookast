@@ -139,6 +139,9 @@ private fun derivedBreath(breath: Animatable<Float, *>): State<Float> = object :
 }
 
 private const val LIGHT_MS = 300
+
+/** How every light of Play comes and goes. */
+internal fun playLightSpec() = tween<Float>(LIGHT_MS, easing = FastOutSlowInEasing)
 private const val BREATH_AFTER_MS = 400L
 private const val BREATH_PERIOD_MS = 1600
 private const val BREATH_LOW = 0.6f

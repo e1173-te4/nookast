@@ -15,6 +15,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import ru.e1173.nookast.core.sync.ProgressIntent
 import ru.e1173.nookast.core.sync.ServerEpisode
+import ru.e1173.nookast.data.local.PodcastMutationKind
+import ru.e1173.nookast.data.local.PodcastOutboxEntity
+import ru.e1173.nookast.data.local.SyncStore
 import ru.e1173.nookast.testing.FakePinePodsServer
 import ru.e1173.nookast.testing.FakePinePodsServer.Fault
 import ru.e1173.nookast.testing.KnownDefectRule
@@ -194,6 +197,7 @@ open class SyncReviewScenariosTest {
         car.sync()
         car.listen(2, 1_005, 1_500) // offline, not delivered
         car.activeSession = null // trip over
+        phone.wait(60)
         phone.open(2)
         phone.progress(2, 50, ProgressCause.SEEK) // phone rewinds to 50
         phone.sync()
@@ -219,7 +223,117 @@ open class SyncReviewScenariosTest {
         assertFalse(3 in server.queueIds())
     }
 
+    // --- A pass that hangs while the choice or the account changes (BL-079) ---
+
+    @Test
+    fun s100_aPassThatHangsDoesNotSendAnOldSavedChoiceAfterANewerOne() = runBlocking {
+        val phone = device("phone")
+        phone.save(1)
+        phone.save(2)
+        server.beforeNext[SAVE] = {
+            runBlocking {
+                // Another pass delivers the newer choice; this one still holds the lock of episode 1.
+                phone.save(2, saved = false)
+                val newer = phone.repository.pendingSaved().single { it.episodeId == 2 }
+                assertTrue(phone.repository.confirmSaved(2, newer.sequence, phone.repository.databaseGeneration))
+            }
+        }
+
+        phone.sync()
+
+        assertEquals(listOf(1), server.savedIds())
+        assertEquals(0, phone.repository.pendingSaved().size)
+    }
+
+    @Test
+    fun s100_aChoiceChangedBehindAHangingPassIsSentAsItIsNow() = runBlocking {
+        val phone = device("phone")
+        phone.save(1)
+        phone.save(2)
+        server.beforeNext[SAVE] = { runBlocking { phone.save(2, saved = false) } }
+
+        phone.sync()
+
+        assertEquals(listOf(1), server.savedIds())
+        assertEquals(1, server.callsTo(SAVE).size)
+        assertEquals(0, phone.repository.pendingSaved().size)
+    }
+
+    @Test
+    fun s101_aPassOfThePreviousAccountSendsNothingTheNextOneChose() = runBlocking {
+        val phone = device("phone")
+        phone.save(1)
+        phone.save(2)
+        server.beforeNext[SAVE] = {
+            runBlocking {
+                phone.becomeAnother()
+                phone.save(2)
+                SyncStore(phone.database).stagePodcastRemoval(
+                    PodcastOutboxEntity("op", PodcastMutationKind.REMOVE, 1, sequence = 0, createdAtEpochMs = 1),
+                )
+            }
+        }
+
+        val report = phone.sync()
+
+        assertTrue(report.held)
+        assertEquals("sent with the old session", listOf(1), server.savedIds())
+        assertEquals(listOf(2), phone.repository.pendingSaved().map { it.episodeId })
+        assertEquals("unsubscribed with the old session", emptyList<Any>(), server.callsTo("/api/data/remove_podcast_id"))
+        assertEquals(1, phone.repository.pendingPodcastRemovals().size)
+    }
+
+    @Test
+    fun s101_aPassOfThePreviousAccountSettlesNoSavedChoiceOfTheNextOne() = runBlocking {
+        val phone = device("phone")
+        repeat(20) { phone.save(1) }
+        val sent = phone.repository.pendingSaved().single().sequence
+        var chosen = 0L
+        // The next account counts from the start again, so its choice may carry the very same number.
+        server.beforeNext[SAVE] = {
+            runBlocking {
+                phone.becomeAnother()
+                do {
+                    phone.save(1)
+                    chosen = phone.repository.pendingSaved().single().sequence
+                } while (chosen < sent)
+            }
+        }
+
+        phone.sync()
+
+        assertEquals("the numbers must collide", sent, chosen)
+        assertEquals(1, phone.repository.pendingSaved().size)
+    }
+
+    @Test
+    fun s101_aFailureOfThePreviousAccountIsNotCountedForTheNextOne() = runBlocking {
+        val phone = device("phone")
+        phone.save(1)
+        server.failNext(SAVE, Fault.Status(503))
+        server.beforeNext[SAVE] = {
+            runBlocking {
+                phone.becomeAnother()
+                phone.save(1)
+            }
+        }
+
+        phone.sync()
+
+        assertEquals(0, phone.repository.attempts("saved:1"))
+        assertTrue(phone.repository.isReady("saved:1"))
+        assertEquals(1, phone.repository.pendingSaved().size)
+    }
+
+    /** The data of this account goes and another one signs in while a pass still runs. */
+    private suspend fun SyncDevice.becomeAnother() {
+        database.clearAllTables()
+        repository.onDatabaseCleared()
+        repository.adoptAccount("another", "https://other.invalid", 9)
+    }
+
     private companion object {
+        const val SAVE = "/api/data/save_episode"
         const val UNCOMPLETED = "/api/data/mark_episode_uncompleted"
         const val COMPLETED = "/api/data/mark_episode_completed"
     }

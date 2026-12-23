@@ -73,8 +73,6 @@ class DockBoostFocusTest {
                         onChange = { db = it },
                         openLabel = "Open",
                         closeLabel = "Close",
-                        settingsLabel = "Settings",
-                        onSettings = {},
                     ),
                 )
             }

@@ -19,13 +19,15 @@ import ru.e1173.nookast.data.local.SavedEpisodeOutboxEntity
 import ru.e1173.nookast.data.local.SyncDatabase
 import ru.e1173.nookast.data.local.SyncStore
 import ru.e1173.nookast.sync.ProgressCause
+import kotlinx.coroutines.flow.first
 import kotlin.random.Random
 
 /**
  * One client device in a scenario test: its own in-memory Room v8 and the synchronization engine
  * of docs/SYNC.md (SyncRepository + SyncEngine), talking to a shared [FakePinePodsServer].
  *
- * Speaks in user-level operations. Time is virtual: [elapsedMs] drives backoff.
+ * Speaks in user-level operations. Time is virtual and one for the server and all its devices:
+ * moving [elapsedMs] on lets it pass for everybody, setting [wallMs] only changes this device's date.
  */
 class SyncDevice(
     context: Context,
@@ -33,14 +35,37 @@ class SyncDevice(
     val name: String,
     /** Mutable so a scenario can sign in to another account on the same database (§10.3). */
     var session: AuthSession = server.session(),
+    private val hiddenReadEveryMs: Long = 0,
 ) : AutoCloseable {
     val database: SyncDatabase = Room.inMemoryDatabaseBuilder(context, SyncDatabase::class.java)
         .allowMainThreadQueries()
         .build()
 
-    var elapsedMs: Long = 1_000_000L
-    var wallMs: Long = 1_793_000_000_000L
+    private var bootedAtMs = -1_000_000L
+    private var dateOffsetMs = 1_793_000_000_000L
+    var elapsedMs: Long
+        get() = server.timeMs - bootedAtMs
+        set(value) {
+            server.timeMs += value - elapsedMs
+        }
+    var wallMs: Long
+        get() = server.timeMs + dateOffsetMs
+        set(value) {
+            dateOffsetMs = value - server.timeMs
+        }
     var bootCount: Int = 1
+        private set
+
+    /** The device restarts: a new process, and the clock since boot starts from zero. */
+    fun reboot() {
+        bootCount++
+        bootedAtMs = server.timeMs
+        restartEngine()
+    }
+
+    fun wait(seconds: Int) {
+        elapsedMs += seconds * 1_000L
+    }
 
     /** Playback session currently engaged on this device (§5.2); null when nothing plays. */
     var activeSession: String? = "$name-session-1"
@@ -58,7 +83,7 @@ class SyncDevice(
         override fun wallTimeMs() = wallMs
         override fun bootCount() = bootCount
     }
-    val repository = SyncRepository(database, clock)
+    val repository = SyncRepository(database, clock) { soundRun.takeIf { playing } }
 
     /** Every merge the engine reported to the app (downloads follow it). */
     val merges = mutableListOf<Map<Int, Int>>()
@@ -85,7 +110,7 @@ class SyncDevice(
         },
         deviceDownloadIds = { downloads.toList() },
         marks = marks,
-        hiddenReadEveryMs = 0,
+        hiddenReadEveryMs = hiddenReadEveryMs,
     )
 
     /** A new process: in-memory engine state is lost, Room and [marks] stay. */
@@ -121,6 +146,15 @@ class SyncDevice(
         while (position <= toSeconds) {
             progress(episodeId, position, ProgressCause.PERIODIC)
             position += everySeconds
+        }
+    }
+
+    /** Like [listen], but every report comes after the time it took to play. */
+    suspend fun play(episodeId: Int, fromSeconds: Int, toSeconds: Int, everySeconds: Int = 5) {
+        progress(episodeId, fromSeconds, ProgressCause.PERIODIC)
+        for (position in (fromSeconds + everySeconds)..toSeconds step everySeconds) {
+            wait(everySeconds)
+            progress(episodeId, position, ProgressCause.PERIODIC)
         }
     }
 
@@ -161,6 +195,10 @@ class SyncDevice(
 
     suspend fun hide(episodeId: Int) = repository.hideEpisode(episodeId)
 
+    suspend fun hideAll(episodeIds: List<Int>) = repository.hideEpisodes(episodeIds)
+
+    suspend fun undoHide(undos: List<ru.e1173.nookast.core.sync.HiddenEpisodeUndo>) = repository.undoHide(undos)
+
     suspend fun undoHide(hidden: HiddenEpisodeUndo) = repository.undoHide(hidden)
 
     suspend fun unhide(episodeId: Int) = repository.unhideEpisode(episodeId)
@@ -170,6 +208,9 @@ class SyncDevice(
     suspend fun labelName(): String? = repository.hiddenLabel()?.name
 
     suspend fun hiddenIds(): Set<Int> = repository.hiddenIds()
+
+    /** The labels the lists show, by episode. */
+    suspend fun shownLabels() = repository.observeEpisodeLabels().first()
 
     suspend fun pendingHidden(): Int = repository.pendingHiddenCount()
 
@@ -205,7 +246,6 @@ class SyncDevice(
         var last = sync()
         repeat(rounds - 1) {
             elapsedMs += 6 * 60_000L
-            wallMs += 6 * 60_000L
             last = sync()
         }
         return last

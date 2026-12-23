@@ -3,7 +3,6 @@ package ru.e1173.nookast.designsystem
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -51,10 +50,14 @@ class TimelineTrackContrastTest {
     }
 
     @Test
-    fun `at night the timeline keeps the shared track`() {
+    fun `at night the unplayed part shows and stays below the passed one`() {
         ThemePalette.entries.forEach { palette ->
             val colors = nookastColors(palette, dark = true)
-            assertEquals("$palette", colors.track, colors.timelineTrack)
+            val track = contrast(colors.timelineTrack, colors.background)
+            println("dark $palette track ${"%.2f".format(track)}")
+            assertTrue("$palette", track > contrast(colors.track, colors.background))
+            assertTrue("$palette $track", track in 1.5f..4.2f)
+            assertTrue("$palette", contrast(colors.trackFill, colors.background) > track)
         }
     }
 }

@@ -3,6 +3,9 @@ package ru.e1173.nookast.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
@@ -37,6 +40,13 @@ class QueueOutsideEpisodeTest {
     @get:Rule
     val compose = createComposeRule()
 
+    /** Only TalkBack hears «Next»: on screen the row shows when it begins. */
+    private val saysNext = SemanticsMatcher("says Next") { it.config.getOrNull(SemanticsProperties.StateDescription)?.startsWith("Next") == true }
+
+    private fun assertNext(title: String) {
+        compose.onNode(hasText(title) and saysNext).assertIsDisplayed()
+    }
+
     private val note = "The current episode is not in the queue"
     private var current by mutableStateOf<Int?>(99)
     private var following by mutableStateOf<Int?>(null)
@@ -53,7 +63,7 @@ class QueueOutsideEpisodeTest {
             UpNextPanel(
                 entries = entries, downloadStates = emptyMap(), downloadProgress = emptyMap(),
                 currentEpisodeId = current, followingEpisodeId = following,
-                compact = false, largeControls = false, showTitle = false, alignWithDescription = besidePlayer,
+                largeControls = false, showTitle = false, alignWithDescription = besidePlayer,
                 onPlayEpisode = {}, onMoveEpisode = { _, _ -> }, onRemoveEpisode = {}, onDownloadEpisode = {},
                 onDeleteDownloadEpisode = {}, onMarkEpisodePlayed = {},
                 swipeStartAction = QueueSwipeAction.NONE, swipeEndAction = QueueSwipeAction.NONE,
@@ -84,8 +94,8 @@ class QueueOutsideEpisodeTest {
         following = playerNext(99, listOf(30, 20, 10), listOf(99))
         show()
         compose.onNodeWithText(note).assertIsDisplayed()
-        compose.onNodeWithText("Next • 30 min").assertIsDisplayed()
-        compose.onAllNodes(hasText("Next", substring = true)).fetchSemanticsNodes().let { assertEquals(1, it.size) }
+        assertNext("Episode 30")
+        assertEquals(1, compose.onAllNodes(saysNext).fetchSemanticsNodes().size)
     }
 
     @Test
@@ -93,8 +103,8 @@ class QueueOutsideEpisodeTest {
         following = playerNext(99, listOf(30, 20, 10), listOf(30, 99, 20, 10))
         show()
         compose.onNodeWithText(note).assertIsDisplayed()
-        compose.onNodeWithText("Next • 20 min").assertIsDisplayed()
-        compose.onNodeWithText("30 min").assertIsDisplayed()
+        assertNext("Episode 20")
+        compose.onNodeWithText("30 min", substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -104,7 +114,7 @@ class QueueOutsideEpisodeTest {
         assertNull(following)
         show()
         compose.onNodeWithText(note).assertIsDisplayed()
-        compose.onAllNodes(hasText("Next", substring = true)).fetchSemanticsNodes().let { assertEquals(0, it.size) }
+        assertEquals(0, compose.onAllNodes(saysNext).fetchSemanticsNodes().size)
     }
 
     @Test
@@ -114,7 +124,7 @@ class QueueOutsideEpisodeTest {
         following = 30
         show()
         compose.onNodeWithText(note).assertDoesNotExist()
-        compose.onNodeWithText("Next • 10 min").assertIsDisplayed()
+        assertNext("Episode 10")
     }
 
     @Test
@@ -143,7 +153,7 @@ class QueueOutsideEpisodeTest {
         following = 30
         compose.waitForIdle()
         compose.onNodeWithText(note).assertDoesNotExist()
-        compose.onNodeWithText("Next • 30 min").assertIsDisplayed()
+        assertNext("Episode 30")
         entries = emptyList()
         compose.waitForIdle()
         compose.onNodeWithText(note).assertDoesNotExist()

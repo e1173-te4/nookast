@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,23 +72,23 @@ fun Modifier.nookSkeleton(shape: androidx.compose.ui.graphics.Shape = NookShapes
         .clearAndSetSemantics { }
 }
 
-/** Placeholder episode rows: a cover, two lines and a short meta line, on the card. */
+/** Placeholder rows of a list in the place of the real ones: the empty strip, a cover, the title and its quiet line. */
 @Composable
 fun NookSkeletonRows(count: Int = 6, modifier: Modifier = Modifier, artwork: Boolean = true) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val metrics = rememberNookRowMetrics(largeControls = false)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(ROW_SPACING)) {
         repeat(count) {
             Row(
-                Modifier.fillMaxWidth().nookCard().padding(10.dp),
+                Modifier.fillMaxWidth().height(metrics.height).listenedStrip({ 0f }, metrics).padding(start = metrics.contentStart),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (artwork) {
-                    Box(Modifier.size(52.dp).nookSkeleton(NookShapes.m))
-                    Spacer(Modifier.width(12.dp))
+                    Box(Modifier.size(metrics.cover).nookSkeleton(RoundedCornerShape(metrics.coverRadius)))
+                    Spacer(Modifier.width(metrics.coverGap))
                 }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Box(Modifier.fillMaxWidth(0.35f).height(10.dp).nookSkeleton())
-                    Box(Modifier.fillMaxWidth(0.9f).height(13.dp).nookSkeleton())
-                    Box(Modifier.fillMaxWidth(0.6f).height(13.dp).nookSkeleton())
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.fillMaxWidth(0.72f).height(13.dp).nookSkeleton())
+                    Box(Modifier.fillMaxWidth(0.4f).height(10.dp).nookSkeleton())
                 }
             }
         }

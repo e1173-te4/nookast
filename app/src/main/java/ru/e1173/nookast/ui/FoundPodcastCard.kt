@@ -130,11 +130,11 @@ internal fun FoundPodcastCard(
                 wide -> 240.dp
                 else -> 216.dp
             }
-            val coverShape = RoundedCornerShape(ru.e1173.nookast.designsystem.NookShapes.mRadius * ARTWORK_CORNER_SCALE)
+            val coverShape = RoundedCornerShape(ru.e1173.nookast.designsystem.NookShapes.coverRadius)
             Box(
                 Modifier
                     .padding(top = 12.dp)
-                    .then(Modifier.nookElevation(ru.e1173.nookast.designsystem.NookElevation.Level2, ru.e1173.nookast.designsystem.NookShapes.mRadius * ARTWORK_CORNER_SCALE))
+                    .then(Modifier.nookElevation(ru.e1173.nookast.designsystem.NookElevation.Level2, ru.e1173.nookast.designsystem.NookShapes.coverRadius))
                     .size(coverSize),
             ) {
                 Artwork(
@@ -142,7 +142,7 @@ internal fun FoundPodcastCard(
                     title = podcast.title,
                     downloaded = false,
                     badgeSize = 0.dp,
-                    cornerRadius = 14.dp,
+                    cornerRadius = ru.e1173.nookast.designsystem.NookShapes.coverRadius,
                     decodeSize = coverSize,
                     modifier = Modifier.fillMaxSize(),
                 )

@@ -17,6 +17,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import ru.e1173.nookast.data.local.SyncStore
 import ru.e1173.nookast.core.sync.defaultHiddenLabelName
 import ru.e1173.nookast.core.sync.hiddenLabelInput
 import ru.e1173.nookast.core.sync.hiddenLabelName
@@ -666,6 +667,66 @@ class HiddenEpisodesScenariosTest {
         assertEquals(listOf(1, 2, 3), phone.localQueue())
         assertEquals(emptyList<Int>(), hiddenOnServer())
         assertEquals(emptySet<Int>(), server.dismissedIds())
+    }
+
+    @Test
+    fun hidingSeveralAtOnceComesBackInTheSameOrder() = runBlocking {
+        val phone = device("phone")
+        listOf(5, 4, 3, 2, 1).forEach(server::webQueue)
+        phone.sync()
+
+        val hidden = phone.hideAll(listOf(4, 2, 3))
+        assertEquals(listOf(1, 5), phone.localQueue())
+        phone.syncRepeatedly()
+        assertEquals(listOf(1, 5), server.queueIds())
+        assertEquals(listOf(2, 3, 4), hiddenOnServer().sorted())
+
+        phone.undoHide(hidden)
+        phone.syncRepeatedly()
+        assertEquals(listOf(1, 2, 3, 4, 5), phone.localQueue())
+        assertEquals(listOf(1, 2, 3, 4, 5), server.queueIds())
+        assertEquals(emptyList<Int>(), hiddenOnServer())
+    }
+
+    @Test
+    fun theEpisodeSetAsideInThePlayerKeepsItsPlaceOnBothDevices() = runBlocking {
+        val phone = device("phone")
+        val tablet = device("tablet")
+        listOf(3, 2, 1).forEach(server::webQueue)
+        phone.sync()
+
+        // The player stopped at 10 minutes and nothing was written yet: the hide itself keeps the place.
+        val undo = SyncStore(phone.database).setAside(2, ProgressMutation(2, 600_000, 3_600_000, ProgressCause.PAUSE, 1_000))!!
+        assertEquals(1, undo.queueIndex)
+        assertEquals(600_000L, phone.repository.progress(2)!!.positionMs)
+        assertEquals(listOf(1, 3), phone.localQueue())
+        phone.syncRepeatedly()
+        tablet.syncRepeatedly()
+        assertEquals(listOf(1, 3), tablet.localQueue())
+        assertEquals(setOf(2), tablet.hiddenIds())
+
+        phone.undoHide(undo)
+        phone.syncRepeatedly()
+        tablet.syncRepeatedly()
+        assertEquals(listOf(1, 2, 3), phone.localQueue())
+        assertEquals(listOf(1, 2, 3), server.queueIds())
+        assertEquals(listOf(1, 2, 3), tablet.localQueue())
+        assertEquals(emptySet<Int>(), tablet.hiddenIds())
+        assertEquals(600_000L, phone.repository.progress(2)!!.positionMs)
+        assertEquals(600_000L, tablet.repository.progress(2)!!.positionMs)
+    }
+
+    @Test
+    fun setAsideAndReturnedBeforeTheServerHeardLeavesNoTrace() = runBlocking {
+        val phone = device("phone")
+        listOf(3, 2, 1).forEach(server::webQueue)
+        phone.sync()
+        val undo = SyncStore(phone.database).setAside(1, ProgressMutation(1, 5_000, 3_600_000, ProgressCause.PAUSE, 1_000))!!
+        phone.undoHide(undo)
+        phone.syncRepeatedly()
+        assertEquals(listOf(1, 2, 3), phone.localQueue())
+        assertEquals(listOf(1, 2, 3), server.queueIds())
+        assertEquals(emptySet<Int>(), phone.hiddenIds())
     }
 
     @Test

@@ -34,29 +34,18 @@ object NookPlayerType {
     /** The podcast under the title (npSubtitle). */
     val subtitleLarge = part(22.67f, line = 28f)
     val subtitleStart = part(17f, line = 23f)
-    val subtitle = part(14f, FontWeight(550), 21f)
-
-    /** Up Next header. */
-    val queueTitle = part(19f, FontWeight.Bold, 19f)
-    val queueTitleLarge = part(23f, FontWeight.Bold, 28f)
-    val queueCount = part(11f, FontWeight.SemiBold)
-
-    /** Playback / Description tabs. */
-    val tabLarge = part(22f)
-    val tabWide = part(15.25f)
-    val tab = part(13.5f, tracking = (-0.025).em)
-    fun tabWeight(selected: Boolean) = if (selected) FontWeight.Bold else FontWeight.Medium
+    val subtitle = part(15f, FontWeight(550), 21f)
 
     /** The source popover. */
     val sourceCaption = part(11f, tracking = 0.6.sp)
     val sourceTitle = part(20f, FontWeight.Bold, 24f)
     val sourceBody = part(13f)
-    val sourceQuality = part(14f, FontWeight.ExtraBold, tracking = 0.5.sp)
-    val sourceMetric = part(17f, FontWeight.Bold)
+    val sourceQuality = part(13f, FontWeight.ExtraBold, tracking = 0.5.sp)
+    val sourceMetric = part(15f, FontWeight.Bold)
     val sourceAction = part(15f, FontWeight.SemiBold)
 
     /** The audio processing panel. */
-    val processingTitle = part(22f, FontWeight.ExtraBold, 27f)
+    val processingTitle = part(20f, FontWeight.ExtraBold, 25f)
 
     /** The description and chapters. */
     val descriptionLarge = part(18f, line = 25f)
@@ -64,16 +53,17 @@ object NookPlayerType {
     val description = part(15f, line = 21f)
     val chaptersLarge = part(18f, line = 24f)
     val chapters = part(15f, line = 20f)
-    val chapterTime = TextStyle(fontFeatureSettings = "tnum", fontWeight = FontWeight.SemiBold)
+    val chapterTimeQuiet = TextStyle(fontFeatureSettings = "tnum", fontWeight = FontWeight.Medium)
     fun chapterWeight(current: Boolean) = if (current) FontWeight.SemiBold else FontWeight.Normal
 
     /** Detail cards of the description tab. */
-    val cardTitle = part(18f, FontWeight.Bold, 23f)
+    val cardTitle = part(15f, FontWeight.Bold, 20f)
     val cardBadge = part(11f, FontWeight.SemiBold)
     val cardBadgeLarge = part(13f, FontWeight.SemiBold)
 
-    // The cards' own labels (Description, About the podcast) sit a level below the titles in them (DP-3):
-    // smaller, lighter and in the secondary colour, so a label never reads as another title.
+    val cardTitleLarge = part(20f, FontWeight.Bold, 25f)
+
+    // Quiet words beside a card's title: the place among the chapters, what is left of one.
     val cardLabel = part(13f, FontWeight.SemiBold, 18f, tracking = 0.02.em)
     val cardLabelLarge = part(16f, FontWeight.SemiBold, 21f, tracking = 0.02.em)
 

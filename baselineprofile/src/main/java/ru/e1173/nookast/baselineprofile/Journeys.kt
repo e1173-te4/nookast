@@ -61,12 +61,21 @@ fun MacrobenchmarkScope.openEpisodeCard() {
     device.waitForIdle()
 }
 
+/** The two long lists whose rows the profile must know: the Feed and Up next. */
+fun MacrobenchmarkScope.scrollEpisodeLists() {
+    for (names in listOf(arrayOf("Feed", "Лента"), arrayOf("Up next", "Очередь"), arrayOf("Home", "Главная"))) {
+        if (!openTab(*names)) continue
+        device.wait(Until.hasObject(By.scrollable(true)), WAIT_MS)
+        repeat(2) { scrollCurrentList() }
+    }
+}
+
 /** The mini player opens Now Playing when something has been played on the device before. */
 fun MacrobenchmarkScope.openNowPlaying(): Boolean {
-    val mini = device.findObject(By.descContains("Now Playing")) ?: device.findObject(By.descContains("Сейчас играет"))
+    val mini = device.findObject(By.descContains("Open player")) ?: device.findObject(By.descContains("Открыть плеер"))
         ?: return false
     mini.click()
-    device.wait(Until.hasObject(By.text("Description").pkg(PACKAGE)), WAIT_MS)
+    device.wait(Until.hasObject(By.text("About").pkg(PACKAGE)), WAIT_MS)
     device.pressBack()
     device.waitForIdle()
     return true

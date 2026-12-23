@@ -73,6 +73,7 @@ class PinePodsContractTest {
         PinePodsHealthClient().run { presence(url); health(url) }
         api.recordListen(session, 5, 90)
         api.setPosition(session, 5, 90)
+        api.reportProgress(session, 5, 95, ageMs = 60_000, listened = 5)
         api.markCompleted(session, 5)
         api.markUncompleted(session, 5)
         api.episode(session, 5)

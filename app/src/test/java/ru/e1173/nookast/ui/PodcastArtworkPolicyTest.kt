@@ -8,7 +8,6 @@ import ru.e1173.nookast.data.local.PodcastSubscriptionEntity
 import ru.e1173.nookast.data.remote.DashboardAnalytics
 import ru.e1173.nookast.data.remote.DashboardEpisode
 import ru.e1173.nookast.data.remote.DashboardSnapshot
-import ru.e1173.nookast.data.remote.DashboardTopPodcast
 
 class PodcastArtworkPolicyTest {
     @Test
@@ -56,9 +55,7 @@ class PodcastArtworkPolicyTest {
     fun `dashboard artwork is reconciled from the refreshed Room catalog`() {
         val dashboard = DashboardSnapshot(
             analytics = DashboardAnalytics(
-                topPodcasts = listOf(
-                    DashboardTopPodcast(7, "Example Show", "", 60),
-                ),
+                weekPodcastName = "Example Show",
             ),
             savedEpisodes = listOf(
                 DashboardEpisode(
@@ -95,7 +92,7 @@ class PodcastArtworkPolicyTest {
 
         assertEquals(
             "https://working.example/cover.jpg",
-            enriched.analytics.topPodcasts.single().artworkUrl,
+            enriched.analytics.weekPodcastArtworkUrl,
         )
         assertEquals(
             "https://working.example/cover.jpg",

@@ -99,4 +99,16 @@ abstract class PodcastDao {
         """,
     )
     abstract suspend fun markAllPlayed(podcastId: Int)
+
+    /** Whether the server has yet to hear that some episode of the podcast was played. */
+    @Query(
+        """
+        SELECT EXISTS(
+            SELECT 1 FROM playback_progress p
+            JOIN podcast_episode_cache e ON e.pinepods_episode_id = p.episode_id
+            WHERE e.podcast_id = :podcastId AND p.dirty = 1 AND p.completed = 1
+        )
+        """,
+    )
+    abstract suspend fun hasUndeliveredCompletions(podcastId: Int): Boolean
 }

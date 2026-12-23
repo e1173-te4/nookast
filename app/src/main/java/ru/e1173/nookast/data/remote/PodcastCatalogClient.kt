@@ -21,6 +21,8 @@ data class PodcastCatalogItem(
     val episodesPlayed: Int,
     val feedUrl: String,
     val author: String,
+    /** Episodes the user has not finished, by the server's own count (0.9.3 `return_pods`); null when it did not say. */
+    val unplayedCount: Int? = null,
 )
 
 class PodcastCatalogClient(
@@ -43,6 +45,17 @@ class PodcastCatalogClient(
             // works. Authentication errors are never hidden by a second request.
             parse(get(session, basicUrl.toString()))
         }
+    }
+
+    /**
+     * The server's count of unplayed episodes by podcast id. Only the basic list has it
+     * (`models.rs`, `PodcastResponse`); empty on 0.9.2 and older.
+     */
+    fun unplayedCounts(session: AuthSession): Map<Int, Int> {
+        val url = requireNotNull(ServerAddress.normalize(session.serverUrl).getOrThrow().resolve("/api/data/return_pods/${session.userId}"))
+        return parse(get(session, url.toString()))
+            .mapNotNull { item -> item.unplayedCount?.let { item.podcastId to it } }
+            .toMap()
     }
 
     internal fun shouldFallbackToBaseCatalog(reason: QueueLoadError): Boolean =
@@ -100,6 +113,7 @@ class PodcastCatalogClient(
                             episodesPlayed = item.optInt("episodes_played", 0).coerceAtLeast(0),
                             feedUrl = item.optNonNullString("feedurl", "feed_url"),
                             author = item.optNonNullString("author"),
+                            unplayedCount = item.optNullableInt("unplayed_count")?.takeIf { it >= 0 },
                         ),
                     )
                 }

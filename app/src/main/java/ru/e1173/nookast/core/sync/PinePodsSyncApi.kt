@@ -6,8 +6,10 @@ import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 import ru.e1173.nookast.auth.AuthSession
@@ -101,23 +103,58 @@ class PinePodsSyncApi(
         post(session, "record_listen_duration", episodeBody(session, episodeId).put("listen_duration", seconds), "detail")
     }
 
+    /** What the server holds after a [reportProgress]. */
+    data class ProgressAnswer(
+        /** Whether the reported place became the stored one: an older observation does not. */
+        val applied: Boolean,
+        val position: Long,
+        val completed: Boolean,
+        /** When the stored place was observed, by the server's clock (unix seconds). */
+        val updatedAt: Long?,
+    )
+
     /**
-     * `POST /progress` (PinePods 0.9.3): puts the episode at [seconds] as observed now. The newest
-     * observation wins there, so no `at` is sent: an old one would lose to our own reset. `listened`
-     * is 0: the server adds it on every delivery, and a move is not listening. A server before 0.9.3
-     * has no such endpoint (404) and is left as it is; read the episode to see what is stored now.
+     * `POST /progress` (PinePods 0.9.3): the episode was at [seconds] [ageMs] ago, or is there now when
+     * that is null. The newest observation wins. The server compares `at` only with `sent_at`, so the
+     * device's date does not matter. It adds [listened] on every delivery, also when the place loses:
+     * such a request is never repeated by the HTTP client. Null when the server has no such endpoint.
      */
-    fun setPosition(session: AuthSession, episodeId: Int, seconds: Long) {
-        val update = JSONObject().put("episode_id", episodeId).put("is_youtube", false).put("position", seconds).put("listened", 0)
+    fun reportProgress(session: AuthSession, episodeId: Int, seconds: Long, ageMs: Long?, listened: Long): ProgressAnswer? {
+        require(episodeId > 0) { "RSS-only playback IDs are never sent to the server" }
+        val update = JSONObject().put("episode_id", episodeId).put("is_youtube", false).put("position", seconds).put("listened", listened)
         val body = JSONObject().put("client", "android").put("updates", JSONArray().put(update))
+        if (ageMs != null) {
+            val now = System.currentTimeMillis()
+            body.put("sent_at", now)
+            update.put("at", (now - ageMs).coerceAtLeast(0))
+        }
         val json = try {
-            call(session, request(session, "progress").post(body.toJsonBody()))
+            call(session, request(session, "progress").post(body.toJsonBody().let { if (listened > 0) OneShot(it) else it }))
         } catch (error: SyncCallException) {
-            if (error.httpCode == 404) return
+            if (error.httpCode == 404) return null
             throw error
         }
         val result = json.optJSONArray("results")?.optJSONObject(0) ?: throw protocol("no progress result")
         if (!result.optBoolean("found")) throw SyncCallException(SyncFailure.PERMANENT, 404, SyncEngine.EPISODE_DELETED)
+        return ProgressAnswer(
+            applied = result.optBoolean("applied"),
+            position = result.optLong("position"),
+            completed = result.optBoolean("completed"),
+            updatedAt = result.optLong("updated_at", -1).takeIf { it >= 0 },
+        )
+    }
+
+    /** A body OkHttp may not send again by itself after a broken connection or a 503. */
+    private class OneShot(private val body: RequestBody) : RequestBody() {
+        override fun contentType() = body.contentType()
+        override fun contentLength() = body.contentLength()
+        override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+        override fun isOneShot() = true
+    }
+
+    /** Puts the episode at [seconds] as of now; an older server without the endpoint is left as it is. */
+    fun setPosition(session: AuthSession, episodeId: Int, seconds: Long) {
+        reportProgress(session, episodeId, seconds, ageMs = null, listened = 0)
     }
 
     fun markCompleted(session: AuthSession, episodeId: Int) =

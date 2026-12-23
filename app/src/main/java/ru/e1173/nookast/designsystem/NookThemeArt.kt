@@ -4,6 +4,8 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -220,10 +222,19 @@ internal fun Modifier.themedTimeline(
     fraction: Float,
     motion: ThemeMotion,
     scale: Float,
-): Modifier = drawWithCache {
+): Modifier = drawWithCache { onDrawBehind(themeTrack(palette, colors, segments, fraction, motion, scale)) }
+
+private fun CacheDrawScope.themeTrack(
+    palette: ThemePalette,
+    colors: NookastColors,
+    segments: List<Pair<Float, Float>>,
+    fraction: Float,
+    motion: ThemeMotion,
+    scale: Float,
+): DrawScope.() -> Unit {
     val unit = 1.dp.toPx() * scale
     val track = TrackGeometry(timelineSpans(segments, size.width, 4f * unit), fraction * size.width, size.height / 2f, unit, colors, 0.75.dp.toPx())
-    val draw: DrawScope.() -> Unit = when (palette) {
+    return when (palette) {
         ThemePalette.AUTUMN -> autumnTrack(track)
         ThemePalette.LAVENDER -> lavenderTrack(track, motion)
         ThemePalette.SIGNATURE -> signatureTrack(track)
@@ -233,8 +244,38 @@ internal fun Modifier.themedTimeline(
         ThemePalette.FIREFLY -> fireflyTrack(track, fraction, motion)
         ThemePalette.BEACON -> beaconTrack(track)
     }
-    onDrawBehind(draw)
 }
+
+/**
+ * The theme's track as a still picture of progress, without a thumb (Home, DEC-098). An episode only just
+ * begun shows one whole link of the pattern: less of it could not be told from the track. The two strands of
+ * Signature always meet where the episode stopped, and the track begins a little after.
+ */
+@Composable
+fun NookThemeWave(fraction: Float, modifier: Modifier = Modifier, scale: Float = 1f) {
+    val palette = LocalThemePalette.current
+    val colors = LocalNookastColors.current
+    Spacer(
+        modifier.height(14.dp * scale).fillMaxWidth().drawWithCache {
+            val shown = if (fraction <= 0f || size.width <= 0f) 0f else maxOf(fraction, (WAVE_LINK.toPx() * scale / size.width)).coerceAtMost(1f)
+            if (palette == ThemePalette.SIGNATURE) {
+                val unit = 1.dp.toPx() * scale
+                val link = WAVE_LINK.value * unit
+                val passed = if (shown >= 1f) size.width else wholeLinks(shown * size.width, link).coerceAtMost(size.width)
+                val track = TrackGeometry(floatArrayOf(0f, size.width), passed, size.height / 2f, unit, colors, 0f)
+                onDrawBehind(signatureTrack(track, wave = WAVE_LINK.value * 2f, height = 3f, gap = if (passed > 0f) 5f else 0f))
+            } else {
+                onDrawBehind(themeTrack(palette, colors, WHOLE_TRACK, shown, ThemeMotion.Still, scale))
+            }
+        },
+    )
+}
+
+/** The nearest length of whole links, at least one; nothing passed is nothing. */
+internal fun wholeLinks(passed: Float, link: Float): Float = if (passed <= 0f) 0f else maxOf(1f, round(passed / link)) * link
+
+private val WAVE_LINK = 16.dp
+private val WHOLE_TRACK = listOf(0f to 1f)
 
 /** Segment bounds in px, from, to, from, to…; [gap] split between neighbours. */
 private fun timelineSpans(segments: List<Pair<Float, Float>>, width: Float, gap: Float): FloatArray {
@@ -266,31 +307,25 @@ private inline fun DrawScope.straightTrack(t: TrackGeometry, thickness: Float, o
         val segment = Size(to - from, thickness)
         drawRoundRect(t.colors.timelineTrack, Offset(from, top), segment, radius)
         if (outline && t.colors.isDark) drawRoundRect(t.colors.divider.scaleAlpha(0.5f), Offset(from, top), segment, radius, style = t.outline)
-        if (t.thumbX > from) fill(from, t.thumbX.coerceAtMost(to))
         i += 2
     }
+    // The passed part is one crisp line: the gaps between chapters are only ahead (DEC-098).
+    if (t.thumbX > 0f) fill(0f, t.thumbX)
 }
 
-/** The passed parts of the spans, as a clip: [block] runs once per passed piece. */
+/** The passed part as a clip, whole: chapters part only what is ahead. */
 private inline fun DrawScope.passedClips(t: TrackGeometry, block: DrawScope.() -> Unit) {
-    var i = 0
-    while (i < t.spans.size) {
-        val from = t.spans[i]
-        if (t.thumbX > from) clipRect(left = from, top = 0f, right = t.thumbX.coerceAtMost(t.spans[i + 1]), bottom = size.height, block = block)
-        i += 2
-    }
+    if (t.thumbX > 0f) clipRect(left = 0f, top = 0f, right = t.thumbX, bottom = size.height, block = block)
 }
 
 /** Autumn: the shape of before DEC-061. */
 private fun CacheDrawScope.autumnTrack(t: TrackGeometry): DrawScope.() -> Unit {
     val thickness = 4f * t.unit
     val top = t.cy - thickness / 2f
-    val glow = GlowPaint(6.dp.toPx())
     val fill = t.colors.trackFill
     val radius = CornerRadius(thickness / 2f)
     return {
         straightTrack(t, thickness) { from, right ->
-            if (t.colors.isDark) glow.roundRect(this, fill.copy(alpha = 0.5f), Offset(from, top), Size(right - from, thickness), thickness / 2f)
             drawRoundRect(fill, Offset(from, top), Size(right - from, thickness), radius)
         }
     }
@@ -301,8 +336,6 @@ private fun CacheDrawScope.lavenderTrack(t: TrackGeometry, motion: ThemeMotion):
     val thickness = 4f * t.unit
     val top = t.cy - thickness / 2f
     val radius = CornerRadius(thickness / 2f)
-    val glow = GlowPaint(6.dp.toPx())
-    val glowColor = t.colors.trackFill.copy(alpha = 0.5f)
     val fill = Brush.horizontalGradient(listOf(t.colors.accentStrong, t.colors.accent), 0f, t.thumbX)
     val length = 58f * t.unit
     val height = 6f * t.unit
@@ -321,7 +354,6 @@ private fun CacheDrawScope.lavenderTrack(t: TrackGeometry, motion: ThemeMotion):
     val blend = if (t.colors.isDark) BlendMode.Screen else BlendMode.SrcOver
     return {
         straightTrack(t, thickness) { from, right ->
-            if (t.colors.isDark) glow.roundRect(this, glowColor, Offset(from, top), Size(right - from, thickness), thickness / 2f)
             drawRoundRect(fill, Offset(from, top), Size(right - from, thickness), radius)
         }
         val live = motion.live
@@ -342,22 +374,19 @@ private fun CacheDrawScope.sinePath(cy: Float, amplitude: Float, wavelength: Flo
 }
 
 /** Signature: a thin line; the passed path is two wavy strands, lavender and peach, plaited. Still. */
-private fun CacheDrawScope.signatureTrack(t: TrackGeometry): DrawScope.() -> Unit {
-    val lavender = sinePath(t.cy, 4f * t.unit, 48f * t.unit, 0f, t.unit)
-    val peach = sinePath(t.cy, 4f * t.unit, 48f * t.unit, PI.toFloat(), t.unit)
+private fun CacheDrawScope.signatureTrack(t: TrackGeometry, wave: Float = 48f, height: Float = 4f, gap: Float = 0f): DrawScope.() -> Unit {
+    val lavender = sinePath(t.cy, height * t.unit, wave * t.unit, 0f, t.unit)
+    val peach = sinePath(t.cy, height * t.unit, wave * t.unit, PI.toFloat(), t.unit)
     val strand = Stroke(2.4f * t.unit, cap = StrokeCap.Round)
-    val glow = GlowPaint(5.dp.toPx(), strokePx = 2.4f * t.unit)
-    val glowColor = if (t.colors.isDark) Color(0x88FFB497) else Color(0x66E8896A)
     return {
         var i = 0
         while (i < t.spans.size) {
-            // By day the line starts at the thumb: stronger than before, it would show through the plait.
-            val from = if (t.colors.isDark) t.spans[i] else t.spans[i].coerceAtLeast(t.thumbX)
+            // The line starts at the thumb: it would show through the plait.
+            val from = t.spans[i].coerceAtLeast(t.thumbX + gap * t.unit)
             if (t.spans[i + 1] > from) drawLine(t.colors.timelineTrack, Offset(from, t.cy), Offset(t.spans[i + 1], t.cy), strokeWidth = 2f * t.unit, cap = StrokeCap.Round)
             i += 2
         }
         passedClips(t) {
-            glow.path(this, glowColor, lavender)
             drawPath(lavender, SIGNATURE_LAVENDER, style = strand)
             drawPath(peach, SIGNATURE_PEACH, style = strand)
         }
@@ -374,8 +403,6 @@ private fun CacheDrawScope.winterTrack(t: TrackGeometry, motion: ThemeMotion): D
     val top = t.cy - height / 2f
     val radius = CornerRadius(height / 2f)
     val ice = Brush.horizontalGradient(0f to t.colors.accentStrong, 0.7f to t.colors.accent, 1f to if (t.colors.isDark) WINTER_ICE else WINTER_ICE_DAY, startX = 0f, endX = t.thumbX.coerceAtLeast(1f))
-    val glow = GlowPaint(7.dp.toPx())
-    val glowColor = t.colors.accent.copy(alpha = if (t.colors.isDark) 0.53f else 0.33f)
     val periodA = 11.5f * unit
     val periodB = 8.3f * unit
     return {
@@ -383,12 +410,9 @@ private fun CacheDrawScope.winterTrack(t: TrackGeometry, motion: ThemeMotion): D
         // The lattices drift while it plays and settle back to their resting place when it stops.
         val shiftA = settle(motion, periodA) { it / 4f * 23f * unit }
         val shiftB = periodB - settle(motion, periodB) { it / 4f * 16.6f * unit }
-        var i = 0
-        while (i < t.spans.size) {
-            val from = t.spans[i]
-            if (t.thumbX > from) {
-                val right = t.thumbX.coerceAtMost(t.spans[i + 1])
-                glow.roundRect(this, glowColor, Offset(from, top), Size(right - from, height), height / 2f)
+        val from = 0f
+        val right = t.thumbX
+        if (right > from) {
                 drawRoundRect(ice, Offset(from, top), Size(right - from, height), radius)
                 clipRect(from, top, right, top + height) {
                     var x = shiftA - periodA + 0.2f * periodA
@@ -402,8 +426,6 @@ private fun CacheDrawScope.winterTrack(t: TrackGeometry, motion: ThemeMotion): D
                         x += periodB
                     }
                 }
-            }
-            i += 2
         }
     }
 }
@@ -423,11 +445,9 @@ private fun CacheDrawScope.mintTrack(t: TrackGeometry, fraction: Float, motion: 
     val radius = CornerRadius(thickness / 2f)
     val fill = Brush.horizontalGradient(listOf(t.colors.accentStrong, t.colors.accent), 0f, t.thumbX)
     val dew = if (t.colors.isDark) Color(0xFFA7F3D0) else Color(0xFF6EE7B7)
-    val glow = t.colors.accent.copy(alpha = if (t.colors.isDark) 0.53f else 0.33f)
     val r = 2.9f * unit
     val light = Offset(-0.3f * r, -0.4f * r)
     // One drop at the origin, moved and swollen per frame.
-    val halo = Brush.radialGradient(listOf(glow, glow.copy(alpha = 0f)), Offset.Zero, r * 2.2f)
     val drop = Brush.radialGradient(0f to Color.White, 0.2f to Color.White, 0.45f to dew, 0.72f to dew.copy(alpha = 0f), center = light, radius = r * 1.5f)
     return {
         straightTrack(t, thickness) { from, right -> drawRoundRect(fill, Offset(from, top), Size(right - from, thickness), radius) }
@@ -439,7 +459,6 @@ private fun CacheDrawScope.mintTrack(t: TrackGeometry, fraction: Float, motion: 
             val swell = live * (1f - cos(2f * PI.toFloat() * phase(seconds, 3f, -k * 0.37f))) / 2f
             translate(at * size.width, t.cy) {
                 scale(1f + 0.35f * swell, Offset.Zero) {
-                    drawCircle(halo, r * 2.2f, Offset.Zero)
                     drawCircle(drop, r, Offset.Zero)
                     if (swell > 0.01f) drawCircle(Color.White, r * 0.6f, light, alpha = 0.3f * swell)
                 }
@@ -455,12 +474,10 @@ private fun CacheDrawScope.onAirTrack(t: TrackGeometry, motion: ThemeMotion): Dr
     val major = 7f * unit
     val tickWidth = 1f * unit
     val dim = t.colors.textSecondary.copy(alpha = 0.55f)
-    val neonHalo = t.colors.accent.copy(alpha = 0.3f)
     val thickness = 4f * unit
     val top = t.cy - thickness / 2f
     val radius = CornerRadius(thickness / 2f)
     val fill = Brush.horizontalGradient(listOf(t.colors.accentStrong, t.colors.accent), 0f, t.thumbX)
-    val glow = GlowPaint(9.dp.toPx())
     val core = Color.White.copy(alpha = 0.35f)
     return {
         fun ticks(color: Color, width: Float) {
@@ -473,13 +490,11 @@ private fun CacheDrawScope.onAirTrack(t: TrackGeometry, motion: ThemeMotion): Dr
         ticks(dim, tickWidth)
         if (t.thumbX > 0f) {
             clipRect(right = t.thumbX) {
-                ticks(neonHalo, tickWidth * 3f)
                 ticks(t.colors.accent, tickWidth)
             }
         }
         val alpha = lerp(1f, keyframes(phase(motion.seconds, 2.6f), FLICKER), motion.live)
         straightTrack(t, thickness) { from, right ->
-            glow.roundRect(this, t.colors.accent.copy(alpha = 0.6f * alpha), Offset(from, top), Size(right - from, thickness), thickness / 2f)
             drawRoundRect(fill, Offset(from, top), Size(right - from, thickness), radius, alpha = alpha)
             val inner = (right - from - thickness).coerceAtLeast(0f)
             if (inner > 0f) drawLine(core, Offset(from + thickness / 2f, t.cy), Offset(from + thickness / 2f + inner, t.cy), strokeWidth = 0.8f * unit, alpha = alpha)
@@ -517,7 +532,7 @@ private fun CacheDrawScope.fireflyTrack(t: TrackGeometry, fraction: Float, motio
     val top = t.cy - thickness / 2f
     val radius = CornerRadius(thickness / 2f)
     val dim = t.colors.accent.copy(alpha = if (t.colors.isDark) 0.53f else 0.4f)
-    val fill = Brush.horizontalGradient(listOf(dim.copy(alpha = 0f), dim), 0f, t.thumbX)
+    val fill = Brush.horizontalGradient(listOf(dim, t.colors.accent), 0f, t.thumbX)
     // One halo of radius 1 at the origin, moved and scaled to each firefly.
     val halo = Brush.radialGradient(listOf(t.colors.accent.copy(alpha = 0.8f), t.colors.accent.copy(alpha = 0f)), Offset.Zero, 1f)
     val flies = Fireflies
@@ -544,8 +559,6 @@ private fun CacheDrawScope.beaconTrack(t: TrackGeometry): DrawScope.() -> Unit {
     val wave = sinePath(t.cy, BEACON_AMPLITUDE_DP * t.unit, BEACON_WAVELENGTH_DP * t.unit, 0f, t.unit)
     val base = Stroke(2.2f * t.unit, cap = StrokeCap.Round)
     val lit = Stroke(2.6f * t.unit, cap = StrokeCap.Round)
-    val glow = GlowPaint(6.dp.toPx(), strokePx = 2.6f * t.unit)
-    val glowColor = t.colors.accent.copy(alpha = 0.7f)
     return {
         var i = 0
         while (i < t.spans.size) {
@@ -553,7 +566,6 @@ private fun CacheDrawScope.beaconTrack(t: TrackGeometry): DrawScope.() -> Unit {
             i += 2
         }
         passedClips(t) {
-            glow.path(this, glowColor, wave)
             drawPath(wave, t.colors.accent, style = lit)
         }
     }

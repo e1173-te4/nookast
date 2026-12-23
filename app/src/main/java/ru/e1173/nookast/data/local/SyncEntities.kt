@@ -59,6 +59,17 @@ data class PlaybackProgressEntity(
     val migrated: Boolean = false,
     @ColumnInfo(name = "account_fp")
     val accountFingerprint: String? = null,
+    // --- v14 (BL-064, docs/SYNC.md §3.2): when the last intent was made; only an intent moves it. ---
+    @ColumnInfo(name = "observed_at_epoch_ms")
+    val observedAtEpochMs: Long? = null,
+    /** The same moment on the clock since boot [observedBoot], which nobody can set. */
+    @ColumnInfo(name = "observed_elapsed_ms")
+    val observedElapsedMs: Long? = null,
+    @ColumnInfo(name = "observed_boot")
+    val observedBoot: Int? = null,
+    /** Time played here that the server has not been told yet. */
+    @ColumnInfo(name = "listened_ms", defaultValue = "0")
+    val listenedMs: Long = 0,
 ) {
     init {
         require(episodeId > 0)

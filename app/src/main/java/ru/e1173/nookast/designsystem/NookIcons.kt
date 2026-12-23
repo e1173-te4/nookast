@@ -120,6 +120,32 @@ object NookIcons {
             )
         }.build()
     }
+
+    /** The books' own glass, drawn faint under [Shelf]; likewise under [VolumeBoost]. */
+    val ShelfGlass: ImageVector by lazy {
+        filled(
+            "shelf_glass",
+            "M5.5 5h1.8a1.1 1.1 0 0 1 1.100 1.100V18H4.400V6.100A1.100 1.100 0 0 1 5.500 5z" +
+                "M14.3 8.2l2.4-.7a1 1 0 0 1 1.2.7L20.4 18h-3.9l-2.8-8.6a1 1 0 0 1 .6-1.2z",
+        )
+    }
+    val VolumeGlass: ImageVector by lazy { filled("volume_glass", "M3.5 9.5v5h3.5l5 4v-13l-5 4z") }
+    val MoreDots: ImageVector by lazy {
+        filled(
+            "more_dots",
+            listOf(5f, 12f, 19f).joinToString("") { y -> "M10.2 ${y}a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0z" },
+        )
+    }
+
+    val StartOver: ImageVector by lazy { stroked("start_over", LINE, "M5 6v12", "M19 6.2v11.6L9.500 12z") }
+    val QueueRemove: ImageVector by lazy { stroked("queue_remove", LINE, "M4 6h11", "M4 12h8", "M4 18h11", "M17 15h5") }
+    val Tag: ImageVector by lazy {
+        stroked("tag", LINE, "M3 4.500v6.200a2 2 0 0 0 .6 1.400l8.300 8.300a2 2 0 0 0 2.800 0l5.700-5.700a2 2 0 0 0 0-2.800L12.100 3.600A2 2 0 0 0 10.700 3H4.500A1.500 1.500 0 0 0 3 4.500z", "M7.500 7.500h.01")
+    }
+    val SkipEnds: ImageVector by lazy { stroked("skip_ends", LINE, "M4 6.500v11l7.500-5.500z", "M12.500 6.500v11l7.500-5.500z") }
+
+    /** «Return»: an arrow that turns back. */
+    val TurnBack: ImageVector by lazy { stroked("turn_back", 2.4f, "M9 5L4 10l5 5", "M4 10h10a5 5 0 0 1 0 10h-3") }
     val Grid: ImageVector get() = Library
     val ListView: ImageVector by lazy { stroked("list", LINE, "M3 6h.01", "M3 12h.01", "M3 18h.01", "M8 6h13", "M8 12h13", "M8 18h13") }
     val ListChecks: ImageVector by lazy { stroked("list_checks", LINE, "M3 17l2 2 4-4", "M3 7l2 2 4-4", "M13 6h8", "M13 12h8", "M13 18h8") }
@@ -129,6 +155,19 @@ object NookIcons {
     val SelectAllChecked: ImageVector by lazy { stroked("select_all_checked", LINE, *COPY, "M12 15l2 2 4-4") }
     val CircleDot: ImageVector by lazy { stroked("circle_dot", LINE, "M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20z", "M12 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2z") }
     val Trash: ImageVector by lazy { stroked("trash", LINE, "M3 6h18", "M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6", "M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2") }
+
+    /** «Not going to listen»: books on a shelf, the last one leaning away (DEC-098). */
+    val Shelf: ImageVector by lazy {
+        stroked(
+            "shelf",
+            LINE,
+            "M2.5 18h19M6 18v3M18 18v3",
+            "M5.5 5h1.8a1.1 1.1 0 0 1 1.100 1.100V18H4.400V6.100A1.100 1.100 0 0 1 5.500 5z",
+            "M8.400 9.100A1.100 1.100 0 0 1 9.500 8h1.600a1.100 1.100 0 0 1 1.100 1.100V18H8.400z",
+            "M14.3 8.2l2.4-.7a1 1 0 0 1 1.2.7L20.4 18h-3.9l-2.8-8.6a1 1 0 0 1 .6-1.2z",
+        )
+    }
+    val GripLines: ImageVector by lazy { stroked("grip_lines", 2.2f, "M3.500 9h17", "M3.500 15.500h17") }
     val Grip: ImageVector by lazy {
         ImageVector.Builder("grip", 24.dp, 24.dp, 24f, 24f).apply {
             listOf(9f, 15f).forEach { x -> listOf(5f, 12f, 19f).forEach { y -> fillPath("M${x - 1.25f} ${y}a1.25 1.25 0 1 0 2.5 0a1.25 1.25 0 1 0-2.5 0z") } }

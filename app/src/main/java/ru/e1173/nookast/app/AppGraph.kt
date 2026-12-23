@@ -95,8 +95,11 @@ class AppGraph(context: Context) {
 
     /** The one library refresh for the podcast screen and the background worker (N-04). */
     val libraryRefresher: LibraryRefresher by lazy {
-        LibraryRefresher(database, ArtworkBitmapRepository.get(appContext), quarantined = { syncRepository.quarantined })
+        LibraryRefresher(database, ArtworkBitmapRepository.get(appContext), quarantined = { syncRepository.quarantined }, options = serverOptions)
     }
+
+    /** What the server decides for the app: whether it searches podcasts, which number the tiles show (DEC-095). */
+    val serverOptions: ru.e1173.nookast.data.ServerOptions by lazy { ru.e1173.nookast.data.ServerOptions(appContext) }
 
     /** Episodes stored on the PinePods server and the cleanup of temporary ones (DEC-023). */
     val serverDownloads: ServerDownloads by lazy {

@@ -116,6 +116,7 @@ import ru.e1173.nookast.R
 import ru.e1173.nookast.data.local.PodcastSubscriptionEntity
 import ru.e1173.nookast.data.local.ProgressOutboxEntity
 import ru.e1173.nookast.data.local.QueueListEntry
+import ru.e1173.nookast.data.remote.PodcastCountDisplay
 import ru.e1173.nookast.data.remote.PodcastDetails
 import ru.e1173.nookast.data.remote.PodcastEpisodeProgress
 import ru.e1173.nookast.offline.EpisodeDownloadState
@@ -207,7 +208,7 @@ internal fun selectionAfterLocalCommit(
 internal fun shouldShowPodcastDownloadStatus(state: EpisodeDownloadState): Boolean =
     state == EpisodeDownloadState.DOWNLOADED
 
-private fun Modifier.podcastClickable(
+internal fun Modifier.podcastClickable(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ): Modifier = composed {
@@ -314,6 +315,8 @@ internal fun PodcastScreen(
         val library: @Composable (Modifier, Int?) -> Unit = { paneModifier, highlighted ->
             PodcastLibraryPanel(
                 onOpenSearch = onOpenSearch,
+                searchEnabled = state.searchEnabled,
+                countDisplay = state.podcastCount,
                 podcasts = state.podcasts,
                 // The server's own verdict on a feed, once past its reporting threshold, wins.
                 freshness = state.podcastFreshness + state.serverFeedProblems.filterValues { it.reported }
@@ -445,6 +448,22 @@ internal fun PodcastScreen(
     }
 }
 
+/** A panel for a framed library; without one the screen's own ground shows, and nothing cuts the covers' light. */
+@Composable
+private fun LibraryGround(framed: Boolean, wideMaster: Boolean, modifier: Modifier, shape: androidx.compose.ui.graphics.Shape, content: @Composable () -> Unit) {
+    if (!framed && !wideMaster) {
+        Box(modifier) { content() }
+        return
+    }
+    Surface(
+        modifier = modifier,
+        shape = shape,
+        color = if (wideMaster) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = if (framed) 2.dp else 0.dp,
+        content = content,
+    )
+}
+
 @Composable
 internal fun PodcastLibraryPanel(
     onOpenSearch: (() -> Unit)?,
@@ -463,6 +482,10 @@ internal fun PodcastLibraryPanel(
     onViewModeChanged: (PodcastViewMode) -> Unit,
     onOpenPodcast: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    // The server does not search (0.9.3, BL-067): the same screen only takes a feed link.
+    searchEnabled: Boolean = true,
+    // Which number the tiles show, chosen on the server (0.9.3, BL-066); null: both, as on 0.9.2.
+    countDisplay: PodcastCountDisplay? = null,
     showViewToggle: Boolean,
     framed: Boolean,
     showTitle: Boolean = true,
@@ -525,17 +548,7 @@ internal fun PodcastLibraryPanel(
     } else {
         modifier
     }
-    Surface(
-        modifier = panelModifier,
-        shape = panelShape,
-        color = when {
-            wideMaster -> MaterialTheme.colorScheme.surface
-            framed -> MaterialTheme.colorScheme.surfaceContainer
-            // The screen paints the background, so a wide layout's cover light shows through.
-            else -> Color.Transparent
-        },
-        tonalElevation = if (framed) 2.dp else 0.dp,
-    ) {
+    LibraryGround(framed, wideMaster, panelModifier, panelShape) {
         Column(Modifier.fillMaxSize().padding(top = LocalTopInset.current)) {
             Column(
                 Modifier.fillMaxWidth().padding(
@@ -552,15 +565,10 @@ internal fun PodcastLibraryPanel(
                         modifier = Modifier.heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
+                        ru.e1173.nookast.designsystem.NookScreenTitle(
                             stringResource(R.string.podcasts_title),
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(start = if (framed) 0.dp else 2.dp),
-                            style = ru.e1173.nookast.designsystem.NookType.display.scaled(if (largeControls) 1.12f else 1f),
-                            color = ru.e1173.nookast.designsystem.LocalNookastColors.current.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            Modifier.weight(1f).padding(start = if (framed) 0.dp else 2.dp),
+                            scale = if (largeControls) 1.12f else 1f,
                         )
                         if (LocalOffline.current) OfflineLabel(ru.e1173.nookast.designsystem.NookType.meta, Modifier.padding(end = 8.dp))
                         // A background refresh over a list already shown is quiet (user, 9.11.2026).
@@ -574,8 +582,8 @@ internal fun PodcastLibraryPanel(
                         }
                         if (onOpenSearch != null && !searchInControls) {
                             ru.e1173.nookast.designsystem.NookHeaderDisc(
-                                ru.e1173.nookast.designsystem.NookIcons.Search,
-                                stringResource(R.string.dashboard_search),
+                                if (searchEnabled) ru.e1173.nookast.designsystem.NookIcons.Search else ru.e1173.nookast.designsystem.NookIcons.Plus,
+                                stringResource(if (searchEnabled) R.string.dashboard_search else R.string.search_add_by_link),
                                 onOpenSearch,
                             )
                         }
@@ -639,8 +647,8 @@ internal fun PodcastLibraryPanel(
                             val searchDisc = minOf(controlHeight, PodcastActionHeight * controlScale)
                             Spacer(Modifier.width((8.dp - (controlHeight - searchDisc) / 2).coerceAtLeast(0.dp)))
                             ru.e1173.nookast.designsystem.NookHeaderDisc(
-                                ru.e1173.nookast.designsystem.NookIcons.Search,
-                                stringResource(R.string.dashboard_search),
+                                if (searchEnabled) ru.e1173.nookast.designsystem.NookIcons.Search else ru.e1173.nookast.designsystem.NookIcons.Plus,
+                                stringResource(if (searchEnabled) R.string.dashboard_search else R.string.search_add_by_link),
                                 onOpenSearch,
                                 // Up to 40 dp on the controls' centre line; laid out at their height.
                                 discSize = searchDisc,
@@ -678,8 +686,8 @@ internal fun PodcastLibraryPanel(
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     ru.e1173.nookast.designsystem.NookEmptyState(
                         title = stringResource(R.string.empty_library_title),
-                        message = stringResource(R.string.empty_library_message),
-                        actionLabel = stringResource(R.string.empty_find_podcast),
+                        message = stringResource(if (searchEnabled) R.string.empty_library_message else R.string.empty_library_message_link),
+                        actionLabel = stringResource(if (searchEnabled) R.string.empty_find_podcast else R.string.search_add_by_link),
                         onAction = onOpenSearch,
                     )
                 }
@@ -712,13 +720,14 @@ internal fun PodcastLibraryPanel(
                             columns = GridCells.Fixed(if (maxWidth >= 600.dp) 2 else 1),
                             state = rememberTopScrollingGrid(),
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 3.dp, end = 3.dp, top = 5.dp, bottom = 5.dp + LocalBottomInset.current),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                            contentPadding = PaddingValues(top = 5.dp, bottom = 5.dp + LocalBottomInset.current),
+                            verticalArrangement = Arrangement.spacedBy(ru.e1173.nookast.designsystem.ROW_SPACING),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             gridItems(sorted, key = PodcastSubscriptionEntity::podcastId) { podcast ->
                                 PodcastListItem(
                                     podcast = podcast,
+                                    countDisplay = countDisplay,
                                     freshness = freshness[podcast.podcastId],
                                     selected = podcast.podcastId == selectedPodcastId,
                                     largeControls = largeControls,
@@ -749,11 +758,12 @@ internal fun PodcastLibraryPanel(
                                     bottom = (if (framed) 8.dp else 2.dp) + LocalBottomInset.current,
                                 ),
                                 horizontalArrangement = Arrangement.spacedBy(9.dp),
-                                verticalArrangement = Arrangement.spacedBy(11.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 gridItems(sorted, key = PodcastSubscriptionEntity::podcastId) { podcast ->
                                     PodcastGridItem(
                                         podcast = podcast,
+                                        countDisplay = countDisplay,
                                         coverSize = side,
                                         freshness = freshness[podcast.podcastId],
                                         pressed = podcast.podcastId == pressedPodcastIdForPreview,
@@ -905,131 +915,6 @@ internal fun PodcastViewToggle(
         scale = scale,
     )
 }
-
-@Composable
-private fun PodcastGridItem(
-    podcast: PodcastSubscriptionEntity,
-    coverSize: androidx.compose.ui.unit.Dp,
-    freshness: ru.e1173.nookast.data.PodcastFreshness?,
-    pressed: Boolean,
-    onClick: () -> Unit,
-) {
-    val total = podcast.episodeCount ?: 0
-    val unplayed = (total - podcast.episodesPlayed).coerceAtLeast(0)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(
-                if (pressed) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.46f)
-                else Color.Transparent,
-                ru.e1173.nookast.designsystem.NookShapes.m,
-            )
-            .podcastClickable(onClick = onClick)
-            .padding(bottom = 3.dp),
-    ) {
-            Box {
-            Artwork(
-                url = podcast.artworkUrl,
-                title = podcast.name,
-                downloaded = false,
-                badgeSize = 14.dp,
-                reloadKey = podcast.refreshedAtEpochMs,
-                decodeSize = coverSize,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .nookElevation(ru.e1173.nookast.designsystem.NookElevation.Level1, ru.e1173.nookast.designsystem.NookShapes.mRadius * ARTWORK_CORNER_SCALE),
-            )
-            freshness?.let { FreshnessPill(it, Modifier.align(Alignment.BottomStart).padding(6.dp)) }
-            }
-            Spacer(Modifier.height(5.dp))
-            Text(
-                podcast.name.ifBlank { stringResource(R.string.unknown_podcast) },
-                style = ru.e1173.nookast.designsystem.NookType.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                buildPodcastGridCountLine(total, unplayed),
-                style = ru.e1173.nookast.designsystem.NookType.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-    }
-}
-
-@Composable
-private fun PodcastListItem(
-    podcast: PodcastSubscriptionEntity,
-    freshness: ru.e1173.nookast.data.PodcastFreshness?,
-    selected: Boolean,
-    largeControls: Boolean,
-    pressed: Boolean,
-    onClick: () -> Unit,
-) {
-    val total = podcast.episodeCount ?: 0
-    val unplayed = (total - podcast.episodesPlayed).coerceAtLeast(0)
-    val shape = ru.e1173.nookast.designsystem.NookShapes.m
-    Surface(
-        modifier = Modifier.fillMaxWidth().podcastClickable(onClick = onClick),
-        shape = shape,
-        color = if (pressed) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else if (selected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.82f)
-        } else {
-            Color.Transparent
-        },
-        contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-        else MaterialTheme.colorScheme.onSurface,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Artwork(
-                url = podcast.artworkUrl,
-                title = podcast.name,
-                downloaded = false,
-                badgeSize = 12.dp,
-                reloadKey = podcast.refreshedAtEpochMs,
-                modifier = Modifier.size(if (largeControls) 62.dp else 50.dp),
-            )
-            Column(Modifier.weight(1f)) {
-                Text(
-                    podcast.name.ifBlank { stringResource(R.string.unknown_podcast) },
-                    style = ru.e1173.nookast.designsystem.NookType.body,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                freshness?.let { FreshnessPill(it, Modifier.padding(top = 3.dp)) }
-                Text(
-                    buildPodcastCountLine(total, unplayed),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun buildPodcastCountLine(total: Int, unplayed: Int): String =
-    pluralStringResource(R.plurals.podcast_total_episodes, total, total) + META_SEPARATOR +
-        pluralStringResource(R.plurals.podcast_unplayed_episodes, unplayed, unplayed)
-
-@Composable
-private fun buildPodcastGridCountLine(total: Int, unplayed: Int): String =
-    pluralStringResource(R.plurals.podcast_total_episodes, total, total) + "\n" +
-        pluralStringResource(R.plurals.podcast_unplayed_episodes, unplayed, unplayed)
 
 @Composable
 private fun PodcastDetailsPanel(
@@ -1230,6 +1115,12 @@ private fun PodcastDetailsPanel(
                         )
                     }
                 },
+                onHide = hiding.onHideAll(selectedEpisodeIds)?.let { hide ->
+                    {
+                        hide()
+                        selectedEpisodeIds = emptySet()
+                    }
+                },
             )
         } else {
             Row(
@@ -1299,7 +1190,7 @@ private fun PodcastDetailsPanel(
                 top = LocalTopInset.current + if (showBack) 56.dp else if (largeControls) 18.dp else 12.dp,
                 bottom = (if (showBack) 4.dp else if (largeControls) 18.dp else 12.dp) + LocalBottomInset.current,
             ),
-            verticalArrangement = Arrangement.spacedBy(if (largeControls) 6.dp else 4.dp),
+            verticalArrangement = Arrangement.spacedBy(ru.e1173.nookast.designsystem.ROW_SPACING),
         ) {
             // A phone page keeps this bar on top as glass (below); a wide pane lists it.
             if (selectionMode && !showBack) {
@@ -1314,6 +1205,8 @@ private fun PodcastDetailsPanel(
                     author = author,
                     episodeCount = details?.episodeCount ?: catalog?.episodeCount,
                     episodesPlayed = details?.episodesPlayed ?: catalog?.episodesPlayed,
+                    // An empty list on the very first read only means that the answer is still on its way.
+                    categories = details?.categories?.takeIf { it.isNotEmpty() || !detailsLoading || allEpisodes.isNotEmpty() },
                     showBack = false,
                     actionInProgress = actionInProgress,
                     largeControls = largeControls,
@@ -1391,7 +1284,7 @@ private fun PodcastDetailsPanel(
                     val rowDownloaded = episode.downloaded || downloadState == EpisodeDownloadState.DOWNLOADED
                     EpisodeRow(
                         title = episode.title,
-                        meta = episodeMetaLine(episode.episodeId, episode.title, episode.publishedAt),
+                        date = episodeDateLabel(episode.publishedAt),
                         artworkUrl = episode.artworkUrl.ifBlank { artwork },
                         podcastName = name,
                         durationSeconds = episode.durationSeconds,
@@ -1403,6 +1296,7 @@ private fun PodcastDetailsPanel(
                         playing = episode.episodeId == currentEpisodeId && isPlaying,
                         current = episode.episodeId == currentEpisodeId,
                         hidden = episode.episodeId in hiding.ids,
+                        labels = LocalEpisodeLabels.current[episode.episodeId].orEmpty(),
                         largeControls = largeControls,
                         selected = episode.episodeId in selectedEpisodeIds,
                         selectionMode = selectionMode,
@@ -1454,6 +1348,9 @@ private fun PodcastDetailsPanel(
     }
 }
 
+/** The narrow header has room for two; the player's page lists them all. */
+private const val HERO_CATEGORIES = 2
+
 @Composable
 internal fun PodcastHero(
     name: String,
@@ -1471,6 +1368,8 @@ internal fun PodcastHero(
     onSettings: () -> Unit,
     /** How far the page has scrolled past the top, in pixels: the cover lags at 0.3 (design audit 4.6). */
     coverScroll: () -> Float = { 0f },
+    /** The show's own categories, one quiet line (BL-081): PinePods has no labels for podcasts. Null: not read yet. */
+    categories: List<String>? = emptyList(),
 ) {
     val coverSize = if (largeControls) 148.dp else 118.dp
     val shape = ru.e1173.nookast.designsystem.NookShapes.l
@@ -1506,7 +1405,7 @@ internal fun PodcastHero(
                         .aspectRatio(1f)
                         .graphicsLayer { translationY = coverScroll() * COVER_PARALLAX }
                         .drawBehind {
-                            with(this) { drawCssShadow(coverGlow, 28.dp, 12.dp.toPx() * ARTWORK_CORNER_SCALE, dy = 8.dp) }
+                            with(this) { drawCssShadow(coverGlow, 28.dp, ru.e1173.nookast.designsystem.NookShapes.coverRadius.toPx(), dy = 8.dp) }
                         },
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
@@ -1545,6 +1444,20 @@ internal fun PodcastHero(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                    }
+                    val categoryLine = remember(categories) {
+                        categories.orEmpty().map(String::trim).filter(String::isNotEmpty).distinctBy(String::lowercase)
+                            .take(HERO_CATEGORIES).joinToString(META_SEPARATOR)
+                    }
+                    // Its place is held while the page is read, or the episodes would jump down.
+                    if (categories == null || categoryLine.isNotEmpty()) {
+                        Text(
+                            categoryLine,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(
@@ -1617,6 +1530,7 @@ private fun PodcastSelectionToolbar(
     onAddToQueue: () -> Unit,
     onMarkPlayed: () -> Unit,
     onMarkUnplayed: () -> Unit,
+    onHide: (() -> Unit)?,
 ) {
     val selectAllDescription = stringResource(
         if (allSelected) R.string.podcast_clear_selection else R.string.podcast_select_all,
@@ -1690,6 +1604,19 @@ private fun PodcastSelectionToolbar(
                     onClick = onMarkUnplayed,
                     modifier = Modifier.weight(1f),
                 ) { MarkUnplayedGlyph(Modifier.size(18.dp), actionColor) }
+                if (onHide != null) {
+                    PodcastSelectionAction(
+                        label = stringResource(R.string.podcast_hide_short),
+                        description = stringResource(R.string.podcast_hide_selected),
+                        enabled = enabled,
+                        onClick = onHide,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        androidx.compose.material3.Icon(
+                            ru.e1173.nookast.designsystem.NookIcons.Shelf, null, Modifier.size(18.dp), tint = actionColor,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1720,7 +1647,7 @@ private fun PodcastSelectionAction(
             glyph()
             Text(
                 label,
-                style = ru.e1173.nookast.designsystem.NookType.meta,
+                style = ru.e1173.nookast.designsystem.NookType.navLabel,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 maxLines = 2,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -1956,17 +1883,8 @@ private const val GLOW_SAMPLE_SIDE = 24
  * A dark scrim keeps it readable on any artwork; a missing feed is coral, as the source chip's alarm.
  */
 @Composable
-private fun FreshnessPill(freshness: ru.e1173.nookast.data.PodcastFreshness, modifier: Modifier = Modifier) {
-    val label = stringResource(
-        when (freshness) {
-            ru.e1173.nookast.data.PodcastFreshness.QUIET_HALF_YEAR -> R.string.freshness_half_year
-            ru.e1173.nookast.data.PodcastFreshness.QUIET_YEAR -> R.string.freshness_year
-            ru.e1173.nookast.data.PodcastFreshness.ABANDONED -> R.string.freshness_abandoned
-            ru.e1173.nookast.data.PodcastFreshness.FEED_UNAVAILABLE -> R.string.freshness_feed_unavailable
-            ru.e1173.nookast.data.PodcastFreshness.SERVER_CANNOT_UPDATE -> R.string.freshness_server_cannot_update
-            ru.e1173.nookast.data.PodcastFreshness.ACTIVE -> return
-        },
-    )
+internal fun FreshnessPill(freshness: ru.e1173.nookast.data.PodcastFreshness, modifier: Modifier = Modifier) {
+    val label = freshnessText(freshness) ?: return
     val alarm = freshness == ru.e1173.nookast.data.PodcastFreshness.FEED_UNAVAILABLE
     Text(
         label,
@@ -2130,11 +2048,12 @@ private fun FeedProblemPill(
             onDismissRequest = { explain = false },
             title = { Text(label) },
             text = {
+                val message = feedProblemMessage(problem, readByPhone)
                 Text(
-                    when {
-                        problem.privateAddress -> stringResource(R.string.feed_problem_private_address)
-                        readByPhone -> stringResource(R.string.feed_problem_server_only, stringResource(feedErrorText(problem.kind)))
-                        else -> stringResource(R.string.feed_problem, stringResource(feedErrorText(problem.kind)))
+                    if (message.reason == null) {
+                        stringResource(message.text)
+                    } else {
+                        stringResource(message.text, stringResource(message.reason))
                     },
                 )
             },
@@ -2151,12 +2070,28 @@ private fun FeedProblemPill(
     }
 }
 
+/** What the card explains about a feed problem; [reason] goes into [text] when there is one. */
+internal data class FeedProblemMessage(val text: Int, val reason: Int? = null)
+
+internal fun feedProblemMessage(
+    problem: ru.e1173.nookast.data.remote.ServerFeedProblem,
+    readByPhone: Boolean,
+): FeedProblemMessage = when {
+    // First: the error text of a blocked feed names a private address too, and an administrator can allow it.
+    problem.kind == ru.e1173.nookast.data.remote.ServerFeedError.BLOCKED ->
+        FeedProblemMessage(if (readByPhone) R.string.feed_problem_blocked_server_only else R.string.feed_problem_blocked)
+    problem.privateAddress -> FeedProblemMessage(R.string.feed_problem_private_address)
+    readByPhone -> FeedProblemMessage(R.string.feed_problem_server_only, feedErrorText(problem.kind))
+    else -> FeedProblemMessage(R.string.feed_problem, feedErrorText(problem.kind))
+}
+
 internal fun feedErrorText(kind: ru.e1173.nookast.data.remote.ServerFeedError): Int = when (kind) {
     ru.e1173.nookast.data.remote.ServerFeedError.GONE -> R.string.feed_error_gone
     ru.e1173.nookast.data.remote.ServerFeedError.AUTH -> R.string.feed_error_auth
     ru.e1173.nookast.data.remote.ServerFeedError.NOT_FEED -> R.string.feed_error_not_feed
     ru.e1173.nookast.data.remote.ServerFeedError.UNREACHABLE -> R.string.feed_error_unreachable
     ru.e1173.nookast.data.remote.ServerFeedError.THROTTLED -> R.string.feed_error_throttled
+    ru.e1173.nookast.data.remote.ServerFeedError.BLOCKED -> R.string.feed_error_blocked
     else -> R.string.feed_error_other
 }
 
