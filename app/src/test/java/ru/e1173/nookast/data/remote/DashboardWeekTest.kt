@@ -10,7 +10,6 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -18,7 +17,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import ru.e1173.nookast.auth.AuthSession
 
-/** Where «Your week» takes its days from (BL-072): the history, then the listening journal. */
+/** Where the last seven days on Home come from (BL-072): the history, then the listening journal. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class DashboardWeekTest {
@@ -76,7 +75,6 @@ class DashboardWeekTest {
         history = """{"data":[]}"""
         val legacy = week("2026-12-25T12:00:00", version = "0.9.2")
         assertEquals(List(7) { 0L }, seconds(legacy))
-        assertEquals("", legacy.weekPodcastName)
 
         val journal = week("2026-12-29T12:00:00")
         assertTrue(journal.fromJournal)
@@ -90,10 +88,6 @@ class DashboardWeekTest {
         daily = mapOf("2026-12-26" to 1800)
         val journal = week("2026-12-29T12:00:00")
         assertEquals(listOf(0L, 0L, 0L, 1800L, 0L, 0L, 0L), seconds(journal))
-        assertEquals(3, journal.weeklyCompletedEpisodes)
-        assertEquals("Journal Show", journal.weekPodcastName)
-        assertEquals(7, journal.weekPodcastId)
-        assertEquals(1500L, journal.weekPodcastSeconds)
     }
 
     @Test
@@ -101,14 +95,10 @@ class DashboardWeekTest {
         daily = mapOf("2026-12-28" to 60)
         val before = week("2026-12-28T23:59:59")
         assertFalse(before.fromJournal)
-        assertEquals("Old", before.weekPodcastName)
-        assertEquals(9, before.weeklyCompletedEpisodes)
         assertTrue("user_history" in asked)
 
         val after = week("2026-12-29T00:00:00")
         assertTrue(after.fromJournal)
-        assertEquals("Journal Show", after.weekPodcastName)
-        assertEquals(3, after.weeklyCompletedEpisodes)
         // Only the numbers of the journal: the history and the overview are not asked.
         assertFalse("user_history" in asked)
         assertFalse("home_overview" in asked)
@@ -188,9 +178,7 @@ class DashboardWeekTest {
             "usual_hour":9,"pinepods_seconds":100,"pinepods_since":"2026-10-24"}}"""
         val restored = dashboardSnapshotFromCacheJson(old)
         assertNotNull(restored)
-        assertEquals("One", restored!!.analytics.weekPodcastName)
-        assertEquals(30L, restored.analytics.recentDays.single().listenSeconds)
+        assertEquals(30L, restored!!.analytics.recentDays.single().listenSeconds)
         assertFalse(restored.analytics.fromJournal)
-        assertNull(restored.analytics.weekPodcastId)
     }
 }

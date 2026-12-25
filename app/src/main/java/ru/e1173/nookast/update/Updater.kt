@@ -739,6 +739,16 @@ object Updater {
     /** The changes of [tag] as its release said, for «Updated to X». */
     fun notesFor(context: Context, tag: String): String = store(context).getString(KEY_NOTES_PREFIX + tag, "").orEmpty()
 
+    /** The changes of the running version: kept from its update, or the release last read, if it is the same one. */
+    fun installedNotes(context: Context): String {
+        val tag = "v" + BuildConfig.VERSION_NAME
+        return notesFor(context, tag).ifBlank {
+            store(context).getString(KEY_JSON, null)
+                ?.let { json -> runCatching { ReleaseRules.parseLatest(json) }.getOrNull() }
+                ?.takeIf { it.tag == tag }?.body.orEmpty()
+        }
+    }
+
     /**
      * The version to greet once after an update, or null. The first run of the app only remembers
      * its version: nothing was updated.

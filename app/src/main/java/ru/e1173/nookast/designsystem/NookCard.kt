@@ -53,8 +53,14 @@ fun Modifier.nookCard(
         .clip(shape)
         .background(fill)
         // Depth at night (design audit 5.1): a neutral top edge, white 6 % fading out by 35 % of the
-        // height — not the accent, which belongs to the elements near Play (Н5).
-        .then(if (colors.isDark) Modifier.drawWithCache { onDrawBehind { drawRect(NightEdge) } } else Modifier)
+        // height, 70 dp at most — not the accent, which belongs to the elements near Play (Н5).
+        .then(if (colors.isDark) Modifier.drawWithCache {
+                val edge = androidx.compose.ui.graphics.Brush.verticalGradient(
+                    listOf(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.06f), androidx.compose.ui.graphics.Color.Transparent),
+                    endY = minOf(size.height * 0.35f, NIGHT_EDGE.toPx()),
+                )
+                onDrawBehind { drawRect(edge) }
+            } else Modifier)
         .border(1.dp, outline, shape)
         .then(if (light != null) Modifier.currentEpisodeLight(light, lightPlaying) else Modifier)
 }
@@ -71,11 +77,7 @@ fun NookCard(
     Column(modifier.nookCard(selected, radius).padding(contentPadding), content = content)
 }
 
-private val NightEdge = androidx.compose.ui.graphics.Brush.verticalGradient(
-    0f to androidx.compose.ui.graphics.Color.White.copy(alpha = 0.06f),
-    0.35f to androidx.compose.ui.graphics.Color.Transparent,
-    1f to androidx.compose.ui.graphics.Color.Transparent,
-)
+private val NIGHT_EDGE = 70.dp
 
 /**
  * A card set aside but still readable and usable, such as a hidden episode shown on request. The alpha

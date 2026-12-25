@@ -68,6 +68,7 @@ object NookIcons {
     // (Q-11). The bar's tabs have an outline and a filled form (selected).
     private const val LINE = 1.75f
     private const val HOUSE = "M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"
+    private const val HOUSE_WITH_DOOR = "M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2h-4v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8H5a2 2 0 0 1-2-2z"
     private val GRID_CELLS = listOf(
         roundedRect(3f, 3f, 7f, 7f, 1.5f),
         roundedRect(14f, 3f, 7f, 7f, 1.5f),
@@ -85,7 +86,7 @@ object NookIcons {
     private const val RSS_DOT = "M5 18a1 1 0 1 0 0 2a1 1 0 1 0 0-2z"
 
     val Home: ImageVector by lazy { stroked("home", LINE, HOUSE, "M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8") }
-    val HomeFilled: ImageVector by lazy { filled("home_filled", HOUSE) }
+    val HomeFilled: ImageVector by lazy { filled("home_filled", HOUSE_WITH_DOOR) }
     val Library: ImageVector by lazy { stroked("library", LINE, *GRID_CELLS.toTypedArray()) }
     val LibraryFilled: ImageVector by lazy {
         ImageVector.Builder("library_filled", 24.dp, 24.dp, 24f, 24f).apply { GRID_CELLS.forEach { fillPath(it) } }.build()
@@ -154,6 +155,13 @@ object NookIcons {
     val SelectAll: ImageVector by lazy { stroked("select_all", LINE, *COPY) }
     val SelectAllChecked: ImageVector by lazy { stroked("select_all_checked", LINE, *COPY, "M12 15l2 2 4-4") }
     val CircleDot: ImageVector by lazy { stroked("circle_dot", LINE, "M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20z", "M12 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2z") }
+
+    /** Menu glyphs in the thin line of the others; the marks they repeat are drawn heavier for small sizes. */
+    val DownloadLine: ImageVector by lazy { stroked("download_line", LINE, "M12 3v12", "M7 10l5 5 5-5", "M5 20h14") }
+    val CheckLine: ImageVector by lazy { stroked("check_line", LINE, "M20 6L9 17L4 12") }
+    val TurnBackLine: ImageVector by lazy { stroked("turn_back_line", LINE, "M9 5L4 10l5 5", "M4 10h10a5 5 0 0 1 0 10h-3") }
+    val ArrowUp: ImageVector by lazy { stroked("arrow_up", LINE, "M12 19.5v-15", "M5.5 11L12 4.500l6.500 6.500") }
+    val ArrowDown: ImageVector by lazy { stroked("arrow_down", LINE, "M12 4.500v15", "M5.500 13l6.500 6.500 6.500-6.500") }
     val Trash: ImageVector by lazy { stroked("trash", LINE, "M3 6h18", "M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6", "M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2") }
 
     /** «Not going to listen»: books on a shelf, the last one leaning away (DEC-098). */
@@ -187,6 +195,9 @@ object NookIcons {
         stroked("wifi", LINE, "M12 20h.01", "M2 8.82a15 15 0 0 1 20 0", "M5 12.86a10 10 0 0 1 14 0", "M8.5 16.43a5 5 0 0 1 7 0")
     }
     val Activity: ImageVector by lazy { stroked("activity", LINE, "M22 12h-4l-3 9L9 3l-3 9H2") }
+
+    /** «Do nothing» (the swipe menu, DEC-105). */
+    val Ban: ImageVector by lazy { stroked("ban", LINE, "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z", "M5.7 5.7l12.6 12.6") }
     val Info: ImageVector by lazy { stroked("info", LINE, "M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20z", "M12 16v-4", "M12 8h.01") }
     val Refresh: ImageVector by lazy { stroked("refresh", LINE, "M21 12a9 9 0 1 1-2.64-6.36", "M21 3v6h-6") }
 

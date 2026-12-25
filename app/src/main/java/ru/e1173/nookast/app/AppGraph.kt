@@ -35,6 +35,8 @@ class AppGraph(context: Context) {
 
     val controlJournal: ControlJournal by lazy { ControlJournal(appContext) }
 
+    val signalJournal: ControlJournal by lazy { ControlJournal(appContext, "signals") }
+
     val legacyMetadataBroadcast: LegacyMetadataBroadcast by lazy {
         LegacyMetadataBroadcast(appContext, controlJournal)
     }
@@ -183,6 +185,23 @@ class AppGraph(context: Context) {
         session.load()?.let { podcastSkips.get(ru.e1173.nookast.core.sync.AccountIdentity.of(it).fingerprint, podcastId) }
             ?: ru.e1173.nookast.player.PodcastSkip()
 
+    /** Where «Add to Up Next» puts an episode: PinePods 0.9.3 keeps it, the app adds by its copy (BL-006). */
+    val queueAddPosition: ru.e1173.nookast.player.QueueAddPositionStore by lazy { ru.e1173.nookast.player.QueueAddPositionStore(appContext) }
+
+    val queueAddPositionSync: ru.e1173.nookast.player.QueueAddPositionSync by lazy {
+        ru.e1173.nookast.player.QueueAddPositionSync(queueAddPosition, PinePodsSyncApi(networkValidated = { syncScheduler.networkValidated() }))
+    }
+
+    /** The settings that go past the outbox, after a pass of the engine. Blocks on the network. */
+    suspend fun syncServerSettings(session: ru.e1173.nookast.auth.AuthSession) {
+        podcastSkipSync.deliver(session)
+        queueAddPositionSync.sync(session, syncRepository.serverVersion())
+    }
+
+    /** Whether one of these settings still waits for the server. */
+    fun serverSettingsPending(session: ru.e1173.nookast.auth.AuthSession): Boolean =
+        podcastSkipSync.hasPending(session) || queueAddPositionSync.hasPending(session)
+
     /** «Undo» for the last thing done in any list. */
     val undoNotices = ru.e1173.nookast.ui.UndoNotices()
 
@@ -191,10 +210,10 @@ class AppGraph(context: Context) {
             appContext,
             syncEngine,
             syncRepository,
-            otherPending = { session.load()?.let(podcastSkipSync::hasPending) == true },
+            otherPending = { session.load()?.let(::serverSettingsPending) == true },
             onError = { place, error -> syncErrors.record(place, error) },
         ) {
-            session.load()?.let(podcastSkipSync::deliver)
+            session.load()?.let { syncServerSettings(it) }
             serverDownloads.refreshIfStale()
             serverDownloads.cleanupPlayed { episodeId, markCounter ->
                 val progress = database.syncV8Dao().progress(episodeId)

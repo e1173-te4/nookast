@@ -39,6 +39,26 @@ class QueueDragPolicyTest {
     }
 
     @Test
+    fun aRowIsPassedWhenItsEdgeCrossesTheCentre() {
+        assertEquals(3, queueDragTargetIndex(240f, targets, currentIndex = 3, halfHeight = 50f))
+        assertEquals(4, queueDragTargetIndex(255f, targets, currentIndex = 3, halfHeight = 50f))
+        // After the swap the neighbour lies a row higher, so the same place does not swap back.
+        val after = listOf(QueueDragTarget(3, 200f), QueueDragTarget(4, 300f))
+        assertEquals(4, queueDragTargetIndex(255f, after, currentIndex = 4, halfHeight = 50f))
+    }
+
+    @Test
+    fun aTremblingFingerDoesNotSwapBack() {
+        val before = listOf(QueueDragTarget(3, 200f), QueueDragTarget(4, 300f))
+        assertEquals(3, queueDragTargetIndex(255f, before, currentIndex = 3, halfHeight = 50f, slack = 6f))
+        assertEquals(4, queueDragTargetIndex(257f, before, currentIndex = 3, halfHeight = 50f, slack = 6f))
+        // The neighbour lies a row higher now: a few pixels back change nothing, a real way back does.
+        val after = listOf(QueueDragTarget(3, 200f), QueueDragTarget(4, 300f))
+        assertEquals(4, queueDragTargetIndex(245f, after, currentIndex = 4, halfHeight = 50f, slack = 6f))
+        assertEquals(3, queueDragTargetIndex(243f, after, currentIndex = 4, halfHeight = 50f, slack = 6f))
+    }
+
+    @Test
     fun missingLayoutKeepsCurrentIndex() {
         assertEquals(3, queueDragTargetIndex(250f, emptyList(), currentIndex = 3))
     }

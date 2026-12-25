@@ -18,6 +18,7 @@ import ru.e1173.nookast.auth.AuthSession
 import ru.e1173.nookast.core.errors.bestEffort
 import ru.e1173.nookast.core.session.SessionRepository
 import ru.e1173.nookast.data.remote.ArtworkUrlResolver
+import ru.e1173.nookast.diagnostics.PerfCounters
 
 /** PinePods-first artwork loading with RSS fallback and a bounded process-safe disk cache. */
 class ArtworkBitmapRepository internal constructor(
@@ -33,45 +34,66 @@ class ArtworkBitmapRepository internal constructor(
      * fetched again for [FAILED_RETRY_MS]; a stale file is better than a blank cover offline.
      *
      * Covers shown at up to [THUMBNAIL_PX] come as the server's thumbnail (BL-065), kept next to the
-     * original under a key of its own. An original already here serves any size, and without the
-     * network a large cover makes do with the thumbnail.
+     * original under a key of its own. A server that does not make thumbnails (PinePods 0.9.2) sends
+     * the original, which stays under the thumbnail's key so it is not asked for again. Without the
+     * network either file serves any size.
      */
     fun cachedFile(rawUrl: String, maxPx: Int = Int.MAX_VALUE): File? {
         if (rawUrl.isBlank()) return null
         val session = currentSession()
         freshFile(rawUrl, session, thumbnail = maxPx <= THUMBNAIL_PX)?.let { return it }
-        return listOf(originalFile(rawUrl, session), thumbnailFile(rawUrl, session))
+        val saved = listOf(originalFile(rawUrl, session), thumbnailFile(rawUrl, session))
+        return (if (maxPx <= THUMBNAIL_PX) saved.asReversed() else saved)
             .firstOrNull { it.isFile && it.length() in 1..MAX_ARTWORK_BYTES }
     }
 
     /** Whether a large cover came from the original, not from a thumbnail that stood in for it. */
-    fun hasOriginal(rawUrl: String): Boolean = originalFile(rawUrl, currentSession()).isFile
+    fun hasOriginal(rawUrl: String): Boolean {
+        val session = currentSession()
+        return originalFile(rawUrl, session).isFile || isFullSize(thumbnailFile(rawUrl, session))
+    }
 
     /** A decoded cover for the media session's content provider (head units), at most [maxPx]. */
     fun load(rawUrl: String, maxPx: Int = MAX_ARTWORK_DIMENSION): Bitmap? = cachedFile(rawUrl)?.let { decodeFile(it, maxPx) }
 
     /**
-     * Whether [rawUrl] yields a decodable image, without decoding pixels: only the bounds are
-     * read. Catalog refreshes use it to choose podcast artwork; decoding full bitmaps there held
-     * up to four 16 MB images at once and starved the UI of memory (startup freeze on APK-1).
-     * The bytes are still cached on disk for the later real load.
+     * Whether [rawUrl] yields a decodable image, without keeping any pixels. Catalog refreshes use it
+     * to choose podcast artwork and fill the disk cache; decoding full bitmaps there held up to four
+     * 16 MB images at once and starved the UI of memory (startup freeze on APK-1). It asks for the
+     * thumbnail, which is what the lists show (BL-102).
      */
     fun isUsable(rawUrl: String): Boolean {
         if (rawUrl.isBlank()) return false
-        return freshFile(rawUrl, currentSession(), thumbnail = false) != null
+        return freshFile(rawUrl, currentSession(), thumbnail = true) != null
     }
 
-    /** A checked file younger than a week, fetched when there is none; null when no source gives an image. */
+    /** A file younger than a week, fetched when there is none; null when no source gives an image. */
     private fun freshFile(rawUrl: String, session: AuthSession?, thumbnail: Boolean): File? {
         val original = originalFile(rawUrl, session)
-        val small = thumbnailFile(rawUrl, session)
+        val destination = if (thumbnail) thumbnailFile(rawUrl, session) else original
         // One lock and one failure memory per cover: both sizes come from the same sources.
         val cacheKey = original.name
         val lock = keyLocks.getOrPut(cacheKey) { Any() }
         return try {
             synchronized(lock) {
-                (if (thumbnail) listOf(small, original) else listOf(original)).firstOrNull(::isFresh)
-                    ?.let { return@synchronized it }
+                val checkStart = System.nanoTime()
+                val fresh = isFresh(destination)
+                PerfCounters.coverCheckNs.addAndGet(System.nanoTime() - checkStart)
+                if (fresh) {
+                    PerfCounters.coverDisk.incrementAndGet()
+                    return@synchronized destination
+                }
+                // The other size is here already. Asking for this one would cost ten seconds of an empty cover
+                // each time the server itself cannot reach the host (PinePods answers 502 only then).
+                val ready = if (thumbnail) {
+                    shrink(original, destination)
+                } else {
+                    thumbnailFile(rawUrl, session).takeIf { isFresh(it) && isFullSize(it) }
+                }
+                if (ready != null) {
+                    PerfCounters.coverDisk.incrementAndGet()
+                    return@synchronized ready
+                }
                 val failedAt = failedFetches[cacheKey]
                 if (failedAt != null && SystemClock.elapsedRealtime() - failedAt < FAILED_RETRY_MS) {
                     return@synchronized null
@@ -88,8 +110,8 @@ class ArtworkBitmapRepository internal constructor(
                     return@synchronized null
                 }
                 failedFetches.remove(cacheKey)
-                // Wider than asked for: the original, from PinePods 0.9.2 or from the feed itself.
-                val destination = if (thumbnail && probed.value.first <= THUMBNAIL_PX) small else original
+                PerfCounters.coverNetwork.incrementAndGet()
+                if (probed.value.first > PerfCounters.LARGE_SOURCE_PX) PerfCounters.coverLarge.incrementAndGet()
                 writeCacheAtomically(destination, probed.bytes)
                 pruneCache()
                 destination
@@ -99,10 +121,29 @@ class ArtworkBitmapRepository internal constructor(
         }
     }
 
+    /** Presence, length and age only: the image was checked whole before it was written. */
     private fun isFresh(file: File): Boolean =
         System.currentTimeMillis() - file.lastModified() <= FRESH_CACHE_MS &&
-            file.isFile && file.length() in 1..MAX_ARTWORK_BYTES &&
-            runCatching { imageBounds(file.readBytes()) }.getOrNull() != null
+            file.isFile && file.length() in 1..MAX_ARTWORK_BYTES
+
+    /** The original kept under the thumbnail's key: the feed's own host or PinePods 0.9.2 sent it. The server bounds the width only. */
+    private fun isFullSize(file: File): Boolean = file.isFile &&
+        runCatching { imageBounds(file.readBytes()) }.getOrNull()?.let { it.first > THUMBNAIL_PX } == true
+
+    /** The thumbnail made here from a fresh [original], as old as it; the original itself when it cannot be written, null without one. */
+    private fun shrink(original: File, destination: File): File? {
+        if (!isFresh(original)) return null
+        val modifiedAt = original.lastModified()
+        val small = decodeFile(original, THUMBNAIL_PX) ?: return null
+        val bytes = ByteArrayOutputStream().also {
+            small.compress(if (small.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, SHRUNK_QUALITY, it)
+        }.toByteArray()
+        writeCacheAtomically(destination, bytes)
+        // Before the date: pruning drops the oldest files first.
+        pruneCache()
+        destination.setLastModified(modifiedAt)
+        return destination.takeIf(::isFresh) ?: original.takeIf(::isFresh)
+    }
 
     private fun <T> fetchFirstDecodable(
         rawUrl: String,
@@ -216,6 +257,7 @@ class ArtworkBitmapRepository internal constructor(
 
         // One thumbnail size for all rows and tiles: one of the widths the server makes (0.9.3, proxy.rs).
         internal const val THUMBNAIL_PX = 512
+        private const val SHRUNK_QUALITY = 90
         private const val MAX_ARTWORK_BYTES = 16L * 1024L * 1024L
         private const val MAX_DISK_CACHE_BYTES = 96L * 1024L * 1024L
         private const val MIN_MEMORY_CACHE_KB = 32 * 1_024

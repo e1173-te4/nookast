@@ -63,18 +63,20 @@ fun NookSlider(
     modifier: Modifier = Modifier,
     onValueChangeFinished: (() -> Unit)? = null,
     enabled: Boolean = true,
+    /** Stops between the ends, for a value that is counted: the finger, the arrow keys and the tick go stop by stop. */
+    steps: Int = 0,
 ) {
     val colors = LocalNookastColors.current
     val haptics = rememberNookHaptics()
     // A tick per twentieth of the range (design audit 4.4: the slider's step).
     val stepOf = { v: Float -> (((v - valueRange.start) / (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f)) * SLIDER_TICKS).toInt() }
-    val state = remember(valueRange) { SliderState(value, trackRange = valueRange) }
+    val state = remember(valueRange, steps) { SliderState(value, steps = steps, trackRange = valueRange) }
     // The caller owns the value; the state only carries it to the track.
     state.value = value
     Slider(
         state = state,
         onValueChange = { next ->
-            if (stepOf(next) != stepOf(value)) haptics.tick()
+            if (if (steps > 0) next != value else stepOf(next) != stepOf(value)) haptics.tick()
             onValueChange(next)
         },
         modifier = modifier,

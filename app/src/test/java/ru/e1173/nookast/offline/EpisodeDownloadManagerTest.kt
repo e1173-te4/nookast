@@ -167,6 +167,67 @@ class EpisodeDownloadManagerTest {
     }
 
     @Test
+    fun `deleting all downloads keeps the open episode and its file`() {
+        listOf(7, 8, -9).forEach { id ->
+            downloads.enqueue(entry(id))
+            work.jobs.getValue(id).finish(episodeId = id)
+        }
+        assertEquals(RemovableDownloads(2, 20, keepsOpen = true), downloads.removable(openEpisodeId = 7))
+
+        assertEquals(setOf(8, -9), downloads.removeAllButOpen { 7 }.toSet())
+
+        assertNotNull(downloads.localUriIfReady(7))
+        assertEquals(listOf(7), downloads.completedEpisodes().map { it.episodeId })
+        assertEquals(RemovableDownloads(0, 0, keepsOpen = true), downloads.removable(openEpisodeId = 7))
+    }
+
+    @Test
+    fun `deleting all downloads stops the running ones and removes their parts`() {
+        downloads.enqueue(entry(7))
+        downloads.enqueue(entry(8))
+        val parts = listOf(7, 8).map { id ->
+            val file = work.jobs.getValue(id).destination
+            file.parentFile!!.mkdirs()
+            EpisodeTransfer.partOf(file).apply { writeBytes(ByteArray(3)) }
+        }
+        assertEquals(RemovableDownloads(1, 3, keepsOpen = true), downloads.removable(openEpisodeId = 7))
+
+        downloads.removeAllButOpen { 7 }
+
+        assertEquals(listOf(true, false), parts.map { it.exists() })
+        assertEquals(setOf(7), work.jobs.keys)
+        assertEquals(EpisodeDownloadState.QUEUED, downloads.state(7))
+        assertEquals(EpisodeDownloadState.NOT_DOWNLOADED, downloads.state(8))
+    }
+
+    @Test
+    fun `the player's fill of the open episode survives, another one goes`() {
+        val open = downloads.beginCacheFill(7, Uri.parse("https://host.example/7.mp3"), "Episode", "Podcast", "")!!
+        downloads.beginCacheFill(8, Uri.parse("https://host.example/8.mp3"), "Episode", "Podcast", "")
+        downloads.removeAllButOpen { 7 }
+        open.writeBytes(ByteArray(10))
+        downloads.completeInApp(7, open, 10)
+        assertEquals(EpisodeDownloadState.DOWNLOADED, downloads.state(7))
+        assertEquals(EpisodeDownloadState.NOT_DOWNLOADED, downloads.state(8))
+    }
+
+    @Test
+    fun `an episode opened while the others are being deleted stays`() {
+        listOf(7, 8).forEach { id ->
+            downloads.enqueue(entry(id))
+            work.jobs.getValue(id).finish(episodeId = id)
+        }
+        var open: Int? = null
+        // Whichever goes first, the listener opens the other one right after it.
+        downloads.removeAllButOpen {
+            open ?: null.also { open = listOf(7, 8).firstOrNull { id -> downloads.localUriIfReady(id) == null }?.let { 15 - it } }
+            open
+        }
+        assertEquals(1, downloads.completedEpisodes().size)
+        assertEquals(open, downloads.completedEpisodes().single().episodeId)
+    }
+
+    @Test
     fun `sign-out removes files, parts and records`() {
         downloads.enqueue(entry())
         val job = work.jobs.getValue(7)

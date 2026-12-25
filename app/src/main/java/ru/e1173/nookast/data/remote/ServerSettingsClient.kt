@@ -19,8 +19,6 @@ import ru.e1173.nookast.core.network.HttpClients
 data class ServerSettings(
     val autoCompleteSeconds: Int,
     val timezone: String,
-    val hourPref: Int,
-    val dateFormat: String,
 )
 
 /**
@@ -46,14 +44,6 @@ class ServerSettingsClient(
 
     fun setTimezone(session: AuthSession, timezone: String) {
         call(session, "PUT", "/api/data/update_timezone", body(session).put("timezone", timezone))
-    }
-
-    fun setHourPref(session: AuthSession, hourPref: Int) {
-        call(session, "PUT", "/api/data/update_time_format", body(session).put("hour_pref", hourPref))
-    }
-
-    fun setDateFormat(session: AuthSession, dateFormat: String) {
-        call(session, "PUT", "/api/data/update_date_format", body(session).put("date_format", dateFormat))
     }
 
     private fun body(session: AuthSession) = JSONObject().put("user_id", session.userId)
@@ -90,6 +80,4 @@ fun parseServerSettings(complete: JSONObject, time: JSONObject): ServerSettings 
     ServerSettings(
         autoCompleteSeconds = complete.optInt("auto_complete_seconds", 0).coerceAtLeast(0),
         timezone = time.optString("timezone").ifBlank { "UTC" },
-        hourPref = if (time.optInt("hour_pref", 24) == 12) 12 else 24,
-        dateFormat = time.optString("date_format").ifBlank { "ISO" },
     )

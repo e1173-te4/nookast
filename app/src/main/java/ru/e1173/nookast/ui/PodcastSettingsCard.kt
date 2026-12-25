@@ -1,56 +1,42 @@
 package ru.e1173.nookast.ui
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import ru.e1173.nookast.R
-import ru.e1173.nookast.designsystem.LocalNookastColors
+import ru.e1173.nookast.designsystem.LocalLargeRows
+import ru.e1173.nookast.designsystem.NookActionRow
 import ru.e1173.nookast.designsystem.NookBottomCard
 import ru.e1173.nookast.designsystem.NookButton
 import ru.e1173.nookast.designsystem.NookButtonVariant
-import ru.e1173.nookast.designsystem.NookIcons
-import ru.e1173.nookast.designsystem.NookRowDivider
-import ru.e1173.nookast.designsystem.NookShapes
-import ru.e1173.nookast.designsystem.NookStepper
-import ru.e1173.nookast.designsystem.NookSwitch
-import ru.e1173.nookast.designsystem.NookType
-import ru.e1173.nookast.designsystem.NookType.scaled
+import ru.e1173.nookast.designsystem.NookChoiceValue
+import ru.e1173.nookast.designsystem.NookNavRow
+import ru.e1173.nookast.designsystem.NookRows
+import ru.e1173.nookast.designsystem.NookSettingRow
+import ru.e1173.nookast.designsystem.NookStepperRow
+import ru.e1173.nookast.designsystem.NookSwitchRow
 import ru.e1173.nookast.designsystem.ScaledAlertDialog
 import ru.e1173.nookast.player.PodcastSettingsModel
 import ru.e1173.nookast.player.PodcastSettingsUi
 import ru.e1173.nookast.player.PodcastSkip
 import ru.e1173.nookast.player.SKIP_STEP_MAX_SECONDS
+import ru.e1173.nookast.player.SoundParameters
 import ru.e1173.nookast.player.nextSkip
 
 /** What the podcast's page does to the subscription itself. */
@@ -127,33 +113,37 @@ internal fun ColumnScope.PodcastSettingsContent(
     actions: PodcastActions?,
     onInInbox: (Boolean) -> Unit = {},
 ) {
-    val colors = LocalNookastColors.current
     var confirmUnsubscribe by remember { mutableStateOf(false) }
-    BoostSlider(ui.volumeDb, scale, onVolume)
-    if (ui.limiterHolding) LimiterLine(scale)
-    NookRowDivider()
-    SkipRow(stringResource(R.string.skip_start), ui.skip.startSeconds, scale) { onSkip(ui.skip.copy(startSeconds = it)) }
-    SkipRow(stringResource(R.string.skip_end), ui.skip.endSeconds, scale) { onSkip(ui.skip.copy(endSeconds = it)) }
-    NookRowDivider()
-    Row(
-        Modifier.cardRow(scale, onDeviceDownloads),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(stringResource(R.string.device_cleanup_podcast), Modifier.weight(1f), style = NookType.rowTitle.scaled(scale), color = colors.textPrimary)
-        Text(
-            stringResource(if (ownDownloads) R.string.podcast_downloads_own else R.string.podcast_downloads_default),
-            style = NookType.bodySmall.scaled(scale),
-            color = if (ownDownloads) colors.accentText else colors.textSecondary,
-        )
-        Icon(NookIcons.ChevronRight, null, Modifier.padding(start = 4.dp * scale).size(16.dp * scale), tint = colors.textSecondary)
+    val density = LocalDensity.current
+    // The card is drawn larger in the car as a whole, and the rows with it.
+    CompositionLocalProvider(LocalDensity provides Density(density.density * scale, density.fontScale), LocalLargeRows provides false) {
+        // The rows bring their own insets: their words stand under the card's title, their lines reach its edge.
+        NookRows(Modifier.outset(start = ROW_START, end = CARD_INSET)) {
+            val louder = stringResource(R.string.sound_volume)
+            NookStepperRow(
+                title = louder,
+                value = boostValue(ui.volumeDb),
+                onStep = { up, _ -> onVolume((ui.volumeDb + if (up) 1 else -1).coerceIn(0, SoundParameters.MAX_VOLUME_DB)) },
+                canDecrease = ui.volumeDb > 0,
+                canIncrease = ui.volumeDb < SoundParameters.MAX_VOLUME_DB,
+                decreaseDescription = stringResource(R.string.skip_less, louder),
+                increaseDescription = stringResource(R.string.skip_more, louder),
+                description = if (ui.limiterHolding) stringResource(R.string.sound_limiter_holding) else null,
+            )
+            SkipRow(stringResource(R.string.skip_start), ui.skip.startSeconds) { onSkip(ui.skip.copy(startSeconds = it)) }
+            SkipRow(stringResource(R.string.skip_end), ui.skip.endSeconds) { onSkip(ui.skip.copy(endSeconds = it)) }
+            ui.inInbox?.let { shown -> NookSwitchRow(stringResource(R.string.podcast_in_inbox), shown, onInInbox) }
+            NookSettingRow(stringResource(R.string.device_cleanup_podcast), null, onClick = onDeviceDownloads) {
+                NookChoiceValue(stringResource(if (ownDownloads) R.string.podcast_downloads_own else R.string.podcast_downloads_default))
+            }
+            if (actions != null) {
+                NookActionRow(stringResource(R.string.podcast_refresh_from_feed), actions.onRefreshFromFeed)
+                NookNavRow(stringResource(R.string.podcast_change_feed_url), actions.onChangeFeedUrl)
+                NookActionRow(stringResource(R.string.podcast_unsubscribe_full), { confirmUnsubscribe = true }, destructive = true)
+            }
+        }
     }
-    ui.inInbox?.let { shown -> InboxRow(shown, scale, onInInbox) }
-    if (actions == null) return
-    NookRowDivider()
-    ActionRow(stringResource(R.string.podcast_change_feed_url), NookIcons.Feed, scale, onClick = actions.onChangeFeedUrl)
-    ActionRow(stringResource(R.string.podcast_refresh_from_feed), NookIcons.Refresh, scale, onClick = actions.onRefreshFromFeed)
-    ActionRow(stringResource(R.string.podcast_unsubscribe_full), NookIcons.Close, scale, MaterialTheme.colorScheme.error) { confirmUnsubscribe = true }
-    if (confirmUnsubscribe) {
+    if (actions != null && confirmUnsubscribe) {
         ScaledAlertDialog(
             onDismissRequest = { confirmUnsubscribe = false },
             title = { Text(stringResource(R.string.podcast_unsubscribe_question, podcastName)) },
@@ -174,56 +164,18 @@ internal fun ColumnScope.PodcastSettingsContent(
     }
 }
 
-/** Whether the podcast's new episodes come to the inbox (PinePods 0.9.3). */
+/** A skip: its value between the steps. */
 @Composable
-private fun InboxRow(shown: Boolean, scale: Float, onChange: (Boolean) -> Unit) {
-    val colors = LocalNookastColors.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(NookShapes.s)
-            .toggleable(shown, role = Role.Switch, onValueChange = onChange)
-            .heightIn(min = 56.dp * scale),
-        horizontalArrangement = Arrangement.spacedBy(16.dp * scale),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.podcast_in_inbox), style = NookType.rowTitle.scaled(scale), color = colors.textPrimary)
-            Text(stringResource(R.string.podcast_in_inbox_hint), style = NookType.bodySmall.scaled(scale), color = colors.textSecondary)
-        }
-        NookSwitch(checked = shown, onCheckedChange = null)
-    }
-}
-
-/** A skip: its name, its value under it, and the steps. */
-@Composable
-private fun SkipRow(title: String, seconds: Int, scale: Float, onChange: (Int) -> Unit) {
-    val colors = LocalNookastColors.current
-    val value = skipLabel(seconds)
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp * scale),
-        horizontalArrangement = Arrangement.spacedBy(16.dp * scale),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = NookType.rowTitle.scaled(scale), color = colors.textPrimary)
-            Text(
-                value,
-                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                style = NookType.bodySmall.scaled(scale),
-                color = if (seconds > 0) colors.accentText else colors.textSecondary,
-            )
-        }
-        NookStepper(
-            onStep = { up, held -> onChange(nextSkip(seconds, up, held)) },
-            canDecrease = seconds > 0,
-            canIncrease = seconds < SKIP_STEP_MAX_SECONDS,
-            decreaseDescription = stringResource(R.string.skip_less, title),
-            increaseDescription = stringResource(R.string.skip_more, title),
-            valueDescription = value,
-            scale = scale,
-        )
-    }
+private fun SkipRow(title: String, seconds: Int, onChange: (Int) -> Unit) {
+    NookStepperRow(
+        title = title,
+        value = skipLabel(seconds),
+        onStep = { up, held -> onChange(nextSkip(seconds, up, held)) },
+        canDecrease = seconds > 0,
+        canIncrease = seconds < SKIP_STEP_MAX_SECONDS,
+        decreaseDescription = stringResource(R.string.skip_less, title),
+        increaseDescription = stringResource(R.string.skip_more, title),
+    )
 }
 
 @Composable
@@ -234,19 +186,12 @@ internal fun skipLabel(seconds: Int): String = when {
     else -> stringResource(R.string.skip_minutes_seconds, seconds / 60, seconds % 60)
 }
 
-@Composable
-private fun ActionRow(text: String, icon: ImageVector, scale: Float, color: Color? = null, onClick: () -> Unit) {
-    val colors = LocalNookastColors.current
-    Row(
-        Modifier.cardRow(scale, onClick),
-        horizontalArrangement = Arrangement.spacedBy(14.dp * scale),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, Modifier.size(20.dp * scale), tint = color ?: colors.accentText)
-        Text(text, style = NookType.body.scaled(scale), color = color ?: colors.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-    }
+/** Lets the rows out of the card's side insets. */
+private fun Modifier.outset(start: Dp, end: Dp) = layout { measurable, constraints ->
+    val out = (start + end).roundToPx()
+    val rows = measurable.measure(constraints.copy(minWidth = constraints.minWidth + out, maxWidth = constraints.maxWidth + out))
+    layout(rows.width - out, rows.height) { rows.placeRelative(-start.roundToPx(), 0) }
 }
 
-@Composable
-private fun Modifier.cardRow(scale: Float, onClick: () -> Unit): Modifier =
-    fillMaxWidth().clip(NookShapes.s).clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp * scale)
+private val ROW_START = 16.dp
+private val CARD_INSET = 20.dp

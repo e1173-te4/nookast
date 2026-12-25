@@ -35,6 +35,12 @@ class PlaybackPreferences(context: Context) {
             .coerceIn(MIN_SEEK_SECONDS, MAX_SEEK_SECONDS)
         set(value) = preferences.edit { putInt(KEY_SEEK_FORWARD_SECONDS, value.coerceIn(MIN_SEEK_SECONDS, MAX_SEEK_SECONDS)) }
 
+    /** How far an episode goes back when it goes on after more than a day; 0 = it does not (BL-120). */
+    var rewindAfterBreakSeconds: Int
+        get() = preferences.getInt(KEY_REWIND_AFTER_BREAK_SECONDS, DEFAULT_REWIND_AFTER_BREAK_SECONDS)
+            .takeIf { it in REWIND_AFTER_BREAK_CHOICES } ?: DEFAULT_REWIND_AFTER_BREAK_SECONDS
+        set(value) = preferences.edit { putInt(KEY_REWIND_AFTER_BREAK_SECONDS, value) }
+
     var playbackStartQueuePosition: QueueInsertionPosition
         get() = QueueInsertionPosition.fromStoredValue(
             preferences.getString(KEY_PLAYBACK_START_QUEUE_POSITION, null),
@@ -42,12 +48,19 @@ class PlaybackPreferences(context: Context) {
         )
         set(value) = preferences.edit { putString(KEY_PLAYBACK_START_QUEUE_POSITION, value.name) }
 
-    var manualQueuePosition: QueueInsertionPosition
+    /**
+     * Where «Add to Up Next» puts an episode. PinePods 0.9.3 keeps it ([QueueAddPositionStore] writes this copy)
+     * and has no place above the episode playing now, so there an earlier «first» means under it (BL-006).
+     */
+    val manualQueuePosition: QueueInsertionPosition
         get() = QueueInsertionPosition.fromStoredValue(
             preferences.getString(KEY_MANUAL_QUEUE_POSITION, null),
             default = QueueInsertionPosition.AFTER_CURRENT,
-        )
-        set(value) = preferences.edit { putString(KEY_MANUAL_QUEUE_POSITION, value.name) }
+        ).let { if (manualQueuePositionOnServer) QueueAddPosition.of(it).local else it }
+
+    /** Whether the server keeps [manualQueuePosition]; an older one leaves it to the app. */
+    val manualQueuePositionOnServer: Boolean
+        get() = preferences.getBoolean(KEY_QUEUE_ADD_SERVED, false)
 
     var queueSwipeStartAction: QueueSwipeAction
         get() = QueueSwipeAction.fromStoredValue(
@@ -88,6 +101,11 @@ class PlaybackPreferences(context: Context) {
     var autoAddStartedEpisodeToQueue: Boolean
         get() = preferences.getBoolean(KEY_AUTO_ADD_STARTED_EPISODE_TO_QUEUE, true)
         set(value) = preferences.edit { putBoolean(KEY_AUTO_ADD_STARTED_EPISODE_TO_QUEUE, value) }
+
+    /** The episode left finished in the player ([FinishedInPlace]), 0 when there is none: it is back after a restart. */
+    var finishedInPlaceId: Int
+        get() = preferences.getInt(KEY_FINISHED_IN_PLACE, 0)
+        set(value) = preferences.edit { putInt(KEY_FINISHED_IN_PLACE, value) }
 
     /** On-device cleanup (DEC-064): delete a download an hour after its episode is played. */
     var deletePlayedDownloads: Boolean
@@ -144,6 +162,8 @@ class PlaybackPreferences(context: Context) {
         const val MAX_AHEAD_CACHE_MB = 128
         const val DEFAULT_SEEK_BACK_SECONDS = 10
         const val DEFAULT_SEEK_FORWARD_SECONDS = 30
+        const val DEFAULT_REWIND_AFTER_BREAK_SECONDS = 30
+        val REWIND_AFTER_BREAK_CHOICES = listOf(0, 15, 30, 60, 120)
         const val MIN_SEEK_SECONDS = 5
         const val MAX_SEEK_SECONDS = 55
         const val DEFAULT_AUTO_MARK_PLAYED_REMAINING_MINUTES = 3
@@ -153,15 +173,18 @@ class PlaybackPreferences(context: Context) {
         fun isSeekPreference(key: String?): Boolean =
             key == KEY_SEEK_BACK_SECONDS || key == KEY_SEEK_FORWARD_SECONDS
 
-        private const val NAME = "playback_preferences"
+        internal const val NAME = "playback_preferences"
         private const val KEY_DOWNLOAD_ON_PLAYBACK = "download_whole_episode_on_playback"
+        private const val KEY_FINISHED_IN_PLACE = "finished_in_place_episode"
         private const val KEY_PREFETCH_ON_MOBILE = "prefetch_on_mobile"
         private const val KEY_AHEAD_CACHE_MB = "ahead_cache_megabytes"
         private const val KEY_SEEK_BACK_SECONDS = "seek_back_seconds"
         private const val KEY_SEEK_FORWARD_SECONDS = "seek_forward_seconds"
+        private const val KEY_REWIND_AFTER_BREAK_SECONDS = "rewind_after_break_seconds"
         private const val KEY_PLAYBACK_START_QUEUE_POSITION =
             "playback_start_queue_position"
-        private const val KEY_MANUAL_QUEUE_POSITION = "manual_queue_position"
+        internal const val KEY_MANUAL_QUEUE_POSITION = "manual_queue_position"
+        internal const val KEY_QUEUE_ADD_SERVED = "${QueueAddPositionStore.PREFIX}served"
         private const val KEY_QUEUE_SWIPE_START_ACTION = "queue_swipe_start_action"
         private const val KEY_QUEUE_SWIPE_END_ACTION = "queue_swipe_end_action"
         private const val KEY_AUTO_MARK_PLAYED_NEAR_END_ENABLED =

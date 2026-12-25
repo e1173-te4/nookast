@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ru.e1173.nookast.R
 import ru.e1173.nookast.core.sync.HiddenEpisodes
+import ru.e1173.nookast.designsystem.NookIcons
 import ru.e1173.nookast.designsystem.nookDimmed
 
 /**
@@ -83,26 +84,29 @@ internal fun <T> List<T>.takeOrdinary(count: Int, hidden: Set<Int>, id: (T) -> I
 @Composable
 internal fun rememberShowHidden(key: Any?) = rememberSaveable(key) { mutableStateOf(false) }
 
-/** The «⋯» of a list: «Show hidden» while it hides something, and [more]. Takes no room without either. */
+/**
+ * The «⋯» of a list: switches for what it leaves out (user, 24.12.2026), then [more]. [hidePlayed] is null where
+ * the list has its own button for it. Takes no room when there is nothing to show.
+ */
 @Composable
 internal fun ListMoreMenu(
     hasHidden: Boolean,
     showHidden: Boolean,
     scale: Float,
     width: Dp = 48.dp,
+    hidePlayed: Boolean? = null,
+    onHidePlayed: (Boolean) -> Unit = {},
     more: List<EpisodeMenuItem> = emptyList(),
     onShowHidden: (Boolean) -> Unit,
 ) {
-    if (!hasHidden && more.isEmpty()) return
+    if (!hasHidden && hidePlayed == null && more.isEmpty()) return
     EpisodeMoreButton(
         buildList {
+            hidePlayed?.let { on ->
+                add(EpisodeMenuItem(stringResource(R.string.podcast_hide_played), NookIcons.ListChecks, { onHidePlayed(!on) }, checked = on))
+            }
             if (hasHidden) {
-                add(
-                    EpisodeMenuItem(
-                        stringResource(if (showHidden) R.string.hidden_episodes_conceal else R.string.hidden_episodes_show),
-                        onClick = { onShowHidden(!showHidden) },
-                    ),
-                )
+                add(EpisodeMenuItem(stringResource(R.string.hidden_episodes_hide), NookIcons.Shelf, { onShowHidden(!showHidden) }, checked = !showHidden))
             }
             addAll(more)
         },

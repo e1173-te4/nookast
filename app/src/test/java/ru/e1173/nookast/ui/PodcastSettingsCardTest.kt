@@ -16,6 +16,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.filterToOne
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -125,9 +129,9 @@ class PodcastSettingsCardTest {
     @Test
     fun `unsubscribing asks first`() {
         showCard()
-        compose.onNodeWithText("Unsubscribe from podcast").performClick()
+        compose.onNodeWithText("Unsubscribe").performClick()
         compose.runOnIdle { assertEquals(0, unsubscribed) }
-        compose.onNode(hasText("Unsubscribe")).performClick()
+        compose.onAllNodes(hasText("Unsubscribe") and hasClickAction()).filterToOne(hasAnyAncestor(isDialog())).performClick()
         compose.runOnIdle { assertEquals(1, unsubscribed) }
     }
 
@@ -165,10 +169,10 @@ class PodcastSettingsCardTest {
     @Test
     fun `the inbox switch is there only with an answer and turns over`() {
         showCard()
-        compose.onAllNodes(androidx.compose.ui.test.hasText("Show in the inbox")).assertCountEquals(0)
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Show in Inbox")).assertCountEquals(0)
         ui = ui.copy(inInbox = true)
         compose.waitForIdle()
-        compose.onNode(androidx.compose.ui.test.hasText("Show in the inbox")).assertIsOn().performClick()
+        compose.onNode(androidx.compose.ui.test.hasText("Show in Inbox")).assertIsOn().performClick()
         assertEquals(false, ui.inInbox)
     }
 }

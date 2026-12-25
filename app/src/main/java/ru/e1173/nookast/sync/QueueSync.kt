@@ -14,9 +14,10 @@ sealed interface QueueMutation {
         override val operationId: String,
     ) : QueueMutation
 
+    /** [above]: the rows over its new place as the user saw them, top first. The queue may have changed since. */
     data class Move(
         val episodeId: Int,
-        val destinationIndex: Int,
+        val above: List<Int>,
         override val operationId: String,
     ) : QueueMutation
 

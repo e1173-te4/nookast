@@ -1,5 +1,6 @@
 package ru.e1173.nookast.ui
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -24,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
@@ -41,6 +43,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
+import kotlin.random.Random
 
 /** A screen of the app (plan 5.1): what the back stack holds. */
 internal sealed interface Route {
@@ -265,28 +268,32 @@ internal fun AppNavHost(
     content: @Composable (Route) -> Unit,
 ) {
     val tabStates = rememberSaveableStateHolder()
+    val visit = rememberTabVisit(navigator.tab)
     Box(Modifier.fillMaxSize()) {
         // The base colour lies under the screens in the same source, so the bars blur it too.
         GlassBase(hazeState)
         Box(Modifier.fillMaxSize().hazeSource(hazeState).glassEdgeFade(top = 0.dp, bottom = GlassEdgeFade)) {
-        tabStates.SaveableStateProvider(navigator.tab.name) {
-            NavDisplay(
-                backStack = navigator.stack(),
-                onBack = { navigator.pop() },
-                entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator()),
-                transitionSpec = { routeTransition(push = true, tabSwitch = navigator.tabSwitch) },
-                popTransitionSpec = { routeTransition(push = false, tabSwitch = false) },
-                predictivePopTransitionSpec = { routeTransition(push = false, tabSwitch = false) },
-                entryProvider = { route ->
-                    NavEntry(route, contentKey = contentKey(route)) {
-                        // Only the tab's root answers a re-tap with a scroll to the top.
-                        val signal = if (route == navigator.tab.rootRoute()) navigator.scrollToTop else 0
-                        CompositionLocalProvider(LocalScrollToTop provides signal) {
-                            RouteFrameBox(frame(route)) { content(route) }
+        // Around the display: an entry keeps the values its content was made with.
+        CompositionLocalProvider(LocalTabVisit provides visit) {
+            tabStates.SaveableStateProvider(navigator.tab.name) {
+                NavDisplay(
+                    backStack = navigator.stack(),
+                    onBack = { navigator.pop() },
+                    entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator()),
+                    transitionSpec = { routeTransition(push = true, tabSwitch = navigator.tabSwitch) },
+                    popTransitionSpec = { routeTransition(push = false, tabSwitch = false) },
+                    predictivePopTransitionSpec = { routeTransition(push = false, tabSwitch = false) },
+                    entryProvider = { route ->
+                        NavEntry(route, contentKey = contentKey(route)) {
+                            // Only the tab's root answers a re-tap with a scroll to the top.
+                            val signal = if (route == navigator.tab.rootRoute()) navigator.scrollToTop else 0
+                            CompositionLocalProvider(LocalScrollToTop provides signal) {
+                                RouteFrameBox(frame(route)) { content(route) }
+                            }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
         }
         }
     }
@@ -331,6 +338,20 @@ private fun RouteFrameBox(frame: RouteFrame, content: @Composable () -> Unit) {
 
 /** Counts re-taps of the shown tab at its root (see [AppNavigator.scrollToTop]); 0 elsewhere. */
 internal val LocalScrollToTop = compositionLocalOf { 0 }
+
+/** A number of this visit to a tab: what is picked at random stays while a page lies over the tab or the screen turns. */
+internal val LocalTabVisit = compositionLocalOf { 0 }
+
+/** Another tab, or the app coming back to the screen, is another visit. */
+@Composable
+internal fun rememberTabVisit(tab: Any): Int {
+    val activity = LocalActivity.current
+    var opening by rememberSaveable { mutableIntStateOf(Random.nextInt()) }
+    LifecycleStartEffect(Unit) { onStopOrDispose { if (activity?.isChangingConfigurations != true) opening = Random.nextInt() } }
+    // Made together with the tab, so nothing changes once the tab is on screen.
+    val turn = rememberSaveable(tab) { Random.nextInt() }
+    return opening + turn
+}
 
 /** Runs [scroll] each time the shown tab is tapped again at its root, not on the first show. */
 @Composable

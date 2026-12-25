@@ -1,6 +1,8 @@
 package ru.e1173.nookast.designsystem
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +26,13 @@ fun Modifier.focusRing(shape: Shape, color: Color = LocalNookastColors.current.a
     val accent = color
     return onFocusChanged { focused = it.isFocused || it.hasFocus }
         .then(if (focused) Modifier.border(2.5.dp, accent, shape) else Modifier)
+}
+
+/** The same ring for a touch area larger than what is drawn: placed after the padding, it follows the clickable's own [source]. */
+@Composable
+fun Modifier.focusRing(source: InteractionSource, shape: Shape, color: Color = LocalNookastColors.current.accent): Modifier {
+    val focused by source.collectIsFocusedAsState()
+    return then(if (focused) Modifier.border(2.5.dp, color, shape) else Modifier)
 }
 
 /** The dim behind a card that asks for the listener's attention: one strength for all of them. */

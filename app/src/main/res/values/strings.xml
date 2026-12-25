@@ -102,14 +102,12 @@
     <string name="player_error_refused">The source refused to give the file. Check the sign-in or open the episode again later.</string>
     <string name="player_error_unsupported">The device cannot play this file format.</string>
     <string name="player_no_connection">No connection. It will resume by itself.</string>
-    <string name="offline_and_cache">Offline and cache</string>
-    <string name="prefetch_on_mobile">Prepare episodes on mobile data</string>
-    <string name="prefetch_on_mobile_help">When you open an episode, or the next one in Up Next is close, about a minute of it loads ahead so Play starts at once. On Wi-Fi this always happens unless battery saver is on. On mobile data it needs this switch, and Data Saver stops it.</string>
-    <string name="download_on_playback">Download the full episode when playback starts</string>
-    <string name="download_on_playback_help">The episode remains available without a network connection. Playback and the download share a disk cache, so nothing is fetched twice; the rest is filled over Wi-Fi only. Once the file is ready, playback moves to it on a pause or a seek. A day after the episode is played the file is deleted; episodes downloaded by hand stay.</string>
-    <string name="storage_usage">Streaming cache: %1$s · Offline episodes: %2$s</string>
-    <string name="clear_ahead_cache">Clear streaming cache</string>
-    <string name="cache_clear_pending">Cache will be cleared after the player restarts</string>
+    <string name="prefetch_on_mobile">Start of the next one on mobile data</string>
+    <string name="prefetch_on_mobile_help">About a minute, so it starts without a pause</string>
+    <string name="download_on_playback">The episode you are playing</string>
+    <string name="download_on_playback_help">All of it, on Wi-Fi only</string>
+    <string name="clear_ahead_cache">Clear</string>
+    <string name="cache_clear_pending">The cache clears when the player restarts</string>
     <string name="theme_mode">Theme</string>
     <string name="theme_system">Follow system</string>
     <string name="theme_light">Light</string>
@@ -120,10 +118,11 @@
     <string name="crash_report_clip_label">Nookast crash report</string>
     <string name="copy_crash_report">Copy report</string>
     <string name="retry_start">Try again</string>
-    <string name="extended_diagnostics">Extended diagnostics</string>
+    <string name="extended_diagnostics">Check the connection</string>
     <string name="diagnostics_running">Checking…</string>
     <string name="diagnostic_available">%1$s — available, %2$d ms</string>
     <string name="diagnostic_unavailable">%1$s — unavailable</string>
+    <string name="diagnostic_missing">%1$s — answers, but the episode file is gone</string>
     <string name="playback_tab">Player</string>
     <string name="description_tab">About</string>
     <string name="collapse_player">Collapse player</string>
@@ -150,11 +149,14 @@
     <string name="date_day_before_yesterday">2 days ago</string>
     <string name="episode_number_episode">E%1$d</string>
     <string name="episode_number_season">S%1$d</string>
+    <string name="episode_number_words_season_episode">Season %1$d, episode %2$d</string>
+    <string name="episode_number_words_episode">Episode %1$d</string>
+    <string name="episode_number_words_season">Season %1$d</string>
     <string name="open_now_playing">Open player</string>
     <string name="sound_podcast_volume">Volume boost for this podcast</string>
     <string name="boost_open">Adjust</string>
     <string name="boost_close">Back to the buttons</string>
-    <string name="sound_volume">Volume boost</string>
+    <string name="sound_volume">Louder</string>
     <string name="sound_limiter_holding">The limiter is holding the peaks</string>
     <string name="sound_unavailable">Not available for this episode</string>
     <string name="sound_off">Off</string>
@@ -163,8 +165,6 @@
     <string name="chapter_number">Chapter %1$d</string>
     <string name="current_episode">Now playing</string>
     <string name="mark_played">Played</string>
-    <string name="source_rss_host">RSS · %1$s</string>
-    <string name="source_pinepods_copy">PinePods server copy</string>
     <string name="episode_description_title">Description</string>
     <string name="about_podcast">About the podcast</string>
     <string name="description_unavailable">No description is available yet.</string>
@@ -172,60 +172,46 @@
     <string name="podcasts_title">Podcasts</string>
     <string name="home_title">Home</string>
     <string name="settings_title">Settings</string>
-    <string name="settings_player_title">Player and offline</string>
-    <string name="settings_player_description">Seeking, downloads, cache, media keys.</string>
-    <string name="settings_appearance_title">Appearance and display</string>
-    <string name="settings_appearance_description">Theme, colors and interface size.</string>
+    <string name="settings_player_title">Playback</string>
+    <string name="settings_player_description">Skipping and the end of an episode</string>
+    <string name="settings_appearance_title">Appearance</string>
+    <string name="settings_appearance_description">Themes, pictures and sky</string>
     <string name="settings_server_title">Server</string>
-    <string name="settings_server_description">Connection, sync and diagnostics.</string>
-    <string name="settings_seek_intervals">Seek intervals</string>
+    <string name="settings_server_description">Connection and account</string>
+    <string name="settings_seek_intervals">Skip</string>
     <string name="settings_seek_back_title">Back</string>
-    <string name="settings_seek_back_description">This number is shown on the player control.</string>
     <string name="settings_seek_forward_title">Forward</string>
-    <string name="settings_seek_forward_description">Configured independently from seeking back.</string>
+    <string name="settings_after_break">After a break of more than a day</string>
+    <string name="settings_break_rewind_title">Rewind</string>
+    <string name="settings_break_rewind_description">No further back than the start of the chapter</string>
+    <string name="settings_break_rewind_never">Don\'t rewind</string>
     <string name="settings_artwork_tint">Artwork colours</string>
-    <string name="settings_artwork_tint_help">Now Playing is softly lit with the colours of the episode cover.</string>
-    <string name="settings_immersion">Immersion</string>
-    <string name="settings_immersion_help">In the night theme the sky follows the real sun where you are and the accents follow the sky; in Now Playing it takes the colour of the cover. The sun needs your approximate location.</string>
-    <string name="settings_sky_place">Location for the sky</string>
-    <string name="settings_sky_place_off">Don\'t detect</string>
+    <string name="settings_artwork_tint_help">The player\'s background takes its shade</string>
+    <string name="settings_immersion">Sky in the dark theme</string>
+    <string name="settings_sky_place">Find my location</string>
+    <string name="settings_sky_place_off">Don\'t find it</string>
     <string name="settings_sky_place_once">Once</string>
-    <string name="settings_sky_place_auto">Automatically</string>
-    <string name="settings_sky_place_off_help">The skies are off: the app doesn\'t know where you are and assumes no city.</string>
-    <string name="settings_sky_place_once_help">The app reads your location once and keeps a rough point (about 10 km) in its own settings to place the sun. It is sent nowhere. Detect it again with the button when you move.</string>
-    <string name="settings_sky_place_auto_help">The app updates the rough point by itself while it is open, at most every few hours, for when you travel to another city. The point stays in the app\'s settings and is sent nowhere.</string>
-    <string name="settings_sky_place_known">Location detected %1$s</string>
-    <string name="settings_sky_place_unknown">Location not detected yet</string>
-    <string name="settings_sky_place_locating">Detecting…</string>
-    <string name="settings_sky_place_failed">Could not detect the location. Check that location is turned on.</string>
-    <string name="settings_sky_place_denied">Without access to location the skies stay off.</string>
-    <string name="settings_sky_place_detect">Detect now</string>
-    <string name="settings_sky_needs_place">To turn the skies on, choose how to detect the location.</string>
-    <string name="settings_sky_morning">Morning</string>
+    <string name="settings_sky_place_auto">When I travel</string>
+    <string name="settings_sky_place_known">Found on %1$s</string>
+    <string name="settings_sky_place_unknown">Not found yet</string>
+    <string name="settings_sky_place_locating">Finding…</string>
+    <string name="settings_sky_place_failed">Could not find the location. Check that location is turned on, then choose “Once” again.</string>
+    <string name="settings_sky_place_denied">There is no sky without access to location.</string>
+    <string name="settings_sky_morning">Lighter in the morning</string>
     <string name="settings_sky_white_nights">White nights</string>
-    <string name="settings_sky_evening">Evening</string>
-    <string name="settings_sky_morning_from">Morning from</string>
-    <string name="settings_sky_morning_from_help">Before dawn the morning starts at this hour and grows over an hour.</string>
-    <string name="settings_sky_evening_until">Evening until</string>
-    <string name="settings_sky_evening_until_help">After dusk the evening stays until this hour and fades over the hour before it.</string>
+    <string name="settings_sky_evening">Darker in the evening</string>
+    <string name="settings_sky_morning_from">at dawn, by %1$s at the latest</string>
+    <string name="settings_sky_evening_until">not before %1$s</string>
     <string name="settings_sky_by_sun">By the sun</string>
     <string name="settings_sky_recommended">%1$s (recommended)</string>
     <string name="settings_new_year">New Year mood</string>
-    <string name="settings_new_year_help">A garland over the cover, light snow on Now Playing and a dusting of snow on cards. On schedule: 25 December to 7 January, in the winter theme only.</string>
-    <string name="settings_new_year_dates">On schedule, winter theme</string>
+    <string name="settings_new_year_help">A garland on the cover and snow</string>
+    <string name="settings_new_year_dates">By date</string>
     <string name="settings_new_year_always">Always</string>
     <string name="settings_new_year_off">Off</string>
-    <string name="settings_ahead_cache_title">Memory buffer</string>
-    <string name="settings_ahead_cache_description">8–128 MB of RAM ahead and up to 30 minutes behind for seeking back. What you listened to also stays on disk, up to 1 GB, so going back to an episode does not download it again. The oldest episodes go first.</string>
+    <string name="settings_ahead_cache_title">Audio reserve for a poor connection</string>
+    <string name="settings_ahead_cache_description">The larger it is, the longer audio plays offline</string>
     <string name="settings_megabytes_value">%1$d MB</string>
-    <plurals name="settings_seconds_value">
-        <item quantity="one">%1$d sec</item>
-        <item quantity="other">%1$d sec</item>
-    </plurals>
-    <string name="settings_theme_system_description">Follow the device day and night mode.</string>
-    <string name="settings_theme_light_description">Always use the light appearance.</string>
-    <string name="settings_theme_dark_description">Always use the dark appearance.</string>
-    <string name="settings_color_palette">Color palette</string>
     <string name="settings_palette_lavender">Lavender</string>
     <string name="settings_palette_autumn">Autumn</string>
     <string name="settings_palette_winter">Winter</string>
@@ -242,34 +228,16 @@
     <string name="settings_palette_story_on_air">Late-night radio on a quiet edge of town, a quarter to two. The studio is dark but for the graphite console and the pink ON AIR lamp above the door, and blue taxi lights shimmer on the wet street outside. For those who listen at night.</string>
     <string name="settings_palette_story_firefly">A warm June night at the edge of a pine forest. The grass is wet with dew, the moss gives softly underfoot, and fireflies flicker on and off above the wormwood. For long episodes and walks before bed.</string>
     <string name="settings_palette_story_beacon">A northern harbour at dusk. The sea is deep teal, the lighthouse sweeps its rust-orange beam slowly over the rocks, and the pier smells of salt and wet rope. For the way home.</string>
-    <string name="settings_color_palette_description">App colours for day and night. Type and layout are the same in every theme.</string>
-    <string name="settings_connection">Connection</string>
-    <string name="settings_status">Status</string>
-    <string name="settings_actions">Actions</string>
-    <string name="settings_last_sync">Last synchronization</string>
-    <string name="settings_last_error">Last error</string>
-    <string name="settings_pending_operations_label">Pending operations</string>
-    <string name="settings_playback_source">Playback source</string>
-    <string name="settings_none">None</string>
     <string name="settings_attention_required">Attention required</string>
     <string name="settings_connection_checking">Checking connection</string>
-    <string name="settings_server_available">PinePods · Server available</string>
-    <string name="settings_sync_pending">Synchronization pending</string>
-    <string name="settings_synchronized">Synchronized</string>
-    <string name="settings_not_yet">Not yet</string>
-    <string name="settings_just_now">Just now</string>
-    <string name="settings_source_downloaded">Downloaded file</string>
-    <string name="settings_source_rss">RSS source</string>
-    <string name="settings_source_pinepods">PinePods</string>
+    <string name="settings_synchronized">Everything is sent</string>
     <plurals name="settings_pending_operations">
-        <item quantity="one">%1$d operation is waiting</item>
-        <item quantity="other">%1$d operations are waiting</item>
+        <item quantity="one">%1$d change is waiting to be sent</item>
+        <item quantity="other">%1$d changes are waiting to be sent</item>
     </plurals>
-    <string name="settings_diagnostics_description">Check the network and media sources without displaying keys or private URLs.</string>
-    <string name="settings_open">Open</string>
+    <string name="settings_diagnostics_description">Internet, server and episode sources</string>
+    <string name="settings_open">Check</string>
     <string name="settings_sign_out_title">Sign out</string>
-    <string name="settings_sign_out_description">You will need to sign in again to reconnect.</string>
-    <string name="settings_sign_out_action">Sign out</string>
     <string name="unknown_podcast">Unknown podcast</string>
     <string name="back">Back</string>
     <plurals name="played_episode_count">
@@ -293,8 +261,8 @@
     <string name="podcast_select_prompt">Select a podcast to see its episodes.</string>
     <string name="podcast_continue">Continue</string>
     <string name="podcast_settings">Podcast settings</string>
-    <string name="podcast_downloads_default">Default</string>
-    <string name="podcast_downloads_own">Custom</string>
+    <string name="podcast_downloads_default">General rule</string>
+    <string name="podcast_downloads_own">Its own rule</string>
     <string name="podcast_unsubscribe_question">Unsubscribe from “%1$s”?</string>
     <string name="podcast_unsubscribe_confirm">Unsubscribe</string>
     <string name="skip_start">Skip at start</string>
@@ -304,22 +272,19 @@
     <string name="skip_seconds">%1$d s</string>
     <string name="skip_minutes">%1$d min</string>
     <string name="skip_minutes_seconds">%1$d min %2$d s</string>
-    <string name="podcast_unsubscribe_full">Unsubscribe from podcast</string>
+    <string name="podcast_unsubscribe_full">Unsubscribe</string>
     <string name="podcast_action_error">Could not save the change. It is safe to try again.</string>
     <string name="podcast_hide_played">Hide played</string>
-    <string name="episodes_show_played">Show played</string>
     <string name="podcast_description">About this podcast</string>
     <string name="podcast_more">More</string>
     <string name="description_more">More</string>
     <string name="description_less">Show less</string>
-    <string name="podcast_episodes">Episodes</string>
     <string name="podcast_played">Played</string>
     <string name="podcast_minutes_remaining">%1$d min left</string>
     <string name="podcast_left">%1$d left</string>
     <string name="podcast_left_of">%1$d of %2$d left</string>
     <string name="queue_starts_at">starts at %1$s</string>
     <string name="queue_summary">%1$s, plays until %2$s</string>
-    <string name="settings_queue_swipe_hide_description">Takes the episode out of the queue and out of the lists on all your devices. Undo brings it back.</string>
     <string name="episode_downloaded_state">Downloaded</string>
     <string name="podcast_hours_remaining">%1$d h left</string>
     <string name="podcast_hours_minutes_remaining">%1$d h %2$d min left</string>
@@ -360,27 +325,19 @@
     <string name="dashboard_minutes">%1$d min</string>
     <string name="podcast_add_to_queue">Add to Up Next</string>
     <string name="podcast_add_to_queue_short">Up next</string>
-    <string name="settings_queue_insertion">UP NEXT</string>
-    <string name="settings_queue_on_playback_title">When playback starts</string>
-    <string name="settings_queue_on_playback_description">Where to add an episode that was started outside Up Next.</string>
-    <string name="settings_queue_manual_title">Add to Up Next button</string>
-    <string name="settings_queue_manual_description">Where to place an episode added with the queue button.</string>
+    <string name="settings_queue_insertion">Where an episode goes in Up Next</string>
+    <string name="settings_queue_on_playback_title">Started from another list</string>
+    <string name="settings_queue_manual_title">Added with the button</string>
     <string name="settings_queue_after_current">After current</string>
     <string name="settings_queue_first">First</string>
     <string name="settings_queue_last">Last</string>
-    <string name="settings_queue_swipe_actions">QUEUE SWIPE ACTIONS</string>
-    <string name="settings_queue_swipe_start_title">Swipe right</string>
-    <string name="settings_queue_swipe_start_description">Reveal this action on a right swipe. Not going to listen and Remove from Up Next act at once, the others after a tap on the button.</string>
-    <string name="settings_queue_swipe_end_title">Swipe left</string>
-    <string name="settings_queue_swipe_end_description">Reveal this action on a left swipe. Not going to listen and Remove from Up Next act at once, the others after a tap on the button.</string>
-    <string name="settings_queue_swipe_none">No action</string>
-    <string name="settings_queue_swipe_none_description">The row stays in place in this direction.</string>
+    <string name="settings_queue_swipe_actions">Swipes in Up Next</string>
+    <string name="settings_queue_swipe_start_title">Right</string>
+    <string name="settings_queue_swipe_end_title">Left</string>
+    <string name="settings_queue_swipe_none">Do nothing</string>
     <string name="settings_queue_swipe_download">Download or delete</string>
-    <string name="settings_queue_swipe_download_description">Download an episode, or delete its local file when it is already available offline.</string>
-    <string name="settings_queue_swipe_mark_played">Mark played</string>
-    <string name="settings_queue_swipe_mark_played_description">Mark the episode played through the synchronized progress queue.</string>
+    <string name="settings_queue_swipe_mark_played">Played</string>
     <string name="settings_queue_swipe_remove">Remove from Up Next</string>
-    <string name="settings_queue_swipe_remove_description">Takes the episode out of Up Next. Undo puts it back in its place.</string>
     <string name="delete_download">Delete</string>
     <string name="podcast_author_label">Author: %1$s</string>
     <string name="feed_title">Feed</string>
@@ -403,12 +360,10 @@
     <string name="inbox_empty_title">All caught up</string>
     <string name="inbox_empty_message">New episodes will show up here on their own.</string>
     <string name="inbox_show_all">Show all</string>
-    <string name="podcast_in_inbox">Show in the inbox</string>
-    <string name="podcast_in_inbox_hint">New episodes of this podcast come to the Inbox list.</string>
+    <string name="podcast_in_inbox">Show in Inbox</string>
     <string name="queue_removed">Removed from Up Next</string>
     <string name="queue_added">Added to Up Next</string>
-    <string name="feed_count_title">Episodes in the feed</string>
-    <string name="feed_count_description">How many of the newest episodes the Feed shows.</string>
+    <string name="feed_count_title">Episodes in the Feed</string>
     <string name="add_to_queue">Add to queue</string>
     <string name="episode_card_like">Like</string>
     <string name="episode_card_liked">Liked</string>
@@ -431,8 +386,7 @@
     <string name="player_labels">Labels</string>
     <string name="player_skip_ends">Skip intro and outro</string>
     <string name="episode_hidden_state">Hidden</string>
-    <string name="hidden_episodes_show">Show hidden</string>
-    <string name="hidden_episodes_conceal">Don\'t show hidden</string>
+    <string name="hidden_episodes_hide">Hide «Not going to listen»</string>
     <string name="list_more_actions">More for this list</string>
     <string name="mark_played_action">Mark as played</string>
     <string name="mark_unplayed">Mark as unplayed</string>
@@ -442,19 +396,6 @@
     <string name="dashboard_status_refreshing">Updating…</string>
     <string name="dashboard_status_offline">Offline · Retry</string>
     <string name="dashboard_status_pending">Waiting to sync</string>
-    <string name="dashboard_week_title">Your week</string>
-    <string name="dashboard_week_average">%1$s a day on average</string>
-    <string name="dashboard_week_podcast">Podcast of the week</string>
-    <plurals name="dashboard_week_finished">
-        <item quantity="one">%d finished</item>
-        <item quantity="other">%d finished</item>
-    </plurals>
-    <plurals name="dashboard_week_active_days">
-        <item quantity="one">%d day with listening</item>
-        <item quantity="other">%d days with listening</item>
-    </plurals>
-    <string name="dashboard_week_summary">%1$s · %2$s</string>
-    <string name="dashboard_day_minutes">%1$s · %2$s</string>
     <string name="list_play_all">Play</string>
     <string name="rule_duration_between">%1$d–%2$d min</string>
     <string name="rule_duration_over">over %1$d min</string>
@@ -483,10 +424,59 @@
 
     <!-- Settings → Diagnostics: control journal (2b.1). Provisional screen, restyled in D5. -->
     <string name="settings_diagnostics_title">Diagnostics</string>
-    <string name="settings_diagnostics_section_description">Log of commands from buttons and headsets.</string>
+    <string name="settings_diagnostics_section_description">Connection check and debug log</string>
     <string name="settings_about_title">About</string>
-    <string name="settings_about_description">Version, build and device.</string>
-    <string name="about_tagline">A PinePods podcast client for phones, foldables and tablets.</string>
+    <string name="settings_about_description">Updates and diagnostics</string>
+    <string name="control_journal_mark_own">Or write your own</string>
+    <string name="control_journal_mark_example">“Next” on the headphones</string>
+    <string name="control_journal_mark_help_presets">Choose it first, and the log will show what happened.</string>
+    <string name="control_journal_mark_help">Write it down first, and the log will show what happened.</string>
+    <string name="control_journal_record_help">Player, network, sync, buttons and audio devices</string>
+    <string name="diagnostics_device_row_help">They go at the top of the log</string>
+    <string name="diagnostics_open_journal">Open the log</string>
+    <string name="diagnostics_old_players">Older players and displays</string>
+    <string name="diagnostics_no_sound">No sound</string>
+    <string name="update_mode_title">Update</string>
+    <string name="about_details">Details</string>
+    <string name="about_build_and_device">Build and device</string>
+    <string name="about_app_version">Nookast %1$s</string>
+    <string name="sync_needs_sign_in_title">Sign in again</string>
+    <string name="settings_account">PinePods account</string>
+    <string name="settings_sync_now">Sync now</string>
+    <string name="settings_connection_story_intro">The button under the player\'s timeline, for example “Direct”, opens the picture. It shows where the audio comes from and how much of it is in reserve. The choice does not change the audio itself.</string>
+    <string name="settings_new_year_footer">By date: 25 December to 7 January, in the Winter theme.</string>
+    <string name="settings_sky_evening_by_sun">at sunset</string>
+    <string name="settings_sky_morning_by_sun">at dawn</string>
+    <string name="settings_sky_white_nights_help">In summer, when the nights stay light</string>
+    <string name="settings_sky_place_footer">Used to work out sunrise. Accurate to about 10 km, never sent anywhere.</string>
+    <string name="settings_sky_on">Sunrise and sunset in the background</string>
+    <string name="settings_sky_on_help">Following the real sun in your city</string>
+    <string name="settings_player_group">Player</string>
+    <string name="delete_all_downloads">Delete all downloads</string>
+    <string name="delete_all_downloads_question">Delete all downloads?</string>
+    <plurals name="delete_all_downloads_text">
+        <item quantity="one">%1$d episode, %2$s, will be deleted from this device, even if unplayed.</item>
+        <item quantity="other">%1$d episodes, %2$s, will be deleted from this device, even unplayed ones.</item>
+    </plurals>
+    <string name="delete_all_downloads_keeps_open">The one playing now stays.</string>
+    <string name="delete_all_downloads_confirm">Delete</string>
+    <string name="device_cleanup_delete_after_from">Even unplayed, from the download</string>
+    <string name="device_cleanup_keep_played_help">They stay. Automatic downloads go after a day</string>
+    <string name="settings_delete_group">Delete downloaded episodes</string>
+    <string name="settings_download_group">Download</string>
+    <string name="settings_storage_temporary_help">%1$s. Downloads and marks stay</string>
+    <string name="settings_storage_temporary">Temporary files</string>
+    <string name="settings_storage_downloads">Downloaded episodes</string>
+    <string name="settings_storage_group">Used on this device</string>
+    <string name="hidden_label_group">“Not going to listen”</string>
+    <string name="settings_feed_and_home">Feed and Home</string>
+    <string name="settings_queue_dont_add">Don\'t add</string>
+    <string name="server_settings_auto_complete_footer">This time is shared by all devices with your PinePods account.</string>
+    <string name="settings_episode_end">End of an episode</string>
+    <string name="settings_downloads_title">Downloads and storage</string>
+    <string name="settings_downloads_description">What this device keeps</string>
+    <string name="settings_lists_title">Lists and gestures</string>
+    <string name="settings_lists_description">Up Next, swipes, Feed</string>
     <string name="about_delivery">Delivery</string>
     <string name="about_version">Version</string>
     <string name="about_commit">Commit</string>
@@ -526,24 +516,19 @@
     <string name="about_server_version">Server version</string>
     <string name="about_build_debug">debug</string>
     <string name="about_build_release">release</string>
-    <string name="diagnostics_journal_group">Journal</string>
-    <string name="diagnostics_device_group">Device data</string>
-    <string name="diagnostics_device_help">No name, addresses, account or identifiers: only sizes, modes, counts and ages. It goes on top of the journal when you share or copy it.</string>
+    <string name="diagnostics_journal_group">Debug log</string>
+    <string name="diagnostics_device_group">Device details</string>
+    <string name="diagnostics_device_help">No name, addresses, account or identifiers: only sizes, modes, counts and ages. The details go at the top of the log when you share or copy it.</string>
     <string name="diagnostics_device_refresh">Refresh</string>
-    <string name="diagnostics_actions_group">The whole journal</string>
-    <string name="update_title">Updates</string>
     <string name="update_mode_automatic">Automatically</string>
     <string name="update_mode_notify">Only tell me</string>
     <string name="update_mode_off">Off</string>
-    <string name="update_mode_automatic_help">Once a day, installs a new version over Wi-Fi while the phone is idle.</string>
-    <string name="update_mode_notify_help">Once a day, looks for a new version and lets you know.</string>
-    <string name="update_mode_off_help">The app does not look for new versions by itself. «Check now» still works.</string>
     <string name="update_checking">Checking…</string>
     <string name="update_available">Version %1$s is available</string>
     <string name="update_downloaded">Version %1$s is downloaded and ready to install</string>
-    <string name="update_latest">You have the latest version · checked %1$s</string>
+    <string name="update_latest">Latest version, checked %1$s</string>
     <string name="update_never_checked">Not checked yet</string>
-    <string name="update_check_now">Check now</string>
+    <string name="update_check_now">Check</string>
     <string name="update_install">Install</string>
     <string name="update_whats_new">What\'s new</string>
     <string name="update_error_network">Could not reach the update server. Try again later.</string>
@@ -585,33 +570,29 @@
     <string name="licenses_apache">Apache License 2.0</string>
     <string name="licenses_ofl">SIL Open Font License 1.1</string>
     <string name="licenses_close">Close</string>
-    <string name="control_journal_description">Records media button presses, media controller connections, audio focus and audio devices. The server address, keys and episode titles are never recorded.</string>
-    <string name="control_journal_record">Record</string>
-    <string name="control_journal_size">Size: %1$s of 2 MB</string>
-    <string name="control_journal_mark_hint">What you are about to do</string>
-    <string name="control_journal_mark">Marker</string>
-    <string name="control_journal_presets">Quick markers</string>
-    <string name="control_journal_markers">Markers</string>
+    <string name="control_journal_description">Episode titles, the server address and keys never go into the log.</string>
+    <string name="control_journal_record">Keep a log</string>
+    <string name="control_journal_mark_hint">What will you press now?</string>
+    <string name="control_journal_mark">Add to log</string>
     <string name="control_journal_preset_wheel_next">Wheel: next</string>
     <string name="control_journal_preset_wheel_previous">Wheel: previous</string>
     <string name="control_journal_preset_wheel_play_pause">Wheel: play/pause</string>
-    <string name="control_journal_preset_screen_next">Head unit: next</string>
-    <string name="control_journal_preset_screen_previous">Head unit: previous</string>
-    <string name="control_journal_preset_screen_play_pause">Head unit: play/pause</string>
+    <string name="control_journal_preset_screen_next">Screen: next</string>
+    <string name="control_journal_preset_screen_previous">Screen: previous</string>
+    <string name="control_journal_preset_screen_play_pause">Screen: play/pause</string>
     <string name="control_journal_preset_voice">Voice command</string>
-    <string name="control_journal_record_first">Turn on recording to add markers.</string>
+    <string name="control_journal_record_first">Turn the log on to add marks.</string>
     <string name="control_journal_share">Share</string>
     <string name="control_journal_copy">Copy</string>
-    <string name="control_journal_clear">Clear</string>
-    <string name="control_journal_clear_confirm">Delete all journal records?</string>
+    <string name="control_journal_clear">Clear the log</string>
+    <string name="control_journal_clear_confirm">Delete all log records?</string>
     <string name="control_journal_cancel">Cancel</string>
-    <string name="control_journal_copied">Journal copied</string>
-    <string name="control_journal_copied_tail">The end of the journal was copied. Use Share for the full journal.</string>
-    <string name="control_journal_recent">Latest records</string>
+    <string name="control_journal_copied">Log copied</string>
+    <string name="control_journal_copied_tail">The end of the log is copied. Share sends all of it.</string>
     <string name="control_journal_empty">No records yet.</string>
-    <string name="control_journal_share_subject">Nookast control journal</string>
-    <string name="control_journal_broadcast">Broadcast track info (experiment)</string>
-    <string name="control_journal_broadcast_description">For older players and displays that read the com.android.music broadcasts instead of the media session. While on, any app can read episode and podcast titles.</string>
+    <string name="control_journal_share_subject">Nookast debug log</string>
+    <string name="control_journal_broadcast">Pass on the episode title</string>
+    <string name="control_journal_broadcast_description">Turn on if they do not show what is playing. Other apps will be able to read the title too</string>
 
     <!-- Media library for external controllers (2b.2). -->
     <string name="library_root">Nookast</string>
@@ -623,6 +604,7 @@
     <string name="control_read_offer">Another device is at %1$s</string>
     <string name="control_read_go_back">Go back</string>
     <string name="control_read_go_there">Go there</string>
+    <string name="break_rewind_done">Went back %1$s</string>
     <string name="sign_out_flushing_title">Sending changes…</string>
     <string name="sign_out_flushing_body">This takes at most 15 seconds.</string>
     <string name="sign_out_dont_wait">Don\'t wait</string>
@@ -638,8 +620,8 @@
     <string name="quarantine_delete">Delete the previous account\'s data</string>
     <string name="sync_nothing_pending">nothing</string>
     <string name="sync_attention_title">Needs attention</string>
-    <string name="sync_needs_sign_in">The server no longer accepts this device\'s key. Sign in again: changes that were not sent are kept.</string>
-    <string name="sync_sign_in_again">Sign in again</string>
+    <string name="sync_needs_sign_in">The server does not accept this device\'s key. Unsent changes are kept.</string>
+    <string name="sync_sign_in_again">Sign in</string>
     <string name="sync_dead_letters_title">Could not be sent</string>
     <string name="sync_dead_letter_progress">Position: %1$s</string>
     <string name="sync_dead_letter_queue">Up Next change</string>
@@ -683,26 +665,21 @@
         <item quantity="one">%1$d change that could not be sent</item>
         <item quantity="other">%1$d changes that could not be sent</item>
     </plurals>
-    <string name="server_settings_title">Stored on the server</string>
     <string name="server_settings_loading">Loading account settings…</string>
     <string name="server_settings_unavailable">The server settings are unavailable offline.</string>
-    <string name="server_settings_auto_complete">Mark as played early</string>
-    <string name="server_settings_auto_complete_description">When this much is left, the episode counts as finished</string>
-    <string name="server_settings_off">Off</string>
-    <string name="server_settings_seconds_short">%1$d s</string>
-    <string name="server_settings_clock">Time and date format</string>
+    <string name="server_settings_auto_complete">Count as finished</string>
+    <string name="server_settings_auto_complete_description">When less is left than</string>
     <string name="server_settings_timezone">Time zone</string>
-    <string name="server_settings_timezone_description">Days in listening statistics follow it</string>
-    <string name="server_settings_use_device_zone">Use this phone\'s zone: %1$s</string>
-    <string name="server_settings_save_failed">The server did not accept the change; the previous value is back.</string>
-    <string name="server_settings_footer">Shared with the PinePods web app and other devices. Appearance and the navigation bar stay on this phone.</string>
-    <string name="hidden_label_title">\"Not going to listen\" label</string>
-    <string name="hidden_label_help">The app hides episodes that have this label on the server. Enter the same text on your other devices with Nookast if they don\'t know it yet. A new label is red.</string>
+    <string name="server_settings_timezone_description">Statistics count days by it</string>
+    <string name="server_settings_use_device_zone">Use this device\'s: %1$s</string>
+    <string name="server_settings_save_failed">The server refused the change. The old value stays.</string>
+    <string name="hidden_label_title">Label name</string>
+    <string name="hidden_label_help">Change it only if this label has another name on your PinePods server.</string>
     <string name="hidden_label_field">Label text</string>
     <string name="hidden_label_length">%1$d of %2$d</string>
     <string name="hidden_label_empty">Enter at least one character</string>
     <string name="hidden_label_save">Save</string>
-    <string name="hidden_label_rename_question">Rename the label on the server for all episodes that had the old one?</string>
+    <string name="hidden_label_rename_question">Rename the label on older episodes?</string>
     <string name="hidden_label_rename">Rename</string>
     <string name="hidden_label_keep_old">Don\'t rename</string>
     <plurals name="hidden_label_rename_help">
@@ -717,29 +694,15 @@
     <string name="episode_info_podcast">Podcast</string>
     <string name="episode_info_published">Published</string>
     <string name="episode_info_length">Length</string>
-    <string name="episode_info_number">Episode</string>
+    <string name="episode_info_number">Number</string>
     <string name="episode_info_progress">Progress</string>
     <string name="episode_info_percent">%1$d%% listened</string>
     <string name="episode_info_file">File</string>
     <string name="episode_info_labels">Labels</string>
     <string name="episode_labels_spoken">Labels: %1$s</string>
     <string name="episode_info_on_device">On this device</string>
-    <string name="settings_transfer">Move to another version</string>
-    <string name="settings_transfer_help">Settings and the RSS changes still waiting for the server go into a file. Export here, then sign in to the new version and import the file there. Downloads are fetched again.</string>
-    <string name="settings_transfer_export">Export</string>
-    <string name="settings_transfer_import">Import</string>
-    <string name="settings_transfer_pending">Waiting to sync: %1$d. Export once they reach the server.</string>
-    <string name="settings_transfer_ready">Everything is on the server: ready to export.</string>
-    <string name="settings_transfer_ready_deferred">Ready to export, with %1$d RSS changes waiting for the server.</string>
-    <string name="settings_transfer_pending_first">Some changes have not reached the server yet. Export once they have.</string>
-    <string name="settings_transfer_exported">File saved. Import it in the new version after signing in.</string>
-    <string name="settings_transfer_imported">Imported settings: %1$d, waiting RSS changes: %2$d. Everything applies at once except the buffer size, which takes the next start.</string>
-    <string name="settings_transfer_other_account">The RSS changes belong to another account and were skipped.</string>
-    <string name="settings_transfer_not_file">This is not a Nookast transfer file.</string>
-    <string name="settings_transfer_newer">The file comes from a newer version. Update this one first.</string>
-    <string name="settings_transfer_failed">The file could not be read or written.</string>
-    <string name="podcast_change_feed_url">Change RSS address</string>
-    <string name="podcast_refresh_from_feed">Refresh from feed</string>
+    <string name="podcast_change_feed_url">RSS address</string>
+    <string name="podcast_refresh_from_feed">Check for new episodes</string>
     <string name="podcast_refresh_failed">The server could not read the feed now. Try again later.</string>
     <string name="feed_url_help">For a show that moved to another host. The phone reads the new feed first; then the server saves the address and reads it too. Your progress stays.</string>
     <string name="feed_url_label">Feed address</string>
@@ -787,16 +750,16 @@
     <string name="empty_search_link_title">Add by link</string>
     <string name="empty_search_nothing_message">Try another name or paste a link to the RSS feed.</string>
     <string name="empty_search_failed_title">Search is unavailable</string>
-    <string name="device_cleanup_delete_played">Delete played downloads</string>
-    <string name="device_cleanup_delete_played_help">An hour after an episode is marked played, its file on this phone is deleted. An episode downloaded after it was already played stays; downloads made before this setting existed count as ordinary ones. Downloads on the server are never touched.</string>
-    <string name="device_cleanup_delete_after">Delete downloads after</string>
-    <string name="device_cleanup_delete_after_help">Counted from the moment the download finished; a download from an old app version without that date never expires. Only files on this phone; the episode playing now and the next one are never deleted.</string>
+    <string name="device_cleanup_delete_played">Played</string>
+    <string name="device_cleanup_delete_played_help">An hour after you finish</string>
+    <string name="device_cleanup_delete_after">Everything else</string>
+    <string name="device_cleanup_delete_after_help">This includes episodes you downloaded yourself. The current and the next one stay.</string>
     <string name="device_cleanup_never">Never</string>
     <plurals name="device_cleanup_days">
-        <item quantity="one">%1$d day</item>
-        <item quantity="other">%1$d days</item>
+        <item quantity="one">After %1$d day</item>
+        <item quantity="other">After %1$d days</item>
     </plurals>
-    <string name="device_cleanup_podcast">Downloads on this phone</string>
+    <string name="device_cleanup_podcast">Delete downloads</string>
     <string name="device_cleanup_podcast_help">These choices apply to this podcast only and replace the ones in Settings. Only files on this phone are deleted.</string>
     <string name="device_cleanup_default_value">As in Settings (%1$s)</string>
     <string name="device_cleanup_on">On</string>
@@ -808,6 +771,7 @@
     <string name="src_title_ok">Playing directly</string>
     <string name="src_title_checking">Checking connection</string>
     <string name="src_title_blocked">Host unreachable</string>
+    <string name="src_title_missing">The file is gone</string>
     <string name="src_title_downloading">Server is downloading</string>
     <string name="src_title_server_copy">Playing the server copy</string>
     <string name="src_title_rescue">Server stepped in</string>
@@ -819,6 +783,7 @@
     <string name="src_why_ok">The host is responding and the buffer is full. Progress saves to the server.</string>
     <string name="src_why_checking">Checking the internet, the server and the host. The buffer keeps filling.</string>
     <string name="src_why_blocked">This device cannot reach the host. The server can fetch the episode itself.</string>
+    <string name="src_why_missing">The host answers but no longer has this file. The episode was probably removed.</string>
     <string name="src_why_downloading">When the file is ready, sound moves to the copy at the same second.</string>
     <string name="src_why_rescue">The host did not answer, so the server is sending the episode. Nothing to do.</string>
     <string name="src_why_server_ahead">The server already has this episode, so it plays from there. Nothing to do.</string>
@@ -834,6 +799,7 @@
     <string name="src_pill_checking">Checking…</string>
     <string name="src_pill_host_down">Host unreachable</string>
     <string name="src_pill_host_down_short">No host</string>
+    <string name="src_pill_missing">File is gone</string>
     <string name="src_pill_fetching">Server fetching</string>
     <string name="src_pill_fetching_short">Fetching</string>
     <string name="src_pill_from_server">From server</string>
@@ -886,6 +852,7 @@
     <string name="src_desc_none">none</string>
     <string name="src_desc_no_answer">no answer</string>
     <string name="src_desc_sick">answers with an error</string>
+    <string name="src_desc_missing">no such file</string>
     <string name="src_desc_whole">the whole episode</string>
     <string name="src_intro_close">Close the hint</string>
     <string name="src_scene_no_network">no network needed</string>
@@ -927,8 +894,8 @@
     <string name="src_vessel_all">all</string>
     <string name="big_thousands">%1$s</string>
     <string name="big_millions">%1$s million</string>
-    <string name="settings_connection_story">Connection scheme</string>
-    <string name="settings_connection_story_help">How the source card draws where the sound comes from.</string>
+    <string name="settings_connection_story">Delivery picture</string>
+    <string name="settings_connection_story_help">Shows in the player where the audio comes from</string>
     <string name="dock_download_size">Download · %1$s</string>
     <string name="dock_download_space">%1$s, %2$s free</string>
 
@@ -990,5 +957,172 @@
     <plurals name="story_net_speed">
         <item quantity="one">%1$d packet a second</item>
         <item quantity="other">%1$d packets a second</item>
+    </plurals>
+    <string name="control_journal_signals">Record all system signals</string>
+    <string name="control_journal_signals_description">System events, sensors and settings go into a separate part of the log while it is being kept. Text values are not saved.</string>
+    <!-- Home's statistics (BL-119) -->
+    <string name="programme_title">Programme</string>
+    <string name="programme_subtitle">Drawn up from your habits over the year</string>
+    <plurals name="programme_habit">
+        <item quantity="one">%1$d of %2$d day with this podcast fell on a %3$s</item>
+        <item quantity="other">%1$d of %2$d days with this podcast fell on a %3$s</item>
+    </plurals>
+    <string-array name="programme_on_weekday">
+        <item>Monday</item>
+        <item>Tuesday</item>
+        <item>Wednesday</item>
+        <item>Thursday</item>
+        <item>Friday</item>
+        <item>Saturday</item>
+        <item>Sunday</item>
+    </string-array>
+    <string name="programme_free">Open air</string>
+    <string name="programme_free_today">Today the air is open</string>
+    <string name="programme_quiet">Usually silence</string>
+    <string name="programme_quiet_today">Usually silence today</string>
+    <string name="programme_trial">Trial episode: “%1$s”, you have not played it yet</string>
+    <string name="programme_play">%1$s: %2$s</string>
+    <string name="find_title">Find of the day</string>
+    <string name="find_enough">You have enough podcasts until about %1$d</string>
+    <string name="find_enough_note">If you listen as you do now and follow nothing new</string>
+    <string name="find_unheard">Long time no hear: “%1$s”</string>
+    <string name="find_unheard_note">Last played on %1$s</string>
+    <plurals name="find_never_opened">
+        <item quantity="one">Your library has %1$d podcast you have never played</item>
+        <item quantity="other">Your library has %1$d podcasts you have never played</item>
+    </plurals>
+    <string name="find_fresh">You take “%1$s” while it is still hot</string>
+    <string name="find_fresh_note">Usually within a day of the release</string>
+    <plurals name="find_waited">
+        <item quantity="one">One episode waited %1$d year for you</item>
+        <item quantity="other">One episode waited %1$d years for you</item>
+    </plurals>
+    <string name="find_waited_note">“%1$s”, %2$s</string>
+    <string name="find_busiest">Your most varied day of the year: %1$s</string>
+    <plurals name="find_busiest_note">
+        <item quantity="one">%1$d podcast in a day</item>
+        <item quantity="other">%1$d different podcasts in a day</item>
+    </plurals>
+    <string name="receiver_title">Time receiver</string>
+    <string name="receiver_sky">My sky</string>
+    <string name="receiver_subtitle">The years your episodes of the last 12 months came out in</string>
+    <string name="receiver_choose">Release year</string>
+    <string name="receiver_year">%1$d</string>
+    <plurals name="receiver_episodes">
+        <item quantity="one">%1$d episode</item>
+        <item quantity="other">%1$d episodes</item>
+    </plurals>
+    <string name="receiver_almost_all">Almost all of your episodes came out before %1$d</string>
+    <string name="receiver_most">Most of your episodes came out before %1$d</string>
+    <string name="receiver_two_thirds">Two thirds of your episodes came out before %1$d</string>
+    <string name="receiver_over_half">More than half of your episodes came out before %1$d</string>
+    <string name="receiver_half">Half of your episodes came out before %1$d</string>
+    <string name="receiver_almost_half">Almost half of your episodes came out before %1$d</string>
+    <string name="receiver_third">A third of your episodes came out before %1$d</string>
+    <string name="receiver_quarter">A quarter of your episodes came out before %1$d</string>
+    <string name="airtime_title">Total airtime</string>
+    <plurals name="airtime_hours">
+        <item quantity="one">%1$s hour</item>
+        <item quantity="other">%1$s hours</item>
+    </plurals>
+    <string name="airtime_hours_short">%1$s h</string>
+    <plurals name="airtime_days">
+        <item quantity="one">%1$s day</item>
+        <item quantity="other">%1$s days</item>
+    </plurals>
+    <string name="airtime_nonstop">That is %1$s nonstop</string>
+    <string name="airtime_nonstop_hours">That is %1$s and %2$s nonstop</string>
+    <string name="airtime_imported">brought from the past</string>
+    <string name="airtime_own">in PinePods</string>
+    <string name="airtime_own_since">in PinePods since %1$s</string>
+    <string name="airtime_week">%1$s in the last 7 days</string>
+    <string name="airtime_meanwhile">In that time</string>
+    <plurals name="air_moon">
+        <item quantity="one">you could have flown to the Moon %1$s time. The way back is on you</item>
+        <item quantity="other">you could have flown to the Moon %1$s times. The way back is on you</item>
+    </plurals>
+    <plurals name="air_iss">
+        <item quantity="one">the ISS has gone round the Earth %1$s time</item>
+        <item quantity="other">the ISS has gone round the Earth %1$s times</item>
+    </plurals>
+    <plurals name="air_gagarin">
+        <item quantity="one">Gagarin would have been to space and back %1$s time</item>
+        <item quantity="other">Gagarin would have been to space and back %1$s times</item>
+    </plurals>
+    <plurals name="air_voyager">
+        <item quantity="one">Voyager 1 would have answered you %1$s time. The signal takes two days there and back</item>
+        <item quantity="other">Voyager 1 would have answered you %1$s times. The signal takes two days there and back</item>
+    </plurals>
+    <plurals name="air_rings">
+        <item quantity="one">you could have watched the extended “Lord of the Rings” %1$s time</item>
+        <item quantity="other">you could have watched the extended “Lord of the Rings” %1$s times</item>
+    </plurals>
+    <plurals name="air_nibelung">
+        <item quantity="one">you could have heard the whole “Ring of the Nibelung” %1$s time. Wagner would approve</item>
+        <item quantity="other">you could have heard the whole “Ring of the Nibelung” %1$s times. Wagner would approve</item>
+    </plurals>
+    <plurals name="air_war_and_peace">
+        <item quantity="one">you could have heard “War and Peace” %1$s time, the thoughts on history included</item>
+        <item quantity="other">you could have heard “War and Peace” %1$s times, the thoughts on history included</item>
+    </plurals>
+    <plurals name="air_tennis">
+        <item quantity="one">Isner and Mahut would have played the longest match in tennis %1$s time. Once was enough for them</item>
+        <item quantity="other">Isner and Mahut would have played the longest match in tennis %1$s times. Once was enough for them</item>
+    </plurals>
+    <plurals name="air_singapore">
+        <item quantity="one">you could have flown nonstop from Singapore to New York %1$s time</item>
+        <item quantity="other">you could have flown nonstop from Singapore to New York %1$s times</item>
+    </plurals>
+    <plurals name="air_sunlight">
+        <item quantity="one">light would have come from the Sun to the Earth %1$s time</item>
+        <item quantity="other">light would have come from the Sun to the Earth %1$s times</item>
+    </plurals>
+    <plurals name="air_orbit">
+        <item quantity="one">the Earth has flown %1$s million kilometres round the Sun, with you on board</item>
+        <item quantity="other">the Earth has flown %1$s million kilometres round the Sun, with you on board</item>
+    </plurals>
+    <plurals name="air_bamboo">
+        <item quantity="one">the fastest bamboo would have grown %1$s metre, if it never got tired</item>
+        <item quantity="other">the fastest bamboo would have grown %1$s metres, if it never got tired</item>
+    </plurals>
+    <plurals name="air_espresso">
+        <item quantity="one">you could have made %1$s cup of espresso. Sleep would be another matter</item>
+        <item quantity="other">you could have made %1$s cups of espresso. Sleep would be another matter</item>
+    </plurals>
+    <plurals name="air_snail">
+        <item quantity="one">a garden snail would have covered %1$s metre at top speed</item>
+        <item quantity="other">a garden snail would have covered %1$s metres at top speed</item>
+    </plurals>
+    <plurals name="air_sloth">
+        <item quantity="one">a sloth would have covered %1$s kilometre, if it felt like it</item>
+        <item quantity="other">a sloth would have covered %1$s kilometres, if it felt like it</item>
+    </plurals>
+    <plurals name="air_tortoise">
+        <item quantity="one">a giant tortoise would have walked %1$s kilometre. Achilles never caught it</item>
+        <item quantity="other">a giant tortoise would have walked %1$s kilometres. Achilles never caught it</item>
+    </plurals>
+    <plurals name="air_football">
+        <item quantity="one">you could have refereed %1$s football match, stoppage time aside</item>
+        <item quantity="other">you could have refereed %1$s football matches, stoppage time aside</item>
+    </plurals>
+    <plurals name="air_train">
+        <item quantity="one">the train would have come from Vladivostok to Moscow %1$s time. Nobody counted the tea</item>
+        <item quantity="other">the train would have come from Vladivostok to Moscow %1$s times. Nobody counted the tea</item>
+    </plurals>
+    <plurals name="air_heart">
+        <item quantity="one">a calm heart would have beaten %1$s time</item>
+        <item quantity="other">a calm heart would have beaten %1$s times</item>
+    </plurals>
+    <plurals name="air_nails">
+        <item quantity="one">your nails have grown about %1$s millimetre</item>
+        <item quantity="other">your nails have grown about %1$s millimetres</item>
+    </plurals>
+    <plurals name="air_cage">
+        <item quantity="one">you could have performed John Cage’s 4′33″ %1$s time. The neighbours would not mind</item>
+        <item quantity="other">you could have performed John Cage’s 4′33″ %1$s times. The neighbours would not mind</item>
+    </plurals>
+    <plurals name="air_titanic">
+        <item quantity="one">you could have watched “Titanic” %1$s time. The iceberg would win every time</item>
+        <item quantity="other">you could have watched “Titanic” %1$s times. The iceberg would win every time</item>
     </plurals>
 </resources>

@@ -30,20 +30,14 @@ data class DashboardSnapshot(
 )
 
 /**
- * «Your week» (BL-072). The figures come together from one source: the server's listening journal
+ * The last seven days (BL-072), a line in «Total airtime» on Home. The figures come together from one source: the server's listening journal
  * once it holds seven full days, else the listening history and the home overview.
  */
 data class DashboardAnalytics(
     /** The server's own weekly total; shown only while there are no [recentDays]. */
     val weeklyListenSeconds: Long = 0,
-    val weeklyCompletedEpisodes: Int = 0,
     /** Seven days, oldest first (label = ISO date). */
     val recentDays: List<DashboardDay> = emptyList(),
-    val weekPodcastName: String = "",
-    val weekPodcastSeconds: Long = 0,
-    /** Known from the journal only; null when the podcast left the library. */
-    val weekPodcastId: Int? = null,
-    val weekPodcastArtworkUrl: String = "",
     val fromJournal: Boolean = false,
 )
 
@@ -115,7 +109,7 @@ class DashboardClient(
         )
         val saved = savedPage(SAVED_EPISODE_LIMIT, 0)
 
-        // Your week reads the account's own record, so every device shows the same days
+        // The week reads the account's own record, so every device shows the same days
         // (user, 29.10.2026: no device-only statistics).
         val now = Instant.ofEpochMilli(refreshedAtEpochMs)
         var journal: DashboardAnalytics? = null
@@ -221,15 +215,9 @@ class DashboardClient(
             val date = today.minusDays(back.toLong()).toString()
             DashboardDay(date, daily[date] ?: 0)
         }
-        val top = root.optJSONArray("top_podcasts").objects().firstOrNull()
         return DashboardAnalytics(
             weeklyListenSeconds = days.sumOf { it.listenSeconds },
-            weeklyCompletedEpisodes = root.optIntAny("finished", fallback = 0).coerceAtLeast(0),
             recentDays = days,
-            weekPodcastName = top?.optStringAny("name").orEmpty(),
-            weekPodcastSeconds = top?.optLongAny("seconds", fallback = 0)?.coerceAtLeast(0) ?: 0,
-            weekPodcastId = top?.optNullableInt("podcast_id"),
-            weekPodcastArtworkUrl = top?.optStringAny("artwork").orEmpty(),
             fromJournal = true,
         )
     }
@@ -244,11 +232,6 @@ class DashboardClient(
                 "seconds_listened",
                 "listen_time",
                 fallback = previous.weeklyListenSeconds,
-            ).coerceAtLeast(0),
-            weeklyCompletedEpisodes = weekly.optIntAny(
-                "episodes_completed",
-                "completed_episodes",
-                fallback = previous.weeklyCompletedEpisodes,
             ).coerceAtLeast(0),
             fromJournal = false,
         )
@@ -400,11 +383,11 @@ internal fun parseRecentHistory(
             ?: root.optJSONArray("episodes") ?: return previous
         else -> return previous
     }
-    data class Entry(val raw: String, val at: java.time.LocalDateTime, val seconds: Long, val podcast: String)
+    data class Entry(val raw: String, val at: java.time.LocalDateTime, val seconds: Long)
     val entries = items.objects().mapNotNull { item ->
         val raw = item.optStringAny("listendate", "listen_date")
         val at = parseServerTime(raw, zone) ?: return@mapNotNull null
-        Entry(raw, at, item.optLongAny("listenduration", "listen_duration", fallback = 0).coerceAtLeast(0), item.optStringAny("podcastname", "podcast_name"))
+        Entry(raw, at, item.optLongAny("listenduration", "listen_duration", fallback = 0).coerceAtLeast(0))
     }
     val bursts = entries.groupingBy { it.raw.take(16) }.eachCount().filterValues { it >= IMPORT_BURST }.keys
     val real = entries.filter { it.raw.take(16) !in bursts }
@@ -414,14 +397,8 @@ internal fun parseRecentHistory(
         val date = from.plusDays(offset.toLong())
         DashboardDay(date.toString(), week.filter { it.at.toLocalDate() == date }.sumOf { it.seconds })
     }
-    val top = week.filter { it.podcast.isNotBlank() }.groupBy { it.podcast }
-        .mapValues { (_, list) -> list.sumOf { it.seconds } }.maxByOrNull { it.value }
     return previous.copy(
         recentDays = days,
-        weekPodcastName = top?.key.orEmpty(),
-        weekPodcastSeconds = top?.value ?: 0,
-        weekPodcastId = null,
-        weekPodcastArtworkUrl = "",
         fromJournal = false,
     )
 }
@@ -468,12 +445,7 @@ internal fun dashboardSnapshotFromCacheJson(value: String): DashboardSnapshot? =
 
 private fun DashboardAnalytics.toJson(): JSONObject = JSONObject().apply {
     put("weekly_listen_seconds", weeklyListenSeconds)
-    put("weekly_completed", weeklyCompletedEpisodes)
     put("recent_days", JSONArray().apply { recentDays.forEach { put(it.toJson()) } })
-    put("week_podcast", weekPodcastName)
-    put("week_podcast_seconds", weekPodcastSeconds)
-    weekPodcastId?.let { put("week_podcast_id", it) }
-    put("week_podcast_artwork", weekPodcastArtworkUrl)
     put("from_journal", fromJournal)
 }
 
@@ -511,14 +483,9 @@ private fun DashboardEpisode.toJson(): JSONObject = JSONObject().apply {
 
 private fun dashboardAnalyticsFromJson(value: JSONObject) = DashboardAnalytics(
     weeklyListenSeconds = value.optLong("weekly_listen_seconds", 0),
-    weeklyCompletedEpisodes = value.optInt("weekly_completed", 0),
     recentDays = value.optJSONArray("recent_days").objects().map { item ->
         DashboardDay(item.optText("label"), item.optLong("seconds"))
     },
-    weekPodcastName = value.optText("week_podcast"),
-    weekPodcastSeconds = value.optLong("week_podcast_seconds"),
-    weekPodcastId = value.optNullableInt("week_podcast_id"),
-    weekPodcastArtworkUrl = value.optText("week_podcast_artwork"),
     fromJournal = value.optBoolean("from_journal"),
 )
 

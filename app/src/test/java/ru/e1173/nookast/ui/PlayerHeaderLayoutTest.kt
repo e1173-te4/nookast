@@ -42,8 +42,6 @@ class PlayerHeaderLayoutTest {
         compose.setContent {
             CompositionLocalProvider(LocalNookastColors provides nookastColors(ThemePalette.WINTER, dark = true)) {
                 PlayerHeader(
-                    wide = false,
-                    largeControls = false,
                     selectedTab = NowPlayingTab.PLAYBACK,
                     onTabSelected = {},
                     onCollapse = {},

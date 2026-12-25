@@ -64,12 +64,7 @@ class DashboardClientTest {
         val snapshot = DashboardSnapshot(
             analytics = DashboardAnalytics(
                 weeklyListenSeconds = 1200,
-                weeklyCompletedEpisodes = 2,
                 recentDays = listOf(DashboardDay("2026-12-29", 600)),
-                weekPodcastName = "One",
-                weekPodcastSeconds = 900,
-                weekPodcastId = 1,
-                weekPodcastArtworkUrl = "art",
                 fromJournal = true,
             ),
             playlists = listOf(
@@ -134,7 +129,5 @@ class DashboardClientTest {
         assertEquals(2400L, result.recentDays[6].listenSeconds)
         assertEquals(1200L, result.recentDays[4].listenSeconds)
         assertEquals(0L, result.recentDays[1].listenSeconds) // the import burst on the 24th
-        assertEquals("A", result.weekPodcastName)
-        assertEquals(3000L, result.weekPodcastSeconds)
     }
 }

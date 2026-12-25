@@ -49,9 +49,9 @@ class FeedHeadTest {
             Box(Modifier.wrapContentSize(Alignment.TopStart).width(width)) {
                 FeedHead(
                     title = stringResource(R.string.feed_title),
-                    count = { ListCount("100", false, 1f) },
+                    count = { ListCount(app.resources.getQuantityString(R.plurals.dashboard_episode_count, 100, 100), false, 1f) },
                     glyph = { Box(Modifier.size(44.dp)) },
-                    switch = { NookTextSegments(listOf(stringResource(R.string.feed_inbox), stringResource(R.string.feed_all)), 0, {}) },
+                    switch = { NookTextSegments(stringResource(R.string.feed_inbox) to stringResource(R.string.feed_all), 0, {}) },
                     play = { Text("play") },
                     controls = {
                         Spacer(Modifier.weight(1f))
@@ -70,6 +70,14 @@ class FeedHeadTest {
         assertFalse("the name is cut", layouts.single().isLineEllipsized(0))
     }
 
+    /** On two lines it would make the head jump with every tap on the switch. */
+    private fun assertCountOnOneLine() {
+        val layouts = mutableListOf<TextLayoutResult>()
+        val count = app.resources.getQuantityString(R.plurals.dashboard_episode_count, 100, 100)
+        compose.onNodeWithText(count).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals("lines of the count", 1, layouts.single().lineCount)
+    }
+
     private fun assertBeside(beside: Boolean, width: Dp = 334.dp) {
         val title = compose.onNodeWithText(app.getString(R.string.feed_title)).assertIsDisplayed().getUnclippedBoundsInRoot()
         val all = compose.onNodeWithText(app.getString(R.string.feed_all)).assertIsDisplayed().getUnclippedBoundsInRoot()
@@ -79,6 +87,7 @@ class FeedHeadTest {
         assertTrue("room between the name and the switch: $title $all", !beside || all.left - title.right > 12.dp)
         assertTrue("Play is under both: $play", play.top >= title.bottom && play.top >= all.bottom)
         assertWhole()
+        assertCountOnOneLine()
     }
 
     @Test
@@ -112,6 +121,30 @@ class FeedHeadTest {
         val all = compose.onNodeWithText(app.getString(R.string.feed_all)).getUnclippedBoundsInRoot()
         assertTrue("$title $all $play", play.top < title.bottom && all.right < play.left && title.right < all.left)
         assertWhole()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "ru-w360dp-h800dp-320dpi", fontScale = 1.15f, application = android.app.Application::class)
+    fun `slightly larger type keeps it beside the name`() {
+        show()
+        assertBeside(true)
+        val sizes = listOf(R.string.feed_inbox, R.string.feed_all).map { word ->
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(app.getString(word)).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            assertFalse("the word is cut", layouts.single().isLineEllipsized(0))
+            layouts.single().layoutInput.style.fontSize
+        }
+        assertEquals("both words have one size", sizes[0], sizes[1])
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "ru-w320dp-h700dp-320dpi", fontScale = 1.2f, application = android.app.Application::class)
+    fun `without room beside the name it keeps its full width below`() {
+        show(294.dp)
+        assertBeside(false, 294.dp)
+        val inbox = compose.onNodeWithText(app.getString(R.string.feed_inbox)).getUnclippedBoundsInRoot()
+        val all = compose.onNodeWithText(app.getString(R.string.feed_all)).getUnclippedBoundsInRoot()
+        assertTrue("the switch is squeezed: $inbox $all", all.right - inbox.left > 140.dp)
     }
 
     @Test

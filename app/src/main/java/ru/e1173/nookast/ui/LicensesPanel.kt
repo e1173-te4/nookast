@@ -1,17 +1,12 @@
 package ru.e1173.nookast.ui
 
-import ru.e1173.nookast.designsystem.NookButton
-import ru.e1173.nookast.designsystem.NookButtonVariant
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.fillMaxWidth
+import ru.e1173.nookast.designsystem.NookNavRow
+import ru.e1173.nookast.designsystem.NookSettingsFooter
+import ru.e1173.nookast.designsystem.NookSettingsGroup
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,7 +30,6 @@ import ru.e1173.nookast.R
  * dependencies, which may only be under the Apache License 2.0; the Manrope font, under the SIL
  * Open Font License 1.1, is not a dependency and is listed apart. Both texts ship in `assets/licenses`.
  */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun LicensesPanel() {
     val context = LocalContext.current
@@ -43,22 +37,11 @@ internal fun LicensesPanel() {
     val components by produceState(emptyList<String>()) {
         value = withContext(Dispatchers.IO) { componentLines(readAsset(context, ARTIFACTS)) + MANROPE }
     }
-    SettingsGroupLabel(R.string.licenses_title, Modifier.padding(top = 14.dp))
-    SettingsPanel {
-        Column(Modifier.padding(16.dp)) {
-            Text(
-                androidx.compose.ui.res.pluralStringResource(R.plurals.licenses_summary, components.size, components.size),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-            ) {
-                NookButton(variant = NookButtonVariant.Outline, onClick = { open = COMPONENTS }) { Text(stringResource(R.string.licenses_components)) }
-                NookButton(variant = NookButtonVariant.Outline, onClick = { open = APACHE }) { Text(stringResource(R.string.licenses_apache)) }
-                NookButton(variant = NookButtonVariant.Outline, onClick = { open = OFL }) { Text(stringResource(R.string.licenses_ofl)) }
-            }
-        }
+    NookSettingsFooter(androidx.compose.ui.res.pluralStringResource(R.plurals.licenses_summary, components.size, components.size))
+    NookSettingsGroup {
+        NookNavRow(stringResource(R.string.licenses_components), { open = COMPONENTS })
+        NookNavRow(stringResource(R.string.licenses_apache), { open = APACHE })
+        NookNavRow(stringResource(R.string.licenses_ofl), { open = OFL })
     }
     open?.let { asset ->
         val text by produceState("", asset) {

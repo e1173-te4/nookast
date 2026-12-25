@@ -231,7 +231,7 @@ class InboxFeedTest {
         compose.onAllNodesWithText("Episode 8").assertCountEquals(0)
         compose.onNodeWithContentDescription("More for this list").performClick()
         compose.onNodeWithText("Hide played").assertIsDisplayed()
-        compose.onNodeWithText("Show hidden").performClick()
+        compose.onNodeWithText("Hide «Not going to listen»").performClick()
         compose.onNodeWithText("Episode 8").assertIsDisplayed()
         render("all-hidden")
     }

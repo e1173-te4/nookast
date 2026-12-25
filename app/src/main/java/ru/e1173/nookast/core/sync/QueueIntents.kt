@@ -130,3 +130,6 @@ fun anchorForIndex(others: List<Int>, index: Int?): QueueAnchor = when {
     index > others.size -> QueueAnchor.LAST
     else -> QueueAnchor.after(others[index - 1])
 }
+
+/** Right below the lowest of the rows [above] that is still among [others]; the top when none is. */
+fun anchorBelow(others: List<Int>, above: List<Int>): QueueAnchor = above.lastOrNull { it in others }?.let(QueueAnchor::after) ?: QueueAnchor.FIRST

@@ -148,23 +148,23 @@ internal fun EpisodeCardScreen(
                         menu = buildList {
                             // Up Next lives here, not beside Play (user, 31.10.2026).
                             if (inQueue) {
-                                add(EpisodeMenuItem(stringResource(R.string.episode_card_remove_from_queue), actions.onRemoveFromQueue, destructive = true))
+                                add(EpisodeMenuItem(stringResource(R.string.episode_card_remove_from_queue), NookIcons.QueueRemove, actions.onRemoveFromQueue, destructive = true))
                             } else {
-                                add(EpisodeMenuItem(stringResource(R.string.add_to_queue), actions.onAddToQueue))
+                                add(EpisodeMenuItem(stringResource(R.string.add_to_queue), NookIcons.ListPlus, actions.onAddToQueue))
                             }
                             when {
-                                downloaded -> add(EpisodeMenuItem(stringResource(R.string.delete_download), actions.onDeleteDownload, destructive = true))
+                                downloaded -> add(EpisodeMenuItem(stringResource(R.string.delete_download), NookIcons.Trash, actions.onDeleteDownload, destructive = true))
                                 downloading -> Unit
-                                else -> add(EpisodeMenuItem(stringResource(R.string.download_episode), actions.onDownload))
+                                else -> add(EpisodeMenuItem(stringResource(R.string.download_episode), NookIcons.DownloadLine, actions.onDownload))
                             }
                             if (entry.completed == true) {
-                                add(EpisodeMenuItem(stringResource(R.string.mark_unplayed), actions.onMarkUnplayed))
+                                add(EpisodeMenuItem(stringResource(R.string.mark_unplayed), NookIcons.CircleDot, actions.onMarkUnplayed))
                             } else {
-                                add(EpisodeMenuItem(stringResource(R.string.mark_played_action), actions.onMarkPlayed))
+                                add(EpisodeMenuItem(stringResource(R.string.mark_played_action), NookIcons.CheckLine, actions.onMarkPlayed))
                             }
                             hiddenMenuItem(hiding.onHide(entry.episodeId), hiding.onRestore(entry.episodeId))?.let(::add)
                             if (!entry.podcastName.isNullOrBlank()) {
-                                add(EpisodeMenuItem(stringResource(R.string.episode_card_go_to_podcast), actions.onOpenPodcast))
+                                add(EpisodeMenuItem(stringResource(R.string.episode_card_go_to_podcast), NookIcons.Library, actions.onOpenPodcast))
                             }
                         },
                         onBack = actions.onBack,
@@ -299,13 +299,15 @@ internal fun EpisodeCardScreen(
                             scale,
                             badge = if (chapters.all(DescriptionTimestamp::fromDescription)) stringResource(R.string.chapters_from_description) else null,
                         ) {
-                            Box(Modifier.padding(6.dp)) {
+                            Box(Modifier.padding(start = 6.dp, top = 6.dp, end = 6.dp)) {
                                 ChapterList(
                                     chapters = chapters,
                                     // Only the episode that plays has a current chapter.
                                     positionMs = if (isCurrent) positionMs() else -1L,
                                     largeControls = largeControls,
                                     onSelect = actions.onPlayFrom,
+                                    cardSide = 6.dp,
+                                    cardBottom = 6.dp,
                                 )
                             }
                         }
@@ -465,10 +467,7 @@ internal fun CardSection(title: String, scale: Float, badge: String? = null, con
 internal fun EpisodeInformation(entry: QueueListEntry, downloaded: Boolean, scale: Float, onOpenPodcast: () -> Unit) {
     val colors = LocalNookastColors.current
     val locale = LocalConfiguration.current.locales[0]
-    val number = episodeNumberLabel(
-        LocalEpisodeNumbers.current[entry.episodeId]?.takeUnless(EpisodeNumber::isEmpty)
-            ?: episodeTitleParts(entry.episodeTitle.orEmpty()).number,
-    )
+    val number = episodeNumberWords(entry.episodeId, entry.episodeTitle.orEmpty())
     val duration = entry.durationSeconds?.takeIf { it > 0 }
     val listened = entry.listenDurationSeconds?.takeIf { it > 0 }
     val rows = buildList<Triple<String, String, (() -> Unit)?>> {

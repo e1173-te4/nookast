@@ -163,6 +163,13 @@ internal class PlaybackItemFactory(
         return context.toEntry(playbackId) to context.positionMs
     }
 
+    /** The episode left finished in the player before a restart ([FinishedInPlace]). */
+    suspend fun finishedEntry(finishedId: Int): QueueListEntry? {
+        val context = database.offlineCacheDao().getCurrentPlaybackContext()?.takeIf { it.completed } ?: return null
+        val playbackId = restorablePlaybackEpisodeId(context, finishedId) ?: return null
+        return context.toEntry(playbackId)
+    }
+
     /** Completed downloads, newest first, enriched from the episode cache when it is known. */
     suspend fun downloadedEntries(): List<QueueListEntry> =
         downloadManager.completedEpisodes().map { download ->

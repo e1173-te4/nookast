@@ -78,11 +78,11 @@ by side.<br>
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="screenshots/phone-dashboard-week.png" alt="Home scrolled to Your week in the dark On Air theme">
-      <sub>Your week in the On Air theme 📊 Listening time, a bar for each day
-      and the podcast of the week come from your server.<br>
-      <i>Ваша неделя в теме «Эфир»: сколько вы слушали, как это разложилось по дням и какой
-      подкаст звучал чаще всего.</i></sub>
+      <img src="screenshots/phone-dashboard-week.png" alt="Home scrolled to Total airtime in the dark On Air theme">
+      <sub>Total airtime in the On Air theme 🌕 All the hours you have listened to, and what would have
+      fitted into them.<br>
+      <i>«Всего в эфире» в теме «Эфир»: сколько часов вы наслушали и на что ещё хватило бы этого
+      времени.</i></sub>
     </td>
     <td width="50%" valign="top">
       <img src="screenshots/phone-feed.png" alt="The Feed with the newest episodes in the light Beacon theme">

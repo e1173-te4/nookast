@@ -138,7 +138,7 @@ internal fun sceneModel(s: PlaybackUiState, state: SourceState, focus: SceneFocu
         fetchPercent = (s.serverDownload as? ServerDownloadProgress.Running)?.percent,
         serverFetching = serverFetching,
         cached = cached,
-        offer = state == SourceState.BLOCKED && server == LinkState.OK && !s.isOnServer,
+        offer = state == SourceState.BLOCKED && !p.origin.missing && server == LinkState.OK && !s.isOnServer,
         shareLeft = if (s.durationMs > 0) ((s.durationMs - s.positionMs).toFloat() / s.durationMs).coerceIn(0f, 1f) else .9f,
         running = p.running || state == SourceState.CHECKING,
         focus = focus,
@@ -272,7 +272,7 @@ private val WHYS = mapOf(
 
 /** Every explanation of the current language, for the line count that suits them all. */
 internal fun Resources.allWhys(): List<String> =
-    WHYS.values.map { getString(it) } + listOf(R.string.src_why_cached_host_down, R.string.src_why_server_stuck, R.string.src_why_server_no_cache).map { getString(it) }
+    WHYS.values.map { getString(it) } + listOf(R.string.src_why_missing, R.string.src_why_cached_host_down, R.string.src_why_server_stuck, R.string.src_why_server_no_cache).map { getString(it) }
 
 internal fun Resources.cardModel(
     s: PlaybackUiState,
@@ -284,7 +284,9 @@ internal fun Resources.cardModel(
 ): SourceCardModel {
     val scene = sceneModel(s, state, focus)
     val labels = sceneLabels(this, s, state, scene, story, nowMs)
+    val missing = state == SourceState.BLOCKED && s.probes.origin.missing
     val why = when {
+        missing -> getString(R.string.src_why_missing)
         // BL-010: a copy that was on the server before this episode started, with no sign of a host failure, just
         // plays from there. A copy made during this session (serverDownload set) was made because the host failed.
         state == SourceState.SERVER_COPY -> getString(
@@ -316,7 +318,7 @@ internal fun Resources.cardModel(
         R.string.src_scene_description,
         ms(scene.net, scene.netMs, R.string.src_desc_none),
         ms(scene.server, scene.serverMs, if (s.probes.server.health.stopsSync) R.string.src_desc_sick else R.string.src_desc_no_answer),
-        ms(scene.host, scene.hostMs, R.string.src_desc_no_answer),
+        ms(scene.host, scene.hostMs, if (missing) R.string.src_desc_missing else R.string.src_desc_no_answer),
         if (scene.local || scene.cached) getString(R.string.src_desc_whole) else runwayText((s.bufferedAheadMs / 1000).coerceAtLeast(0)),
     )
     val history = focus?.let {
@@ -359,7 +361,7 @@ internal fun Resources.cardModel(
     }
     return SourceCardModel(
         overline = getString(R.string.src_card_overline),
-        title = getString(TITLES.getValue(state)),
+        title = getString(if (missing) R.string.src_title_missing else TITLES.getValue(state)),
         subtitle = subtitle,
         why = why,
         whyAll = allWhys(),
@@ -384,7 +386,11 @@ internal fun Resources.pillModel(s: PlaybackUiState, state: SourceState, quick: 
     when (state) {
         SourceState.OK -> { label = getString(R.string.src_pill_direct); short = label; tone = PillTone.NORMAL }
         SourceState.CHECKING -> { label = getString(R.string.src_pill_checking); short = label; tone = PillTone.RUN }
-        SourceState.BLOCKED -> { label = getString(R.string.src_pill_host_down); short = getString(R.string.src_pill_host_down_short); tone = PillTone.BAD }
+        SourceState.BLOCKED -> if (s.probes.origin.missing) {
+            label = getString(R.string.src_pill_missing); short = label; tone = PillTone.BAD
+        } else {
+            label = getString(R.string.src_pill_host_down); short = getString(R.string.src_pill_host_down_short); tone = PillTone.BAD
+        }
         SourceState.DOWNLOADING -> { label = getString(R.string.src_pill_fetching); short = getString(R.string.src_pill_fetching_short); tone = PillTone.ACCENT }
         SourceState.SERVER_COPY -> { label = getString(R.string.src_pill_from_server); short = label; tone = PillTone.NORMAL }
         // The rescue's PinePods takes the whole file from the host before the first byte: say it waits.
@@ -407,6 +413,7 @@ internal fun Resources.pillModel(s: PlaybackUiState, state: SourceState, quick: 
             when {
                 quick.running -> { label = getString(R.string.src_pill_checking); short = label; tone = PillTone.RUN }
                 quick.internet == ProbeStatus.FAIL -> { label = getString(R.string.src_quick_no_internet); short = label; tone = PillTone.BAD }
+                quick.origin.missing -> { label = getString(R.string.src_pill_missing); short = label; tone = PillTone.BAD }
                 quick.origin.status == ProbeStatus.FAIL -> {
                     label = getString(R.string.src_quick_host_silent, (quick.server.latencyMs ?: 0L).toInt())
                     short = getString(R.string.src_quick_host_silent_short)

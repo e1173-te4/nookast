@@ -45,6 +45,12 @@ class ControlJournal internal constructor(
         ),
     )
 
+    /** The second file of [SignalRecorder]: its own size limit and its own switch. */
+    constructor(context: Context, name: String) : this(
+        directory = File(context.applicationContext.filesDir, "$DIRECTORY-$name"),
+        preferences = context.applicationContext.getSharedPreferences("${PREFERENCES_NAME}_$name", Context.MODE_PRIVATE),
+    )
+
     interface Clock {
         fun elapsedRealtimeMs(): Long
         fun wallTimeMs(): Long
@@ -129,8 +135,8 @@ class ControlJournal internal constructor(
      * Writes the whole journal into [exportDirectory] and returns the file, for sharing through
      * a FileProvider. Blocking: call off the main thread.
      */
-    fun exportTo(exportDirectory: File): File {
-        val text = readAll()
+    fun exportTo(exportDirectory: File, appendix: String = ""): File {
+        val text = readAll() + appendix
         exportDirectory.mkdirs()
         exportDirectory.listFiles()?.forEach { it.delete() }
         val stamp = EXPORT_STAMP.format(Instant.ofEpochMilli(clock.wallTimeMs()))
@@ -202,6 +208,12 @@ class ControlJournal internal constructor(
 
         /** A synchronization error by place and class, never its message (docs/SYNC.md §8.2). */
         SYNC("SYNC"),
+
+        /** Frame and cover timings by screen name (BL-102, [FrameLog]). */
+        PERF("PERF"),
+
+        /** Everything the system reports, in its own file (BL-102, [SignalRecorder]). */
+        SIGNAL("SIGNAL"),
         MARK("MARK"),
     }
 

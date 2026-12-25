@@ -79,33 +79,6 @@ class DockBoost(
     val unavailable: String? = null,
 )
 
-/** Whole decibels; the thumb follows the finger between them. */
-@Composable
-fun NookBoostSlider(
-    valueDb: Int,
-    maxDb: Int,
-    label: String,
-    valueText: String,
-    onChange: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var dragging by remember { mutableFloatStateOf(Float.NaN) }
-    NookSlider(
-        value = if (dragging.isNaN()) valueDb.toFloat() else dragging,
-        onValueChange = { next ->
-            dragging = next
-            val whole = Math.round(next).coerceIn(0, maxDb)
-            if (whole != valueDb) onChange(whole)
-        },
-        valueRange = 0f..maxDb.toFloat(),
-        onValueChangeFinished = { dragging = Float.NaN },
-        modifier = modifier.semantics {
-            contentDescription = label
-            stateDescription = valueText
-        },
-    )
-}
-
 /**
  * Whether the listener goes by focus: TalkBack, a keyboard, a knob. Only for them does the focus move
  * with the dock (BL-041); a finger already is where it pressed.

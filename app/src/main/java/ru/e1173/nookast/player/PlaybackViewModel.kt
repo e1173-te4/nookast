@@ -177,7 +177,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
     private val mediaTechnicalInfoClient = MediaTechnicalInfoClient()
     private val clock: Clock = Clock.systemUTC()
     private var controllerFuture: ListenableFuture<MediaController>? = null
-    private var controller: MediaController? = null
+    private var controller: Player? = null
     private var connectJob: Job? = null
     private var positionJob: Job? = null
     private var probeJob: Job? = null
@@ -283,13 +283,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 {
                     if (controllerFuture !== future) return@addListener
                     runCatching { future.get() }
-                        .onSuccess { mediaController ->
-                            controller = mediaController
-                            mediaController.addListener(this@PlaybackViewModel)
-                            _state.update { it.copy(isConnected = true) }
-                            publishPlayerState(mediaController)
-                            startPositionUpdates()
-                        }
+                        .onSuccess(::attach)
                         .onFailure {
                             MediaController.releaseFuture(future)
                             controllerFuture = null
@@ -299,6 +293,15 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 ContextCompat.getMainExecutor(getApplication<Application>()),
             )
         }
+    }
+
+    /** The controller of [connect]; the scenario tests give a player of their own (BL-097). */
+    internal fun attach(player: Player) {
+        controller = player
+        player.addListener(this)
+        _state.update { it.copy(isConnected = true) }
+        publishPlayerState(player)
+        startPositionUpdates()
     }
 
     /** Plays [entries] from [selectedIndex]; [startPositionMs] overrides the saved position (a chapter picked on the card). */
@@ -640,7 +643,8 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
 
     /**
      * Marks the current episode played. Now Playing then shows the next queued episode, playing on
-     * if it was playing (user, 29.10.2026); with nothing queued the player empties and closes.
+     * if it was playing (user, 29.10.2026); with nothing queued the player empties and closes. An episode
+     * from outside the queue stays, paused, as it does at its end (DEC-105).
      */
     fun markCurrentPlayed(next: List<QueueListEntry> = emptyList()) {
         // Q-31: the episode that was right below it, or the top after the bottom; read the
@@ -652,6 +656,12 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         val episodeId = current.currentEpisodeId ?: return
         if (current.isMarkedPlayed) return
         val wasPlaying = current.isPlaying
+        // The service ends it as at its natural end, so that a restart also brings it back finished.
+        val staysHere = PlaybackActivity.stopsAfterEpisodeId == episodeId
+        if (staysHere && PlaybackActivity.finishCurrentHere?.invoke() == true) {
+            _state.update { it.copy(isPlaying = false, isMarkedPlayed = true) }
+            return
+        }
         controller?.pause()
         _state.update { it.copy(isPlaying = false, isMarkedPlayed = true) }
         actionScope.launch {
@@ -688,7 +698,10 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
             val following = next.filter { it.episodeId != episodeId }
             val nextId = episodeAfterMarkedPlayed(episodeId, next.map(QueueListEntry::episodeId), playlistIds)
             val nextIndex = following.indexOfFirst { it.episodeId == nextId }.coerceAtLeast(0)
-            if (following.isNotEmpty()) {
+            if (staysHere) {
+                // The service is gone, the episode is still not a part of the queue: nothing follows it.
+                controller?.let(::publishPlayerState)
+            } else if (following.isNotEmpty()) {
                 openQueue(following, nextIndex, autoPlay = wasPlaying)
             } else {
                 controller?.clearMediaItems()
@@ -780,7 +793,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
             var origin = NodeProbe()
             probeEach(targets) { node, result ->
                 applyProbe(node, result)
-                val answered = NodeProbe().answered(result.ok, result.latencyMs)
+                val answered = NodeProbe().answered(result.ok, result.latencyMs, result.missing)
                 when (node) {
                     Node.INTERNET -> internet = answered.status
                     Node.SERVER -> server = answered
@@ -802,7 +815,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
 
     private class CheckTargets(val server: String?, val origin: String?)
 
-    private class NodeResult(val ok: Boolean, val latencyMs: Long, val all: List<EndpointProbeResult>)
+    private class NodeResult(val ok: Boolean, val latencyMs: Long, val all: List<EndpointProbeResult>, val missing: Boolean = false)
 
     private fun checkTargets(): CheckTargets {
         val server = sessionStore.load()?.serverUrl?.let { url ->
@@ -833,7 +846,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         targets.origin?.let { url ->
             launch {
                 val r = withContext(Dispatchers.IO) { reachabilityClient.probe(url, probeHeaders(url)) }
-                onResult(Node.ORIGIN, NodeResult(r.isAvailable, r.latencyMs, listOf(r)))
+                onResult(Node.ORIGIN, NodeResult(r.isAvailable, r.latencyMs, listOf(r), r.saysFileMissing()))
             }
         }
     }
@@ -862,7 +875,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 probes = when (node) {
                     Node.INTERNET -> p.copy(internet = p.internet.answered(result.ok, result.latencyMs))
                     Node.SERVER -> p.copy(server = p.server.answered(result.ok, result.latencyMs))
-                    Node.ORIGIN -> p.copy(origin = p.origin.answered(result.ok, result.latencyMs))
+                    Node.ORIGIN -> p.copy(origin = p.origin.answered(result.ok, result.latencyMs, result.missing))
                 },
             )
         }
@@ -879,6 +892,9 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         return listOfNotNull(extras.getString(EXTRA_PRIMARY_MEDIA_URL), extras.getString(EXTRA_FALLBACK_MEDIA_URL))
             .firstOrNull { url -> session == null || !MediaSourceResolver.isPinePodsMediaRequest(session.serverUrl, url) }
     }
+
+    /** Without internet a portal or a router answers 404 for the host (DEC-081). */
+    private fun EndpointProbeResult.saysFileMissing() = fileMissing && internetValidated()
 
     private fun internetValidated(): Boolean =
         runCatching { connectivity?.getNetworkCapabilities(connectivity.activeNetwork) }.getOrNull()
@@ -1063,6 +1079,8 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
     private fun MediaItem.resumePositionMs(): Long =
         mediaMetadata.extras?.getLong(EXTRA_RESUME_POSITION_MS, 0) ?: 0
 
+    private var finishedShown = false
+
     private fun publishPlayerState(player: Player, fromTicker: Boolean = false) {
         pendingOpen?.let { pending ->
             // Until the controller holds the opened episode, its callbacks describe the old one.
@@ -1158,6 +1176,10 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         }
         val bandwidth = bandwidthEstimate()
         val originHost = originUrl(item)?.let(Uri::parse)?.host.orEmpty()
+        val finished = item != null && PlaybackActivity.finishedEpisodeId?.toString() == item.mediaId
+        // Played again, a finished episode is no longer shown as played.
+        val startedOver = finishedShown && !finished
+        finishedShown = finished
         val serverHost = sessionStore.load()?.serverUrl?.let { ru.e1173.nookast.auth.ServerAddress.normalize(it).getOrNull()?.host }.orEmpty()
         _state.update {
             val episodeId = item?.mediaId?.toIntOrNull()
@@ -1169,7 +1191,8 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 serverHost = serverHost,
                 probes = if (sourceChanged || episodeChanged) it.probes.copy(origin = NodeProbe(), checkedAtElapsedMs = 0L) else it.probes,
                 currentEpisodeId = episodeId,
-                followingEpisodeId = player.followingEpisodeId(),
+                // Nothing follows an episode from outside the queue by itself (DEC-105).
+                followingEpisodeId = player.followingEpisodeId().takeIf { PlaybackActivity.stopsAfterEpisodeId != episodeId },
                 title = item?.mediaMetadata?.title?.toString().orEmpty(),
                 podcastName = item?.mediaMetadata?.artist?.toString().orEmpty(),
                 artworkUrl = item?.artworkSourceUrl().orEmpty(),
@@ -1204,7 +1227,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 sourceAnswered = sourceAnswered,
                 streamFullyCached = streamFullyCached,
                 isLocalSource = localSource,
-                isMarkedPlayed = if (episodeId != it.currentEpisodeId) false else it.isMarkedPlayed,
+                isMarkedPlayed = finished || (episodeId == it.currentEpisodeId && it.isMarkedPlayed && !startedOver),
                 mediaSizeBytes = if (technicalInfoSourceChanged) null else it.mediaSizeBytes,
                 bitrateKbps = when {
                     technicalInfoSourceChanged -> trackKbps
@@ -1219,7 +1242,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 seekBackSeconds = playbackPreferences.seekBackSeconds,
                 seekForwardSeconds = playbackPreferences.seekForwardSeconds,
                 diagnosticResults = if (sourceChanged) emptyList() else it.diagnosticResults,
-                error = stoppedError(ownErrorCode(player), player.playWhenReady, remoteSourceUrl != null, ::internetValidated),
+                error = stoppedError(ownErrorCode(player), player.playWhenReady, remoteSourceUrl != null, PlaybackActivity.lastErrorKind, ::internetValidated),
             )
         }
         item?.mediaId?.toIntOrNull()?.takeIf { it > 0 && it != feedChaptersEpisodeId }?.let(::loadFeedChapters)
@@ -1360,7 +1383,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
             _state.update {
                 val reach = if (result.isAvailable) StreamReachability.AVAILABLE else StreamReachability.UNAVAILABLE
                 // The stream's own check is also its node's (DEC-069): the server for its copy, else the host.
-                val node = (if (fromServer) it.probes.server else it.probes.origin).answered(result.isAvailable, result.latencyMs)
+                val node = (if (fromServer) it.probes.server else it.probes.origin).answered(result.isAvailable, result.latencyMs, !fromServer && result.saysFileMissing())
                 it.copy(
                     streamReachability = reach,
                     streamHost = result.resolvedHost.ifBlank { result.requestedHost },

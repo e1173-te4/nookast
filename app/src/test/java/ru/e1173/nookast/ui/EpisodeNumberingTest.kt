@@ -16,6 +16,7 @@ class EpisodeNumberingTest {
     fun takesSeasonAndEpisodeMarksOutOfTitles() {
         assertEquals(EpisodeTitleParts("Big News", EpisodeNumber(2, 99)), episodeTitleParts("S02E99 - Big News"))
         assertEquals(EpisodeTitleParts("Big News", EpisodeNumber(2, 5)), episodeTitleParts("Big News (S2 E5)"))
+        assertEquals(EpisodeTitleParts("A Thin Place?", EpisodeNumber(8, 7)), episodeTitleParts("A Thin Place? (S8, E7)"))
         assertEquals(EpisodeTitleParts("Шоу — Гости", EpisodeNumber(3, 12)), episodeTitleParts("Шоу | Сезон 3, выпуск 12 | Гости"))
         assertEquals(EpisodeTitleParts("Finale", EpisodeNumber(1, 10)), episodeTitleParts("Season 1 Episode 10: Finale"))
     }

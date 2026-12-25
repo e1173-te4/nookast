@@ -7,6 +7,7 @@ import ru.e1173.nookast.core.sync.QueueIntent
 import ru.e1173.nookast.core.sync.SyncRepositories
 import ru.e1173.nookast.core.sync.HiddenEpisodeUndo
 import ru.e1173.nookast.core.sync.SyncRepository
+import ru.e1173.nookast.core.sync.anchorBelow
 import ru.e1173.nookast.core.sync.anchorForIndex
 import ru.e1173.nookast.sync.ProgressCause
 import ru.e1173.nookast.sync.ProgressMutation
@@ -315,7 +316,7 @@ class SyncStore(private val database: SyncDatabase) {
                 QueueIntent.Add(mutation.episodeId, anchorForIndex(local - mutation.episodeId, mutation.destinationIndex), counter, operationId)
             is QueueMutation.Remove -> QueueIntent.Remove(mutation.episodeId, counter, operationId)
             is QueueMutation.Move ->
-                QueueIntent.Move(mutation.episodeId, anchorForIndex(local - mutation.episodeId, mutation.destinationIndex), counter, operationId)
+                QueueIntent.Move(mutation.episodeId, anchorBelow(local - mutation.episodeId, mutation.above), counter, operationId)
             is QueueMutation.Clear -> QueueIntent.Clear(local.toSet(), counter, operationId)
         }
     }

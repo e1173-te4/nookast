@@ -6,7 +6,10 @@ import android.net.Uri
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
+import coil3.EventListener
 import coil3.ImageLoader
+import coil3.decode.DecodeResult
+import coil3.decode.Decoder
 import coil3.decode.DataSource
 import coil3.decode.ImageSource
 import coil3.fetch.FetchResult
@@ -30,6 +33,7 @@ import kotlinx.coroutines.withContext
 import com.google.common.util.concurrent.MoreExecutors
 import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
+import ru.e1173.nookast.diagnostics.PerfCounters
 import okio.FileSystem
 import okio.Path.Companion.toOkioPath
 
@@ -86,6 +90,7 @@ object ArtworkImages {
             }
             .memoryCache { MemoryCache.Builder().maxSizePercent(context.applicationContext, MEMORY_SHARE).build() }
             .diskCache(null)
+            .eventListenerFactory { CoverTimings() }
             .build()
 
     /** The key a cover of [url] decoded at [maxPx] has in memory, to show it without waiting. */
@@ -123,7 +128,7 @@ object ArtworkImages {
 
     /** The cover of [sources] (own URL first, podcast cover second) already in memory (R-06). */
     fun peekFirst(context: Context, sources: List<String>, maxPx: Int): Bitmap? =
-        fallbacks.peek(sources) { peek(context, it, maxPx) }
+        fallbacks.peek(sources) { peek(context, it, maxPx) }?.also { PerfCounters.coverMemory.incrementAndGet() }
 
     /** A fallback of [sources] in memory to hold while the first loads ([ArtworkFallbacks.interim]). */
     fun peekInterim(context: Context, sources: List<String>, maxPx: Int): Bitmap? =
@@ -134,6 +139,23 @@ object ArtworkImages {
         fallbacks.load(sources) { load(context, it, maxPx) }
 
     private const val MEMORY_SHARE = 0.2
+}
+
+/** Decode times and memory hits of one request, for the frame log (BL-102). */
+private class CoverTimings : EventListener() {
+    private var decodeStartNs = 0L
+
+    override fun decodeStart(request: ImageRequest, decoder: Decoder, options: Options) {
+        decodeStartNs = System.nanoTime()
+    }
+
+    override fun decodeEnd(request: ImageRequest, decoder: Decoder, options: Options, result: DecodeResult?) {
+        PerfCounters.coverDecodeNs.addAndGet(System.nanoTime() - decodeStartNs)
+    }
+
+    override fun onSuccess(request: ImageRequest, result: SuccessResult) {
+        if (result.dataSource == DataSource.MEMORY_CACHE) PerfCounters.coverMemory.incrementAndGet()
+    }
 }
 
 /** Media3 session artwork through the same loader (plan 5.3) instead of a second pipeline. */

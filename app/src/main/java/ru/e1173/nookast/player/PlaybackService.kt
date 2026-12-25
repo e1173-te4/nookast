@@ -48,9 +48,11 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -83,6 +85,7 @@ import ru.e1173.nookast.offline.EpisodeDownloadManager
 import ru.e1173.nookast.sync.ProgressCause
 import ru.e1173.nookast.sync.ProgressMutation
 import ru.e1173.nookast.sync.SyncWorkScheduler
+import ru.e1173.nookast.ui.descriptionChapterList
 
 /**
  * Owns the process-wide player and publishes it to Android system and legacy media controllers.
@@ -126,6 +129,24 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
 
     // The next control read follows this device's own long pause: it may only offer (see decideStartRead).
     private var resumedHereAfterPause = false
+
+    // The rewind after a long break (BL-120, SYNC.md §5.10a); all of it lives on the player's thread.
+    private val syncClock by lazy { ru.e1173.nookast.core.sync.AndroidSyncClock(this) }
+    private val lastHeard by lazy { LastHeardStore(getSharedPreferences(LastHeardStore.NAME, Context.MODE_PRIVATE), syncClock) }
+
+    /** The item whose start is decided: only from then on may its playing count as "heard now". */
+    private var heardMediaId: String? = null
+    private var heardMarkedElapsedMs = 0L
+
+    /** The place the rewind left, until playback comes back to it. */
+    private var rewoundFromMs: Long? = null
+    private var userSeeks = 0
+    private var rewindEventId: Long? = null
+
+    private var followSeekPending = false
+
+    /** The source the same item moves to, until its transition arrives: see [isOwnSourceSwitch]. */
+    private var switchingToUrl: String? = null
     private var pausedAtElapsedMs = 0L
     private var finalProgressWritten = false
 
@@ -186,6 +207,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
     private var recoveryAttempt = 0
     private var networkCallbackRegistered = false
     private var keepCompletedContextOnEmptyTransition = false
+    private var finishedInPlace: FinishedInPlace? = null
 
     @Volatile
     private var seenNetwork: Network? = null
@@ -289,6 +311,8 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         val away = android.os.SystemClock.elapsedRealtime() - since
         journal.record(ControlJournal.Category.DEVICE) { "ignition on after ${away / 1_000}s playing=${player.isPlaying} items=${player.mediaItemCount}" }
         if (player.isPlaying || player.mediaItemCount == 0 || away > RESUME_AFTER_IGNITION_MS) return
+        // It ended meanwhile: nothing was interrupted.
+        if (finishedInPlace?.holdsCurrent == true) return
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()
     }
@@ -422,6 +446,24 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             .setSeekBackIncrementMs(playbackPreferences.seekBackSeconds * 1_000L)
             .setSeekForwardIncrementMs(playbackPreferences.seekForwardSeconds * 1_000L)
             .build()
+        // Before the service itself: what it writes on a stop depends on whether the episode is over.
+        finishedInPlace = FinishedInPlace(
+            player = player,
+            preferences = playbackPreferences,
+            complete = {
+                // The episode is over here: an answer still on its way would take the player back and undo "played" (S116).
+                controlReadJob?.cancel()
+                player.currentMediaItem?.mediaId?.let(::startDecided)
+                val endMs = player.duration.takeIf { it != C.TIME_UNSET }
+                    // Marked played before the sound was loaded: the length the episode came with.
+                    ?: player.currentMediaItem?.mediaMetadata?.extras?.getLong(PlaybackViewModel.EXTRA_DURATION_MS, 0)?.takeIf { it > 0 }
+                persistProgress(ProgressCause.COMPLETE, explicitPositionMs = endMs)
+                persistPlaybackContext(completed = true, explicitPositionMs = endMs)
+            },
+            startOverMs = { skipController?.startOverMs() ?: 0L },
+            ownSeek = { appSeekPending = true },
+        ).also(player::addListener)
+        PlaybackActivity.finishCurrentHere = { finishedInPlace?.finishHere() == true }
         player.addListener(this)
         updatePreload(player)
         soundController = SoundController(
@@ -760,7 +802,11 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         queuePlaylistFollower = QueuePlaylistFollower(
             player = player,
             queue = database.queueDao().observeQueueEntries().survivingStorageErrors(this, "queue follow"),
-            sync = QueuePlaylistSync(itemFactory) { withContext(Dispatchers.IO) { sessionStore.load() } },
+            sync = QueuePlaylistSync(
+                itemFactory,
+                loadSession = { withContext(Dispatchers.IO) { sessionStore.load() } },
+                queueSeen = { currentId, queue -> finishedInPlace?.queueSeen(currentId, queue) },
+            ),
             onFailure = { failure ->
                 journal.record(ControlJournal.Category.PLAYER) { "queue follow failed: ${failure.javaClass.simpleName}" }
             },
@@ -800,6 +846,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
                     persistProgress(ProgressCause.PERIODIC)
                     persistPlaybackContext(completed = false)
                     checkReplay(player)
+                    noteHeard()
                     // The last minutes: check the next episode's host once more, on today's network.
                     val left = player.duration - player.currentPosition
                     if (player.duration > 0 && left in 0..NEXT_WARM_BEFORE_END_MS) warmNext(force = false, lastMinutes = true)
@@ -819,6 +866,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         UpstreamTransfers.shared.clear()
         persistFinalProgressSynchronously()
         PlaybackActivity.openEpisodeId = null
+        PlaybackActivity.finishCurrentHere = null
         // The listener is removed below, so the player's last isPlaying = false never arrives. A
         // service started again in this process cannot tell how long it was away: a new session.
         PlaybackSessions.close()
@@ -887,8 +935,10 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         }
         if (isPlaying) startReplayCheck()
         if (isPlaying) startControlRead()
-        if (!isPlaying) {
+        // Finished here: a pause would undo the completion just written.
+        if (!isPlaying && finishedInPlace?.holdsCurrent != true) {
             persistProgress(ProgressCause.PAUSE)
+            noteHeard(force = true)
             persistPlaybackContext(completed = false)
             if (mediaLibrarySession?.player?.playWhenReady == false) {
                 switchToDownloadedFileIfReady()
@@ -1038,7 +1088,8 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         journal.record(ControlJournal.Category.PLAYER) {
             "state=${ControlJournalFormat.playbackState(playbackState)}"
         }
-        if (playbackState == Player.STATE_ENDED) {
+        // An episode from outside the queue stays, finished, instead (DEC-105).
+        if (playbackState == Player.STATE_ENDED && finishedInPlace?.finishHere() != true) {
             persistProgress(ProgressCause.COMPLETE)
             closeLastEpisode()
         }
@@ -1074,6 +1125,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
      * loaded, and without a network the episode would neither finish nor give way to the next one.
      */
     private fun finishCurrentEpisode() {
+        if (finishedInPlace?.finishHere() == true) return
         val player = mediaLibrarySession?.player ?: return
         persistProgress(ProgressCause.COMPLETE, explicitPositionMs = player.duration.takeIf { it != C.TIME_UNSET })
         if (!player.hasNextMediaItem()) return closeLastEpisode()
@@ -1140,6 +1192,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         val httpStatus = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
         // Without internet a portal page or a router refusal is the network talking, not the source (DEC-081).
         val kind = offlineAwareErrorKind(playbackErrorKind(error.errorCode, httpStatus), item.isRemoteMedia(), isNetworkValidated())
+        PlaybackActivity.lastErrorKind = kind
         // What failed and on which network: the device log of 11.12 had no error at all (CYCLE-1.2.8 §1.1).
         journal.record(ControlJournal.Category.PLAYER) {
             "error ${ControlJournalFormat.playerError(error.errorCode, httpStatus, kind.name, error.cause)} " +
@@ -1203,11 +1256,23 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         resumedHereAfterPause = false
         NativeChapters.reset(mediaItem?.mediaId)
         replayDetector.reset()
-        controlReadJob?.cancel()
-        controlReadMediaId = null
+        val sourceSwitched = isOwnSourceSwitch(switchingToUrl, trackedMediaItem?.mediaId, mediaItem?.mediaId, itemUrl, reason)
+        switchingToUrl = null
+        if (!sourceSwitched) {
+            controlReadJob?.cancel()
+            controlReadMediaId = null
+            heardMediaId = null
+            rewoundFromMs = mediaItem?.mediaId?.toIntOrNull()?.let { lastHeard.rewoundFromMs(heardAccount(), it) }
+        }
+        val resumePositionMs = mediaItem?.mediaMetadata?.extras
+            ?.getLong(PlaybackViewModel.EXTRA_RESUME_POSITION_MS, 0)
+            ?: 0
         // An automatic transition keeps playing: the next item gets its control read here (§5.11,
-        // simplified: read on arrival rather than 20 s before the end).
-        if (mediaLibrarySession?.player?.isPlaying == true) startControlRead()
+        // simplified: read on arrival rather than 20 s before the end). The player is still at 0 then,
+        // the saved position comes at the end of this callback.
+        if (mediaLibrarySession?.player?.isPlaying == true) {
+            startControlRead(startsAtMs = resumePositionMs.takeIf { reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO })
+        }
         if (mediaLibrarySession?.player?.isPlaying == true) startReplayCheck()
         journal.record(ControlJournal.Category.PLAYER) {
             "transition id=${ControlJournalFormat.mediaId(mediaItem?.mediaId)} " +
@@ -1256,9 +1321,6 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         streamCache.playingKey = mediaItem?.localConfiguration?.let { it.customCacheKey ?: it.uri.toString() }
         // A queued item built before its episode finished downloading still names the network.
         if (mediaItem != null) switchToDownloadedFileIfReady()
-        val resumePositionMs = mediaItem?.mediaMetadata?.extras
-            ?.getLong(PlaybackViewModel.EXTRA_RESUME_POSITION_MS, 0)
-            ?: 0
         if (resumePositionMs > 0 && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
             // The app restores the saved position: not a user seek (S-01, §5.2).
             appSeekPending = true
@@ -1284,7 +1346,15 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             switchToDownloadedFileIfReady()
             // A user seek leaves "from the beginning": a fragment elsewhere is not a replay (§5.13).
             replayDetector.reset()
-            persistProgress(ProgressCause.SEEK, newPosition.positionMs)
+            val sameItem = oldPosition.mediaItem?.mediaId == newPosition.mediaItem?.mediaId
+            val chosen = !sameItem || isSeekIntent(oldPosition.positionMs, newPosition.positionMs, rewoundFromMs)
+            if (chosen && sameItem) rewoundFromMs = null
+            if (sameItem) placeChosen()
+            if (chosen) {
+                persistProgress(ProgressCause.SEEK, newPosition.positionMs)
+            } else {
+                recordIfAheadOfRow(newPosition.positionMs)
+            }
             persistPlaybackContext(completed = false, explicitPositionMs = newPosition.positionMs)
         }
     }
@@ -1303,12 +1373,14 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             playerScope.launch {
                 val player = mediaLibrarySession?.player ?: return@launch
                 val current = player.currentMediaItem ?: return@launch
-                if (current.mediaId != item.mediaId) return@launch
+                // The same address: an earlier call has not moved it to the file yet.
+                if (current.mediaId != item.mediaId || current.localConfiguration?.uri != item.localConfiguration?.uri) return@launch
                 val itemIndex = player.currentMediaItemIndex
                 if (itemIndex == C.INDEX_UNSET) return@launch
                 val positionMs = player.currentPosition.coerceAtLeast(0)
                 val shouldPlay = player.playWhenReady
                 journal.record(ControlJournal.Category.PLAYER) { "source switched to download" }
+                switchingToUrl = localUri.toString()
                 player.replaceMediaItem(itemIndex, current.buildUpon().setUri(localUri).setCustomCacheKey(null).build())
                 streamCache.playingKey = localUri.toString()
                 appSeekPending = true
@@ -1356,6 +1428,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         journal.record(ControlJournal.Category.PLAYER) {
             "source switched ${sourceLabel(item)} -> ${sourceLabel(replacement)} at ${resumePositionMs / 1_000}s"
         }
+        switchingToUrl = targetUri.toString()
         player.replaceMediaItem(itemIndex, replacement)
         streamCache.playingKey = replacement.localConfiguration?.let { it.customCacheKey ?: it.uri.toString() }
         // Same place on the new source: not a user seek (S-01).
@@ -1423,8 +1496,11 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         if (clearAttemptedSources) attemptedMediaUrls.clear()
         val resumePositionMs = player.currentPosition.coerceAtLeast(0)
         player.prepare()
+        // The same place on the same source: not a user seek (S-01, BL-103).
+        appSeekPending = true
         player.seekTo(resumePositionMs)
         player.play()
+        switchToDownloadedFileIfReady()
     }
 
     private fun clearRecoveryState() {
@@ -1454,48 +1530,125 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
      * data; an answer within [START_WINDOW_MS] moves to the server position with "Go back", a
      * later one only offers it. Once per item and engagement.
      */
-    private fun startControlRead() {
+    private fun startControlRead(startsAtMs: Long? = null) {
         val player = mediaLibrarySession?.player ?: return
         val item = player.currentMediaItem ?: return
         if (item.mediaId == controlReadMediaId) return
         controlReadMediaId = item.mediaId
-        val episodeId = item.mediaId.toIntOrNull()?.takeIf { it > 0 } ?: return
-        val startPositionMs = player.currentPosition.coerceAtLeast(0)
+        heardMediaId = null
+        // Negative: an RSS-only episode, which has no server to ask but may need the rewind.
+        val episodeId = item.mediaId.toIntOrNull()?.takeIf { it != 0 } ?: return
+        val startPositionMs = startsAtMs ?: player.currentPosition.coerceAtLeast(0)
         val durationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+            ?: item.mediaMetadata.extras?.getLong(PlaybackViewModel.EXTRA_DURATION_MS, 0)?.takeIf { it > 0 }
         val startedAt = android.os.SystemClock.elapsedRealtime()
         val sessionAtStart = PlaybackSessions.currentFor(episodeId)
         // Taken once: this read is the one for the resume after this device's own pause.
         val resumedHere = resumedHereAfterPause
         resumedHereAfterPause = false
+        val account = heardAccount()
+        val leftByRewindMs = rewoundFromMs
+        val seeksAtStart = userSeeks
         controlReadJob?.cancel()
         // Not ioScope: that one is serial, and a slow read must not hold up progress writes.
         controlReadJob = playerScope.launch(Dispatchers.IO) {
-            val session = sessionStore.load() ?: return@launch
+            fun elapsedMs() = android.os.SystemClock.elapsedRealtime() - startedAt
+            suspend fun <T> Deferred<T>.soon(): T? =
+                withTimeoutOrNull((REWIND_WAIT_MS - elapsedMs()).coerceAtLeast(1_000)) { await() }
+            suspend fun settle(action: StartReadAction) {
+                val rowMs = if (episodeId > 0) appGraph.syncRepository.progress(episodeId)?.positionMs else null
+                withContext(Dispatchers.Main) { applyControlRead(item.mediaId, action, seeksAtStart, rowMs) }
+            }
+
+            val session = sessionStore.load()?.takeIf { episodeId > 0 }
             val repository = appGraph.syncRepository
-            val local = repository.progress(episodeId)
+            val local = if (episodeId > 0) repository.progress(episodeId) else null
             // An undelivered intent from before this playback is newer than anything the server has.
             val pendingAtStart = local?.dirty == true && local.intentSession != sessionAtStart
-            val ticket = repository.reserveTicket()
-            val server = withTimeoutOrNull(CONTROL_READ_TIMEOUT_MS) {
-                runCatching { controlReadApi.episode(session, episodeId) }.getOrNull()
-            } ?: return@launch
-            repository.observeProgress(ticket, server)
-            reportMissingDuration(session, episodeId, server.durationSeconds)
-            // A place inside the skipped intro is the start on both sides, not somewhere to jump to (DEC-083).
+
+            // The first ticks of this very playback say nothing about the break before it.
+            val touched = local?.observed?.takeIf { local.intentSession != sessionAtStart }
+            val localAgeMs = lastHeard.ageMs(account, episodeId, touched)
+            val localPlaceMs = if (episodeId > 0) local?.positionMs else lastHeard.placeMs(account, episodeId)
+            val rewindMs = if (local?.completed == true) 0L else playbackPreferences.rewindAfterBreakSeconds * 1_000L
+            val mayRewind = rewindMs > 0 && (localAgeMs == null || localAgeMs > BREAK_MS)
+
             val skip = podcastIdOf(item)?.let(appGraph::podcastSkipOf) ?: PodcastSkip()
+            fun start(length: Long?, serverPlaceMs: Long?, serverAgeMs: Long?) = BreakStart(
+                startMs = skip.startPosition(startPositionMs, length),
+                localPlaceMs = localPlaceMs?.let { skip.startPosition(it, length) },
+                serverPlaceMs = serverPlaceMs,
+                localAgeMs = localAgeMs,
+                serverAgeMs = serverAgeMs,
+                rewindMs = rewindMs,
+                leftByRewindMs = leftByRewindMs,
+                introEndMs = skip.startPosition(0, length),
+            )
+            suspend fun history(): Long? = session?.let {
+                runCatching { serverAgeMs(controlReadApi.listened(it), setOf(episodeId), syncClock.wallTimeMs()) }.getOrNull()
+            }
+
+            val ticket = if (session != null) repository.reserveTicket() else null
+            val read = async {
+                session?.let {
+                    withTimeoutOrNull(CONTROL_READ_TIMEOUT_MS) { runCatching { controlReadApi.episode(it, episodeId) }.getOrNull() }
+                }
+            }
+            // Asked together with the place, so that the rewind waits for one answer, not for three.
+            val soonNeeded = mayRewind && startPositionMs > 0
+            val history = if (soonNeeded) async { history() } else null
+            val feedChapters = if (soonNeeded) async { feedChapterStarts(session, episodeId) } else null
+
+            // Without an own time there is nothing to decide alone.
+            val decidesAlone = mayRewind && localAgeMs != null
+            var server = if (decidesAlone) read.soon() else read.await()
+            var decided = !mayRewind
+            if (decided) withContext(Dispatchers.Main) { startDecided(item.mediaId) }
+            var rewound = false
+            if (server == null) {
+                if (!decided) {
+                    val action = rewindAfterBreak(StartReadAction.None, start(durationMs, null, null), chapterStarts(item, feedChapters?.soon()))
+                    settle(action)
+                    rewound = action is StartReadAction.Rewind
+                    decided = true
+                }
+                server = read.await() ?: return@launch
+            }
+            if (ticket != null) repository.observeProgress(ticket, server)
+            // A place inside the skipped intro is the start on both sides, not somewhere to jump to (DEC-083).
             val length = durationMs ?: server.durationSeconds?.let { it * 1_000L }
-            val action = decideStartRead(
+            val serverPlaceMs = (server.listenSeconds * 1_000).let { if (it > 0) skip.startPosition(it, length) else it }
+            var action = decideStartRead(
                 startPositionMs = skip.startPosition(startPositionMs, length),
-                serverPositionMs = (server.listenSeconds * 1_000).let { if (it > 0) skip.startPosition(it, length) else it },
+                serverPositionMs = serverPlaceMs,
                 serverCompleted = server.completed,
                 localPendingAtStart = pendingAtStart,
-                elapsedSinceStartMs = android.os.SystemClock.elapsedRealtime() - startedAt,
-                durationMs = durationMs,
-                resumedHere = resumedHere,
+                elapsedSinceStartMs = elapsedMs(),
+                durationMs = length,
+                // A late answer after the rewind may only offer: no second jump.
+                resumedHere = resumedHere || rewound,
+                rewoundFromMs = leftByRewindMs,
             )
-            withContext(Dispatchers.Main) { applyControlRead(item.mediaId, action) }
+            if (!decided && !server.completed && elapsedMs() <= START_WINDOW_MS && (startPositionMs > 0 || serverPlaceMs > 0)) {
+                val ageMs = (history ?: async { history() }).soon()
+                val chapters = (feedChapters ?: async { feedChapterStarts(session, episodeId) }).soon()
+                action = rewindAfterBreak(action, start(length, serverPlaceMs, ageMs), chapterStarts(item, chapters))
+            }
+            settle(action)
+            if (session != null) reportMissingDuration(session, episodeId, server.durationSeconds)
         }
     }
+
+    private fun feedChapterStarts(session: ru.e1173.nookast.auth.AuthSession?, episodeId: Int): List<Long> =
+        session?.let { runCatching { EpisodeChapters.fetch(it, episodeId) }.getOrNull() }.orEmpty().map { it.startTimeMs }
+
+    /** Where the chapters start, from the same sources and in the same order as Now Playing shows them. */
+    private fun chapterStarts(item: MediaItem, fromFeed: List<Long>?): List<Long> = fromFeed.orEmpty()
+        .ifEmpty { NativeChapters.state.value.takeIf { it.mediaId == item.mediaId }?.chapters.orEmpty().map { it.startTimeMs } }
+        .ifEmpty {
+            item.mediaMetadata.extras?.getString(PlaybackViewModel.EXTRA_DESCRIPTION)
+                ?.let(::descriptionChapterList).orEmpty().map { it.positionMs }
+        }
 
     /** When the server knows no length for the episode, it gets the one the player decoded. */
     private suspend fun reportMissingDuration(session: ru.e1173.nookast.auth.AuthSession, episodeId: Int, serverSeconds: Long?) {
@@ -1515,22 +1668,114 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             .onSuccess { journal.record(ControlJournal.Category.PLAYER) { "duration reported " } }
     }
 
-    private fun applyControlRead(mediaId: String, action: StartReadAction) {
+    private fun applyControlRead(mediaId: String, decided: StartReadAction, seeksAtStart: Int, rowMs: Long?) {
         val player = mediaLibrarySession?.player ?: return
         if (player.currentMediaItem?.mediaId != mediaId) return
+        val action = when {
+            // The listener chose a place meanwhile: nothing goes back from it.
+            userSeeks == seeksAtStart -> decided
+            else -> afterPlaceChosen(decided)
+        }
         journal.record(ControlJournal.Category.PLAYER) { "control-read $action" }
+        val fromMs = player.currentPosition
         when (action) {
             StartReadAction.None -> Unit
             is StartReadAction.Jump -> {
-                // Recorded as a seek: backwards it becomes a REWIND to the server position, so this
-                // session's first ticks cannot undo the other device's rewind.
-                val fromMs = player.currentPosition
-                player.seekTo(action.toMs)
+                rewoundFromMs = null
+                if (action.toMs == action.serverMs) {
+                    // Recorded as a seek: backwards it becomes a REWIND to the server position, so this
+                    // session's first ticks cannot undo the other device's rewind.
+                    player.seekTo(action.toMs)
+                } else {
+                    // The other device's place is recorded the same way, the step back from it is not.
+                    replayDetector.reset()
+                    persistProgress(ProgressCause.SEEK, action.serverMs)
+                    rewindTo(player, action.toMs, leftMs = action.serverMs)
+                }
                 ControlReadEvents.publish(mediaId, jumped = true, serverMs = action.toMs, targetMs = fromMs)
             }
             is StartReadAction.Offer ->
                 ControlReadEvents.publish(mediaId, jumped = false, serverMs = action.toMs, targetMs = action.toMs)
+            is StartReadAction.Rewind -> if (fromMs > action.toMs) {
+                rewindTo(player, action.toMs, leftMs = placeLeft(fromMs, rewoundFromMs, rowMs))
+                val id = ControlReadEvents.publish(mediaId, jumped = true, serverMs = action.toMs, targetMs = fromMs, rewoundMs = action.byMs)
+                rewindEventId = id
+                // Once playback is past the place, "Go back" would be a rewind for every device.
+                val untilThere = ((fromMs - action.toMs) / player.playbackParameters.speed).toLong()
+                playerScope.launch {
+                    delay(minOf(REWIND_MESSAGE_MS, untilThere))
+                    ControlReadEvents.consume(id)
+                }
+            }
         }
+        startDecided(mediaId)
+    }
+
+    /** The app's own step back: the progress stays at [leftMs], here and on the server (§5.10a). */
+    private fun rewindTo(player: Player, positionMs: Long, leftMs: Long) {
+        rewoundFromMs = leftMs
+        appSeekPending = true
+        player.seekTo(positionMs)
+        persistPlaybackContext(completed = false, explicitPositionMs = positionMs)
+    }
+
+    private fun heardAccount(): String =
+        sessionStore.load()?.let { ru.e1173.nookast.core.sync.AccountIdentity.of(it).fingerprint } ?: "local"
+
+    /** From here on the episode counts as heard now; before, that would hide the break from the decision. */
+    private fun startDecided(mediaId: String) {
+        if (mediaLibrarySession?.player?.currentMediaItem?.mediaId != mediaId) return
+        heardMediaId = mediaId
+        markHeard(mediaId)
+    }
+
+    /** The listener chose a place in this episode: that ends the break, even before Play. */
+    private fun placeChosen() {
+        rewindEventId?.let(ControlReadEvents::consume)
+        rewindEventId = null
+        if (followSeekPending) {
+            followSeekPending = false
+            return
+        }
+        userSeeks++
+        mediaLibrarySession?.player?.currentMediaItem?.mediaId?.let(::markHeard)
+    }
+
+    /**
+     * A step forward inside the part gone back over is not recorded, but the row may have gone back since
+     * (another device, "mark as unplayed"): ahead of the row it is a choice like any other.
+     */
+    private fun recordIfAheadOfRow(positionMs: Long) {
+        val mediaId = mediaLibrarySession?.player?.currentMediaItem?.mediaId ?: return
+        val episodeId = mediaId.toIntOrNull()?.takeIf { it > 0 } ?: return
+        val seek = userSeeks
+        // After the writes already started: a place just taken from another device may be among them.
+        ioScope.launch {
+            val rowMs = appGraph.syncRepository.progress(episodeId)?.positionMs ?: return@launch
+            if (rowMs >= positionMs) return@launch
+            playerScope.launch {
+                // A later seek speaks for itself.
+                if (userSeeks != seek || mediaLibrarySession?.player?.currentMediaItem?.mediaId != mediaId) return@launch
+                rewoundFromMs = null
+                persistProgress(ProgressCause.SEEK, positionMs)
+            }
+        }
+    }
+
+    private fun noteHeard(force: Boolean = false) {
+        val player = mediaLibrarySession?.player ?: return
+        val mediaId = player.currentMediaItem?.mediaId?.takeIf { it == heardMediaId } ?: return
+        val caughtUp = rewoundFromMs?.let { player.currentPosition >= it } == true
+        if (caughtUp) rewoundFromMs = null
+        // An RSS-only episode compares its next start with this place, so there it must be fresh.
+        val intervalMs = if (mediaId.startsWith("-")) HEARD_RSS_INTERVAL_MS else HEARD_INTERVAL_MS
+        if (force || caughtUp || android.os.SystemClock.elapsedRealtime() - heardMarkedElapsedMs >= intervalMs) markHeard(mediaId)
+    }
+
+    private fun markHeard(mediaId: String) {
+        val episodeId = mediaId.toIntOrNull()?.takeIf { it != 0 } ?: return
+        lastHeard.mark(heardAccount(), episodeId, rewoundFromMs, mediaLibrarySession?.player?.currentPosition)
+        heardMarkedElapsedMs = android.os.SystemClock.elapsedRealtime()
     }
 
     private suspend fun podcastIdOf(item: MediaItem): Int? {
@@ -1632,6 +1877,8 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         // after a swipe re-arms it in onIsPlayingChanged.
         if (finalProgressWritten) return
         finalProgressWritten = true
+        // Paused, it was heard when the pause began, not now.
+        if (mediaLibrarySession?.player?.isPlaying == true) noteHeard(force = true)
         // Only a position the user was listening to up to now (review 3.6, finding 1): a paused or
         // merely restored item already wrote its PAUSE, and its player position may be older than
         // an observation adopted since (a rewind on another device). Sending it would undo that.
@@ -1697,7 +1944,7 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
             positionMs = (explicitPositionMs ?: player.currentPosition).coerceAtLeast(0),
             durationMs = player.duration.takeIf { it != C.TIME_UNSET && it >= 0 }
                 ?: extras?.getLong(PlaybackViewModel.EXTRA_DURATION_MS, 0)?.takeIf { it > 0 },
-            completed = completed,
+            completed = completed || finishedInPlace?.holdsCurrent == true,
             updatedAtEpochMs = System.currentTimeMillis(),
         )
     }
@@ -1731,13 +1978,20 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
      */
     private fun restorePlaybackContext(player: ExoPlayer) {
         ioScope.launch {
-            val (entry, positionMs) = itemFactory.currentEntry() ?: return@launch
+            // Read before the item is loaded: a new item clears it.
+            val finished = itemFactory.finishedEntry(playbackPreferences.finishedInPlaceId)
+            val (entry, positionMs) = finished?.let { it to (it.durationSeconds ?: 0) * 1_000L }
+                ?: itemFactory.currentEntry() ?: return@launch
             val session = sessionStore.load()
             if (!itemFactory.isPlayable(entry, session)) return@launch
             val restoredItem = itemFactory.mediaItem(entry, positionMs, session)
             playerScope.launch {
                 if (player.mediaItemCount != 0) return@launch
                 player.setMediaItem(restoredItem, positionMs)
+                if (finished != null) {
+                    finishedInPlace?.restore()
+                    persistPlaybackContext(completed = true)
+                }
             }
         }
     }
@@ -1780,6 +2034,9 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
                 val same = player.currentMediaItem?.mediaId == item.mediaId
                 if (same && (player.currentPosition - positionMs).absoluteValue < FOLLOW_SERVER_TOLERANCE_MS) return@withContext
                 journal.record(ControlJournal.Category.PLAYER) { "follow server episode=${chosen.episodeId} same=$same" }
+                // Recorded as a seek, but nothing was heard here: the break counts from the other device.
+                lastHeard.markHeardElsewhere(heardAccount(), chosen.episodeId, chosen.listenedAtEpochMs)
+                followSeekPending = same
                 if (same) player.seekTo(positionMs) else player.setMediaItem(item, positionMs)
                 persistPlaybackContext(completed = false)
             }
@@ -1897,7 +2154,8 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
     /** What Play resumes after the process died: the interrupted episode, within its queue. */
     private suspend fun resumptionItems(): MediaSession.MediaItemsWithStartPosition {
         val session = sessionStore.load()
-        val (current, positionMs) = itemFactory.currentEntry()
+        val finished = itemFactory.finishedEntry(playbackPreferences.finishedInPlaceId)
+        val (current, positionMs) = (finished?.let { it to itemFactory.startPositionMs(it, 0L) } ?: itemFactory.currentEntry())
             ?.takeIf { itemFactory.isPlayable(it.first, session) }
             ?: run {
                 val first = itemFactory.queueEntries()
@@ -1921,6 +2179,11 @@ class PlaybackService : MediaLibraryService(), Player.Listener {
         const val PAUSE_BEFORE_DARK_MS = 10_000L
         const val SESSION_ID = "nookast-playback"
         const val PROGRESS_INTERVAL_MS = 5_000L
+        private const val HEARD_INTERVAL_MS = 60_000L
+        private const val HEARD_RSS_INTERVAL_MS = 10_000L
+
+        /** «Go back» after a rewind; also shorter, so that it never points behind the playback. */
+        private const val REWIND_MESSAGE_MS = 10_000L
         const val INTRO_TOLERANCE_MS = 5_000L
 
         /** Q-32: the next episode is checked this long after a start, so the two do not compete. */
@@ -1967,10 +2230,11 @@ private data class PlaybackContextSnapshot(
     val updatedAtEpochMs: Long,
 )
 
-internal fun restorablePlaybackEpisodeId(context: CurrentPlaybackContextEntity): Int? {
-    if (context.completed) return null
-    return context.pinePodsEpisodeId
+/** A completed episode comes back only as [finishedId], the one left finished in the player (DEC-105). */
+internal fun restorablePlaybackEpisodeId(context: CurrentPlaybackContextEntity, finishedId: Int = 0): Int? {
+    val id = context.pinePodsEpisodeId
         ?: runCatching { rssLocalPlaybackId(context.episodeCacheKey) }.getOrNull()
+    return id?.takeIf { !context.completed || it == finishedId }
 }
 
 private fun seekPlayerBy(player: Player, deltaMs: Long) {

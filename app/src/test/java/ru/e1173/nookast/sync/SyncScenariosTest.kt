@@ -100,6 +100,59 @@ open class SyncScenariosTest {
         assertEquals(100, server.episode(1)!!.listenSeconds)
     }
 
+    /** The app goes back by itself after a long break: the server keeps the place, here and on the other device. */
+    @Test
+    fun s106_rewindAfterABreakLeavesTheServerAlone() = runBlocking {
+        val phone = device("phone")
+        val tablet = device("tablet")
+        phone.listen(1, 595, 600)
+        phone.sync()
+        phone.playing = false
+        phone.wait(2 * 24 * 3_600)
+        phone.playing = true
+        phone.open(1)
+
+        // The player went back to 570: its reports up to 600 carry nothing new.
+        phone.play(1, 570, 595)
+        phone.progress(1, 597, ProgressCause.PAUSE)
+        phone.sync()
+
+        assertEquals(600, server.episode(1)!!.listenSeconds)
+        assertEquals(600, phone.resumeSeconds(1))
+        tablet.open(1)
+        assertEquals(600, tablet.resumeSeconds(1))
+
+        // "Go back" is the old place exactly, and listening on moves everybody.
+        phone.progress(1, 600, ProgressCause.SEEK)
+        phone.sync()
+        assertEquals(600, server.episode(1)!!.listenSeconds)
+        phone.play(1, 600, 640)
+        phone.sync()
+        assertEquals(640, server.episode(1)!!.listenSeconds)
+    }
+
+    /** The other device stood further: its place is recorded as chosen, the step back from it is not. */
+    @Test
+    fun s107_rewindFromAnotherDevicesPlaceKeepsThatPlace() = runBlocking {
+        val phone = device("phone")
+        val tablet = device("tablet")
+        phone.listen(1, 595, 600)
+        phone.sync()
+        tablet.open(1)
+        tablet.listen(1, 605, 1_500)
+        tablet.sync()
+        phone.wait(2 * 24 * 3_600)
+
+        phone.progress(1, 601, ProgressCause.PERIODIC)
+        phone.open(1)
+        phone.progress(1, 1_500, ProgressCause.SEEK)
+        phone.play(1, 1_470, 1_495)
+        phone.syncRepeatedly()
+
+        assertEquals(1_500, server.episode(1)!!.listenSeconds)
+        assertEquals(1_500, phone.resumeSeconds(1))
+    }
+
     @Test
     fun s07_lostResponseAfterCommitIsRetriedWithoutLoss() = runBlocking {
         val phone = device("phone")

@@ -766,6 +766,7 @@ internal fun PodcastLibraryPanel(
                                         countDisplay = countDisplay,
                                         coverSize = side,
                                         freshness = freshness[podcast.podcastId],
+                                        selected = podcast.podcastId == selectedPodcastId,
                                         pressed = podcast.podcastId == pressedPodcastIdForPreview,
                                         onClick = { onOpenPodcast(podcast.podcastId) },
                                     )
@@ -1057,6 +1058,17 @@ private fun PodcastDetailsPanel(
         color = Color.Transparent,
         tonalElevation = 0.dp,
     ) {
+        // What the list leaves out: at the end of the bar on a phone, in the corner of the header in a wide pane, so the
+        // episodes start right under the description (user, 24.12.2026).
+        val listMenu: @Composable () -> Unit = {
+            ListMoreMenu(
+                hasHidden = hiding.available || allEpisodes.any { it.episodeId in hiding.ids },
+                showHidden = showHidden,
+                scale = if (largeControls) 1.12f else 1f,
+                hidePlayed = hidePlayed,
+                onHidePlayed = { onHidePlayedChanged(podcastId, it) },
+            ) { showHidden = it }
+        }
         val topBar: @Composable () -> Unit = {
         if (selectionMode) {
             PodcastSelectionToolbar(
@@ -1141,7 +1153,7 @@ private fun PodcastDetailsPanel(
                     overflow = TextOverflow.Ellipsis,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
-                Spacer(Modifier.size(48.dp))
+                listMenu()
             }
         }
         }
@@ -1216,6 +1228,7 @@ private fun PodcastDetailsPanel(
                         continueIndex?.let(playFrom)
                     },
                     onSettings = { settingsCard = true },
+                    listMenu = listMenu.takeUnless { showBack },
                 )
             }
             if (feedProblem?.reported == true) {
@@ -1250,20 +1263,6 @@ private fun PodcastDetailsPanel(
                     onCollapsedChanged = onDescriptionCollapsedChanged,
                     initiallyFullyExpanded = descriptionInitiallyFullyExpanded,
                 )
-            }
-            item {
-                ru.e1173.nookast.designsystem.NookSectionTitle(
-                    stringResource(R.string.podcast_episodes),
-                    Modifier.padding(horizontal = 2.dp),
-                    scale = if (largeControls) 1.12f else 1f,
-                ) {
-                    HidePlayedToggle(hidePlayed) { onHidePlayedChanged(podcastId, !hidePlayed) }
-                    ListMoreMenu(
-                        hasHidden = allEpisodes.any { it.episodeId in hiding.ids },
-                        showHidden = showHidden,
-                        scale = if (largeControls) 1.12f else 1f,
-                    ) { showHidden = it }
-                }
             }
             if (visibleEpisodes.isEmpty() && !detailsLoading) {
                 item {
@@ -1366,6 +1365,8 @@ internal fun PodcastHero(
     onBack: () -> Unit,
     onContinue: () -> Unit,
     onSettings: () -> Unit,
+    /** «⋯» of the episode list, where the page has no bar of its own for it. */
+    listMenu: (@Composable () -> Unit)? = null,
     /** How far the page has scrolled past the top, in pixels: the cover lags at 0.3 (design audit 4.6). */
     coverScroll: () -> Float = { 0f },
     /** The show's own categories, one quiet line (BL-081): PinePods has no labels for podcasts. Null: not read yet. */
@@ -1412,6 +1413,8 @@ internal fun PodcastHero(
                     if (author.isNotBlank()) {
                         Text(
                             author.uppercase(),
+                            // «⋯» stands in the corner at the end of this line.
+                            modifier = Modifier.padding(end = if (listMenu != null) 32.dp else 0.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = ru.e1173.nookast.designsystem.LocalNookastColors.current.accentText,
                             maxLines = 1,
@@ -1421,6 +1424,7 @@ internal fun PodcastHero(
                     }
                     Text(
                         name.ifBlank { stringResource(R.string.unknown_podcast) },
+                        modifier = Modifier.padding(end = if (listMenu != null && author.isBlank()) 32.dp else 0.dp),
                         style = ru.e1173.nookast.designsystem.NookType.heroTitle.scaled(if (largeControls) 1.12f else 1f),
                         color = ru.e1173.nookast.designsystem.LocalNookastColors.current.textPrimary,
                         maxLines = 2,
@@ -1487,6 +1491,7 @@ internal fun PodcastHero(
                     }
                 }
             }
+            listMenu?.let { Box(Modifier.align(Alignment.TopEnd)) { it() } }
         }
     }
 }

@@ -203,7 +203,7 @@ internal class DownloadCleanupRunner(
     }
 }
 
-/** [CleanupState] in its own preferences file (not exported by the transfer file: it is per device). */
+/** [CleanupState] in its own preferences file: it is per device. */
 internal class CleanupPreferences(context: Context) : CleanupState {
     private val preferences = context.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 

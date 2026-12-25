@@ -14,9 +14,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import java.io.File
@@ -27,9 +27,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import ru.e1173.nookast.core.sync.HiddenEpisodes
 import ru.e1173.nookast.data.PodcastFreshness
 import ru.e1173.nookast.data.local.PodcastSubscriptionEntity
 import ru.e1173.nookast.data.local.QueueListEntry
+import ru.e1173.nookast.data.remote.PodcastDetails
+import ru.e1173.nookast.data.remote.PodcastEpisodeProgress
+import ru.e1173.nookast.designsystem.ThemePalette
 import ru.e1173.nookast.offline.EpisodeDownloadState
 import ru.e1173.nookast.preferences.AppThemeMode
 import ru.e1173.nookast.preferences.PodcastSortMode
@@ -46,6 +50,7 @@ class ListScreensRenderTest {
 
     private var mode by mutableStateOf(AppThemeMode.DARK)
     private var fontScale by mutableStateOf(1f)
+    private var palette by mutableStateOf(ThemePalette.SIGNATURE)
 
     private fun entry(id: Int, title: String, podcast: String, minutes: Int, heard: Int = 0, completed: Boolean = false, date: String) = QueueListEntry(
         episodeId = id, queuePosition = id, episodeTitle = title, podcastName = podcast, artworkUrl = null, mediaUrl = "",
@@ -70,7 +75,7 @@ class ListScreensRenderTest {
 
     private fun shots(name: String, sides: androidx.compose.ui.unit.Dp = 11.dp, content: @Composable () -> Unit) {
         compose.setContent {
-            NookastTheme(themeMode = mode) {
+            NookastTheme(themeMode = mode, palette = palette) {
                 CompositionLocalProvider(
                     LocalDensity provides Density(LocalDensity.current.density, fontScale),
                     LocalPlayingPodcast provides PlayingPodcast("The Changelog", true),
@@ -79,14 +84,18 @@ class ListScreensRenderTest {
                 }
             }
         }
-        for ((theme, font) in listOf(AppThemeMode.DARK to 1f, AppThemeMode.LIGHT to 1f, AppThemeMode.DARK to 1.5f)) {
+        for ((theme, font, look) in listOf(
+            Triple(AppThemeMode.DARK, 1f, ThemePalette.SIGNATURE), Triple(AppThemeMode.LIGHT, 1f, ThemePalette.SIGNATURE),
+            Triple(AppThemeMode.DARK, 1.5f, ThemePalette.SIGNATURE), Triple(AppThemeMode.DARK, 1f, ThemePalette.WINTER), Triple(AppThemeMode.LIGHT, 1f, ThemePalette.WINTER),
+        )) {
+            palette = look
             mode = theme
             fontScale = font
             compose.waitForIdle()
             compose.mainClock.advanceTimeBy(2_000)
             compose.waitForIdle()
             val dir = File("build/agent-renders/lists").apply { mkdirs() }
-            File(dir, "$name-$theme-$font.png").outputStream().use {
+            File(dir, "$name-$look-$theme-$font.png").outputStream().use {
                 compose.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)
             }
         }
@@ -127,6 +136,35 @@ class ListScreensRenderTest {
             largeControls = false, actions = actions, onBack = {}, showArtwork = true, playlistId = 3,
         )
     }
+
+    private val details = PodcastDetails(
+        podcastId = 1, name = "Up First from NPR", artworkUrl = "", description = "Главные новости утра за четверть часа. ".repeat(6), author = "NPR", categories = listOf("Новости"),
+        episodeCount = 552, episodesPlayed = 3,
+        recentEpisodes = List(8) {
+            PodcastEpisodeProgress(it + 1, "Christmas Storm, Eisenkot Meets With Trump, Subsidies and more", "$thisYear-01-20T10:00:00", 780, if (it == 1) 400.0 else 0.0, it == 2, "Up First from NPR", cacheKey = "k$it")
+        },
+    )
+
+    @Composable
+    private fun Podcasts(wide: Boolean, large: Boolean = false, viewMode: PodcastViewMode = PodcastViewMode.LIST) = CompositionLocalProvider(LocalTopInset provides 24.dp, LocalStatusBarInset provides 24.dp, LocalHiddenEpisodes provides HiddenEpisodesUi(HiddenEpisodes(available = true))) {
+        PodcastScreen(
+            state = QueueUiState(podcasts = podcasts, podcastDetailsById = mapOf(1 to details)), selectedPodcastId = 1, sortMode = PodcastSortMode.entries.first(),
+            viewMode = viewMode, collapsedDescriptions = emptySet(), wide = wide, largeControls = large, touchTarget = 48.dp, onRefresh = {}, onSortModeChanged = {},
+            onViewModeChanged = {}, onDescriptionCollapsedChanged = { _, _ -> }, onOpenPodcast = {}, onBack = {}, onPlayEpisodes = { _, _ -> }, onOpenEpisode = { _, _ -> },
+            onDownloadEpisode = {}, onRemoveEpisodeDownload = {}, onAddToQueue = {}, onMarkEpisodesPlayed = {}, onMarkEpisodesUnplayed = {}, onUnsubscribe = {}, onOpenSearch = {},
+        )
+    }
+
+    @Test
+    fun podcastPage() = shots("podcast-page", 0.dp) { Podcasts(wide = false) }
+
+    @Test
+    @Config(qualifiers = "ru-w707dp-h773dp-240dpi")
+    fun widePodcasts() = shots("podcasts-wide", 0.dp) { Podcasts(wide = true) }
+
+    @Test
+    @Config(qualifiers = "ru-w960dp-h1280dp-160dpi")
+    fun largeWidePodcasts() = shots("podcasts-large-wide", 0.dp) { Podcasts(wide = true, large = true, viewMode = PodcastViewMode.GRID) }
 
     @Test
     fun podcastGrid() = shots("podcasts-grid") { Library(PodcastViewMode.GRID) }

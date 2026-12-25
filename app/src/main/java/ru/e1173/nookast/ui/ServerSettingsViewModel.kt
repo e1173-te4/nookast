@@ -21,7 +21,7 @@ data class ServerSettingsUiState(
     val settings: ServerSettings? = null,
     val loading: Boolean = false,
     val saving: Boolean = false,
-    /** The last load or save failed: the panel shows the server values as unavailable. */
+    /** The server refused the last change; a load that failed leaves [settings] as they were. */
     val failed: Boolean = false,
 )
 
@@ -37,8 +37,12 @@ class ServerSettingsViewModel(application: Application) : AndroidViewModel(appli
     private val mutableState = MutableStateFlow(ServerSettingsUiState())
     val state: StateFlow<ServerSettingsUiState> = mutableState.asStateFlow()
 
+    /** Counts the changes: what was read before one of them is older than what the panel shows. */
+    private var changes = 0
+
     fun load() {
-        if (mutableState.value.loading) return
+        if (mutableState.value.loading || mutableState.value.saving) return
+        val before = changes
         mutableState.update { it.copy(loading = true) }
         actionScope.launch {
             val loaded = withContext(Dispatchers.IO) {
@@ -46,7 +50,7 @@ class ServerSettingsViewModel(application: Application) : AndroidViewModel(appli
                 runCatching { client.fetch(session) }.getOrNull()
             }
             mutableState.update {
-                it.copy(settings = loaded ?: it.settings, loading = false, failed = loaded == null)
+                it.copy(settings = loaded?.takeIf { changes == before } ?: it.settings, loading = false, failed = it.failed && loaded == null)
             }
         }
     }
@@ -56,12 +60,9 @@ class ServerSettingsViewModel(application: Application) : AndroidViewModel(appli
 
     fun setTimezone(timezone: String) = change({ copy(timezone = timezone) }) { client.setTimezone(it, timezone) }
 
-    fun setHourPref(hourPref: Int) = change({ copy(hourPref = hourPref) }) { client.setHourPref(it, hourPref) }
-
-    fun setDateFormat(format: String) = change({ copy(dateFormat = format) }) { client.setDateFormat(it, format) }
-
     private fun change(apply: ServerSettings.() -> ServerSettings, send: (AuthSession) -> Unit) {
         val before = mutableState.value.settings ?: return
+        changes++
         mutableState.update { it.copy(settings = before.apply(), saving = true) }
         actionScope.launch {
             val ok = withContext(Dispatchers.IO) {

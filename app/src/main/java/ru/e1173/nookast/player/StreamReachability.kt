@@ -21,7 +21,10 @@ data class EndpointProbeResult(
     val isAvailable: Boolean,
     val responseCode: Int?,
     val latencyMs: Long,
-)
+) {
+    /** The host answers, but has no such file: another try or a download to the server would not help. */
+    val fileMissing: Boolean get() = responseCode == 404 || responseCode == 410
+}
 
 class StreamReachabilityClient(
     private val httpClient: OkHttpClient = HttpClients.public.newBuilder()

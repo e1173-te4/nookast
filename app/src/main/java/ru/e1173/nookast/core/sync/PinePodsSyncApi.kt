@@ -19,6 +19,8 @@ import ru.e1173.nookast.core.network.optText
 import ru.e1173.nookast.data.remote.toListEntry
 import ru.e1173.nookast.player.PodcastSkip
 import ru.e1173.nookast.player.PodcastSkipApi
+import ru.e1173.nookast.player.QueueAddPosition
+import ru.e1173.nookast.player.QueueAddPositionApi
 
 /** Error taxonomy of docs/SYNC.md §8. */
 enum class SyncFailure {
@@ -97,7 +99,7 @@ class PinePodsSyncApi(
     private val client: OkHttpClient = HttpClients.pinePods,
     /** Whether the current network passed Android's validation; false suggests a captive portal. */
     private val networkValidated: () -> Boolean = { true },
-) : PodcastSkipApi {
+) : PodcastSkipApi, QueueAddPositionApi {
     fun recordListen(session: AuthSession, episodeId: Int, seconds: Long) {
         require(episodeId > 0) { "RSS-only playback IDs are never sent to the server" }
         post(session, "record_listen_duration", episodeBody(session, episodeId).put("listen_duration", seconds), "detail")
@@ -362,6 +364,19 @@ class PinePodsSyncApi(
         "adjust_skip_times",
         JSONObject().put("podcast_id", podcastId).put("user_id", session.userId).put("start_skip", skip.startSeconds).put("end_skip", skip.endSeconds),
         "detail",
+    )
+
+    override fun queueAddPosition(session: AuthSession): QueueAddPosition {
+        val json = call(session, authorized(session, endpoint(session, "get_queue_add_position/${session.userId}")).get())
+        return QueueAddPosition.fromWire(json.optText("position")) ?: throw protocol("no queue position")
+    }
+
+    override fun setQueueAddPosition(session: AuthSession, position: QueueAddPosition) = post(
+        session,
+        "update_queue_add_position",
+        JSONObject().put("user_id", session.userId).put("position", position.wire),
+        "position",
+        method = "PUT",
     )
 
     fun autoCompleteSeconds(session: AuthSession): Int {

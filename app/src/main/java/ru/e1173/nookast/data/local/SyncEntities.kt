@@ -409,13 +409,16 @@ data class DashboardCacheEntity(
     val refreshedAtEpochMs: Long,
 ) {
     init {
-        require(singletonId == SINGLETON_ID)
+        require(singletonId == SINGLETON_ID || singletonId == STATS_ID)
         require(payloadJson.isNotBlank())
         require(refreshedAtEpochMs >= 0)
     }
 
     companion object {
         const val SINGLETON_ID = 1
+
+        /** Home's statistics, refreshed on their own schedule. */
+        const val STATS_ID = 2
     }
 }
 

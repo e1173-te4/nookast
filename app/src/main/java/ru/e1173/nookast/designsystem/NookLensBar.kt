@@ -42,6 +42,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import ru.e1173.nookast.designsystem.NookType.scaled
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.roundToInt
 
 /** A place of the bottom bar: its outline, its filled icon under the lens and its name. */
@@ -57,14 +59,14 @@ class NookBarItem(val icon: ImageVector, val chosenIcon: ImageVector, val label:
 
 /** The bar's sizes: icon over label on a phone, side by side where there is room (DEC-098). */
 enum class NookBarSize(val height: Dp, internal val lens: DpSize, internal val icon: Dp, internal val inline: Boolean, internal val textScale: Float) {
-    PHONE(57.dp, DpSize(80.dp, 47.dp), 20.dp, false, 1f),
+    PHONE(57.dp, DpSize(80.dp, 47.dp), 21.dp, false, 1f),
     WIDE(58.dp, DpSize(132.dp, 42.dp), 20.dp, true, 13f / 11f),
     CAR(64.dp, DpSize(168.dp, 46.dp), 24.dp, true, 16.5f / 11f),
 }
 
 /**
- * The bottom bar's places under one glass lens (DEC-098). The lens holds the icon with its label, flows to the
- * chosen place stretching like a drop, and goes with a finger drawn along the bar; whatever it covers takes the
+ * The bottom bar's places under one glass lens (DEC-098). The lens holds the icon with its label and flows to the
+ * chosen place: its front edge goes ahead and the rest is drawn after it. It goes with a finger drawn along the bar; whatever it covers takes the
  * accent and the filled icon. [selectedIndex] is −1 on a screen that belongs to none of them.
  */
 @Composable
@@ -73,25 +75,25 @@ fun NookLensBar(items: List<NookBarItem>, selectedIndex: Int, onSelect: (Int) ->
     val haptics = rememberNookHaptics()
     val reduced = rememberReducedMotion()
     val scope = rememberCoroutineScope()
-    val place = remember { Animatable(selectedIndex.coerceAtLeast(0).toFloat()) }
+    // The drop between them is the lens.
+    val front = remember { Animatable(selectedIndex.coerceAtLeast(0).toFloat()) }
+    val tail = remember { Animatable(selectedIndex.coerceAtLeast(0).toFloat()) }
     val drag = remember { mutableFloatStateOf(Float.NaN) }
     val chosen by rememberUpdatedState(selectedIndex)
     val select by rememberUpdatedState(onSelect)
+    fun flowTo(target: Float) {
+        scope.launch { if (reduced) front.snapTo(target) else front.animateTo(target, NookMotion.flowFront()) }
+        scope.launch { if (reduced) tail.snapTo(target) else tail.animateTo(target, NookMotion.flowTail()) }
+    }
     LaunchedEffect(selectedIndex) {
-        if (selectedIndex < 0) return@LaunchedEffect
-        if (reduced) place.snapTo(selectedIndex.toFloat()) else place.animateTo(selectedIndex.toFloat(), NookMotion.spatial())
+        if (selectedIndex >= 0) flowTo(selectedIndex.toFloat())
     }
 
     val direction = LocalLayoutDirection.current
 
-    fun lens(room: Size, unit: Float): Rect {
-        val cell = room.width / items.size
-        val stretch = (abs(place.velocity) * STRETCH).coerceAtMost(MAX_STRETCH) * unit
-        val width = (size.lens.width.value * unit).coerceAtMost(cell - 2f * unit) + stretch
-        val height = size.lens.height.value * unit - stretch * 0.1f
-        val x = (cell * (place.value + 0.5f)).coerceIn(width / 2f + 2f * unit, room.width - width / 2f - 2f * unit)
-        return Rect(x - width / 2f, (room.height - height) / 2f, x + width / 2f, (room.height + height) / 2f).mirrored(room.width, direction)
-    }
+    fun lens(room: Size, unit: Float): Rect =
+        flowingLens(room, items.size, front.value, tail.value, Size(size.lens.width.value * unit, size.lens.height.value * unit), 2f * unit).mirrored(room.width, direction)
+
     Box(
         modifier
             .fillMaxWidth()
@@ -99,18 +101,17 @@ fun NookLensBar(items: List<NookBarItem>, selectedIndex: Int, onSelect: (Int) ->
             .pointerInput(items.size, reduced, direction) {
                 val cell = this.size.width.toFloat() / items.size
                 detectHorizontalDragGestures(
-                    onDragStart = { drag.floatValue = place.value },
+                    onDragStart = { drag.floatValue = front.value },
                     onDragEnd = {
-                        val target = place.value.roundToInt().coerceIn(items.indices)
+                        val target = front.value.roundToInt().coerceIn(items.indices)
                         drag.floatValue = Float.NaN
                         // The lens settles even when the place is the one already shown.
-                        scope.launch { if (reduced) place.snapTo(target.toFloat()) else place.animateTo(target.toFloat(), NookMotion.spatial()) }
+                        flowTo(target.toFloat())
                         if (target != chosen) select(target)
                     },
                     onDragCancel = {
                         drag.floatValue = Float.NaN
-                        val home = chosen.coerceAtLeast(0).toFloat()
-                        scope.launch { if (reduced) place.snapTo(home) else place.animateTo(home, NookMotion.spatial()) }
+                        flowTo(chosen.coerceAtLeast(0).toFloat())
                     },
                 ) { change, by ->
                     change.consume()
@@ -118,7 +119,9 @@ fun NookLensBar(items: List<NookBarItem>, selectedIndex: Int, onSelect: (Int) ->
                     drag.floatValue = (drag.floatValue + (if (direction == LayoutDirection.Rtl) -by else by) / cell).coerceIn(0f, items.lastIndex.toFloat())
                     if (drag.floatValue.roundToInt() != before) haptics.tick()
                     val to = drag.floatValue
-                    scope.launch { place.snapTo(to) }
+                    // The front stays under the finger, the tail comes after it.
+                    scope.launch { front.snapTo(to) }
+                    scope.launch { if (reduced) tail.snapTo(to) else tail.animateTo(to, NookMotion.flowTail()) }
                 }
             }
             .drawBehind {
@@ -150,7 +153,7 @@ fun NookLensBar(items: List<NookBarItem>, selectedIndex: Int, onSelect: (Int) ->
                         .clip(NookShapes.m)
                         .selectable(index == selectedIndex, interactionSource = null, indication = null, role = Role.Tab) { onSelect(index) },
                     contentAlignment = Alignment.Center,
-                ) { BarPlace(item, item.icon, colors.textSecondary, size) }
+                ) { BarPlace(item, item.icon, colors.textSecondary, FontWeight.SemiBold, size) }
             }
         }
         Row(
@@ -160,18 +163,34 @@ fun NookLensBar(items: List<NookBarItem>, selectedIndex: Int, onSelect: (Int) ->
             },
         ) {
             items.forEach { item ->
-                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) { BarPlace(item, item.chosenIcon, colors.accentText, size) }
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) { BarPlace(item, item.chosenIcon, colors.accentText, FontWeight.Bold, size) }
             }
         }
     }
 }
 
+/**
+ * The lens between its [front] and its [tail], both in places of the bar: as long as they are apart, up to
+ * [MAX_FLOW] of a place however far the way is, and the thinner the longer. At rest it is [lens] over one place.
+ */
+internal fun flowingLens(room: Size, places: Int, front: Float, tail: Float, lens: Size, margin: Float): Rect {
+    val cell = room.width / places
+    val width = lens.width.coerceAtMost(cell - margin)
+    val apart = tail - front
+    val drawn = MAX_FLOW * (1f - exp(-abs(apart) / MAX_FLOW))
+    fun middle(place: Float) = (cell * (place + 0.5f)).coerceIn(width / 2f + margin, room.width - width / 2f - margin)
+    val one = middle(front)
+    val other = middle(front + if (apart < 0f) -drawn else drawn)
+    val height = lens.height * (1f - FLOW_THIN * drawn / MAX_FLOW)
+    return Rect(minOf(one, other) - width / 2f, (room.height - height) / 2f, maxOf(one, other) + width / 2f, (room.height + height) / 2f)
+}
+
 internal fun lensPath(at: Rect): Path = Path().apply { addRoundRect(RoundRect(at, CornerRadius(at.height / 2f))) }
 
 @Composable
-private fun BarPlace(item: NookBarItem, icon: ImageVector, color: Color, size: NookBarSize) {
+private fun BarPlace(item: NookBarItem, icon: ImageVector, color: Color, weight: FontWeight, size: NookBarSize) {
     val label = @Composable {
-        Text(item.label, style = NookType.navLabel.scaled(size.textScale), color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(item.label, style = NookType.navLabel.scaled(size.textScale).copy(fontWeight = weight), color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
     if (size.inline) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -179,12 +198,12 @@ private fun BarPlace(item: NookBarItem, icon: ImageVector, color: Color, size: N
             label()
         }
     } else {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Icon(icon, null, Modifier.size(size.icon), tint = color)
             label()
         }
     }
 }
 
-private const val STRETCH = 2.2f
-private const val MAX_STRETCH = 26f
+private const val MAX_FLOW = 1.1f
+private const val FLOW_THIN = 0.18f

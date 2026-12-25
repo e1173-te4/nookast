@@ -54,9 +54,7 @@ class PodcastArtworkPolicyTest {
     @Test
     fun `dashboard artwork is reconciled from the refreshed Room catalog`() {
         val dashboard = DashboardSnapshot(
-            analytics = DashboardAnalytics(
-                weekPodcastName = "Example Show",
-            ),
+            analytics = DashboardAnalytics(),
             savedEpisodes = listOf(
                 DashboardEpisode(
                     episodeId = 11,
@@ -90,10 +88,6 @@ class PodcastArtworkPolicyTest {
 
         val enriched = dashboard.withPodcastArtwork(catalog)
 
-        assertEquals(
-            "https://working.example/cover.jpg",
-            enriched.analytics.weekPodcastArtworkUrl,
-        )
         assertEquals(
             "https://working.example/cover.jpg",
             enriched.savedEpisodes.single().artworkUrl,

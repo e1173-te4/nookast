@@ -38,9 +38,15 @@ data class HiddenLabelEntity(
     val observedTicket: Long,
     /** Chosen in the settings or last seen on the server; null before the first use. */
     val name: String? = null,
-    /** The label that is still to be renamed to [name] on the server; 0: the one with a usual name, never seen here. */
+    /** The label that is still to be renamed to [name] on the server; 0: its id was never read, it is found by [renameFromNames]. */
     @ColumnInfo(name = "rename_from")
     val renameFrom: Int? = null,
+    /**
+     * The texts that label may have while [renameFrom] is 0, oldest first, one per line; an empty line stands
+     * for the usual names, and so does null.
+     */
+    @ColumnInfo(name = "rename_from_names")
+    val renameFromNames: String? = null,
 )
 
 @Dao

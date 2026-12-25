@@ -43,6 +43,14 @@ class ArtworkThumbnailTest {
 
     @Volatile private var online = true
 
+    @Volatile private var cutOff = false
+
+    /** Height to width of the cover. */
+    @Volatile private var tall = 1
+
+    /** The server waits for the cover's host in vain and answers 502, the host itself answers the app. */
+    @Volatile private var proxyReaches = true
+
     @Before
     fun setUp() {
         directory.mkdirs()
@@ -51,8 +59,10 @@ class ArtworkThumbnailTest {
                 if (!online) return MockResponse.Builder().code(502).build()
                 val width = request.url.queryParameter("w")
                 widths += width
+                if (!proxyReaches && request.url.encodedPath == "/api/proxy/image") return MockResponse.Builder().code(502).build()
                 val side = width?.toInt()?.takeIf { thumbnails } ?: ORIGINAL
-                return MockResponse.Builder().code(200).body(Buffer().write(image(side))).build()
+                val bytes = image(side).let { if (cutOff) it.copyOf(it.size / 2) else it }
+                return MockResponse.Builder().code(200).body(Buffer().write(bytes)).build()
             }
         }
         server.start()
@@ -64,11 +74,11 @@ class ArtworkThumbnailTest {
         server.close()
     }
 
-    private fun image(side: Int): ByteArray = ByteArrayOutputStream().also {
-        Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
+    private fun image(side: Int, height: Int = side * tall): ByteArray = ByteArrayOutputStream().also {
+        Bitmap.createBitmap(side, height, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
     }.toByteArray()
 
-    private fun width(maxPx: Int): Int? = repository.cachedFile(COVER, maxPx)?.let { ArtworkBitmapRepository.imageBounds(it.readBytes())?.first }
+    private fun width(maxPx: Int, url: String = COVER): Int? = repository.cachedFile(url, maxPx)?.let { ArtworkBitmapRepository.imageBounds(it.readBytes())?.first }
 
     /** The file name of versions before the thumbnails. */
     private fun oldFile() = File(
@@ -93,8 +103,6 @@ class ArtworkThumbnailTest {
     @Test
     fun `a cover saved by an earlier version shows at every size offline, also after a week`() {
         oldFile().writeBytes(image(ORIGINAL))
-        assertEquals("a fresh original needs no thumbnail", ORIGINAL, width(maxPx = 150))
-        assertEquals(emptyList<String?>(), widths.toList())
         age(oldFile())
         online = false
         assertEquals(ORIGINAL, width(maxPx = 150))
@@ -128,12 +136,58 @@ class ArtworkThumbnailTest {
     }
 
     @Test
-    fun `PinePods 0_9_2 sends the original and it is kept once, as the original`() {
+    fun `a fresh original becomes the thumbnail without the network`() {
+        oldFile().writeBytes(image(ORIGINAL))
+        val savedAt = System.currentTimeMillis() - 3L * 24 * 60 * 60 * 1_000
+        oldFile().setLastModified(savedAt)
+        assertEquals(512, width(maxPx = 150))
+        assertEquals(ORIGINAL, width(maxPx = 1_024))
+        assertTrue("no request", widths.isEmpty())
+        // It goes stale with the original, not a week after it was made.
+        val made = repository.cachedFile(COVER, 150)!!
+        assertEquals(savedAt / 1_000, made.lastModified() / 1_000)
+    }
+
+    @Test
+    fun `the original that came for a row serves the large cover too`() {
+        proxyReaches = false
+        val host = server.url("/cover.png").newBuilder().host("127.0.0.1").build().toString()
+        val proxied = server.url("/api/proxy/image").newBuilder().addQueryParameter("url", host).build().toString()
+        assertEquals(ORIGINAL, width(maxPx = 150, url = proxied))
+        assertEquals(ORIGINAL, width(maxPx = 1_024, url = proxied))
+        assertEquals("one wait for the server, one answer of the host", listOf("512", null), widths.toList())
+        assertTrue("it stays in memory", repository.hasOriginal(proxied))
+    }
+
+    @Test
+    fun `the thumbnail of a tall cover is not taken for its original`() {
+        tall = 2
+        assertEquals(512, width(maxPx = 150))
+        assertFalse(repository.hasOriginal(COVER))
+        assertEquals(ORIGINAL, width(maxPx = 1_024))
+        assertEquals(listOf("512", null), widths.toList())
+    }
+
+    @Test
+    fun `PinePods 0_9_2 sends the original for a thumbnail and is not asked again`() {
         thumbnails = false
         assertEquals(ORIGINAL, width(maxPx = 150))
-        assertEquals(ORIGINAL, width(maxPx = 1_024))
+        assertEquals(ORIGINAL, width(maxPx = 150))
         assertEquals(listOf("512"), widths.toList())
-        assertEquals(listOf(oldFile().name), directory.list()?.toList())
+    }
+
+    @Test
+    fun `the background check keeps the thumbnail the lists will show`() {
+        assertTrue(repository.isUsable(COVER))
+        assertEquals(512, width(maxPx = 150))
+        assertEquals(listOf("512"), widths.toList())
+    }
+
+    @Test
+    fun `a cut off picture is not saved`() {
+        cutOff = true
+        assertNull(repository.cachedFile(COVER, 150))
+        assertTrue(directory.list().orEmpty().isEmpty())
     }
 
     @Test

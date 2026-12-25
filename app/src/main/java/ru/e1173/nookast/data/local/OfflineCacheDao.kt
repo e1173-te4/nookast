@@ -29,6 +29,32 @@ abstract class OfflineCacheDao {
     )
     abstract fun observeEpisodes(podcastId: Int): Flow<List<PodcastEpisodeCacheEntity>>
 
+    /**
+     * What this device knows of the podcast's episodes; the server's answer lies in the cache. No position here:
+     * it moves every few seconds while something plays, and nobody needs to hear of that.
+     */
+    @Query(
+        """
+        SELECT p.episode_id AS episodeId, p.completed AS completed, (p.completed OR p.position_ms > 0) AS started,
+            (p.dirty OR p.updated_at_epoch_ms > COALESCE(
+                (SELECT r.last_success_at_epoch_ms FROM podcast_refresh_state r WHERE r.source_key = 'pinepods:podcast:' || :podcastId), 0)
+            ) AS newer
+        FROM playback_progress p
+        JOIN podcast_episode_cache e ON e.pinepods_episode_id = p.episode_id
+        WHERE e.podcast_id = :podcastId
+        """,
+    )
+    abstract fun observeOwnProgress(podcastId: Int): Flow<List<OwnProgress>>
+
+    /** A subscription whose episodes were never read: the first read of the library broke off, or never began. */
+    @Query(
+        """
+        SELECT EXISTS(SELECT 1 FROM podcast_subscriptions s WHERE NOT EXISTS(
+            SELECT 1 FROM podcast_refresh_state r WHERE r.source_key = 'pinepods:podcast:' || s.podcast_id))
+        """,
+    )
+    abstract suspend fun hasUnreadPodcast(): Boolean
+
     @Query(
         """
         SELECT * FROM podcast_episode_cache
@@ -179,6 +205,16 @@ abstract class OfflineCacheDao {
     )
     abstract fun observeEpisodeNumbers(): Flow<List<EpisodeNumberRow>>
 
+    /** The feed's numbers for the PinePods rows that have none yet, in one write: observers wake once (BL-046). */
+    @Transaction
+    open suspend fun giveNumbers(numbers: Map<Int, Pair<Int?, Int?>>) = numbers.forEach { (id, number) -> giveNumber(id, number.first, number.second) }
+
+    @Query(
+        "UPDATE podcast_episode_cache SET season_number = :season, episode_number = :episode " +
+            "WHERE pinepods_episode_id = :episodeId AND season_number IS NULL AND episode_number IS NULL",
+    )
+    protected abstract suspend fun giveNumber(episodeId: Int, season: Int?, episode: Int?)
+
     /** RSS-only rows PinePods now knows under its own ID (N-03); never touches PinePods rows. */
     @Transaction
     open suspend fun deleteRssTwins(cacheKeys: Collection<String>) {
@@ -234,3 +270,6 @@ internal const val SQL_VARIABLES_CHUNK = 500
 /** True when [row] already holds [item] apart from the refresh time, which nothing reads. */
 internal fun sameEpisodeRow(row: PodcastEpisodeCacheEntity?, item: PodcastEpisodeCacheEntity): Boolean =
     row != null && row.copy(refreshedAtEpochMs = item.refreshedAtEpochMs) == item
+
+/** [newer]: the server does not know it yet, or the podcast was not read since. */
+data class OwnProgress(val episodeId: Int, val completed: Boolean, val started: Boolean, val newer: Boolean)

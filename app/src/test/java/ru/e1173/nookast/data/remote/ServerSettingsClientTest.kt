@@ -15,9 +15,9 @@ class ServerSettingsClientTest {
     fun parsesTheTwoServerAnswers() {
         val settings = parseServerSettings(
             JSONObject("""{"auto_complete_seconds":60}"""),
-            JSONObject("""{"timezone":"Europe/Moscow","hour_pref":12,"date_format":"DMY"}"""),
+            JSONObject("""{"timezone":"Europe/Moscow"}"""),
         )
-        assertEquals(ServerSettings(60, "Europe/Moscow", 12, "DMY"), settings)
+        assertEquals(ServerSettings(60, "Europe/Moscow"), settings)
     }
 
     @Test
@@ -26,6 +26,6 @@ class ServerSettingsClientTest {
             JSONObject("""{"auto_complete_seconds":-5}"""),
             JSONObject("{}"),
         )
-        assertEquals(ServerSettings(0, "UTC", 24, "ISO"), settings)
+        assertEquals(ServerSettings(0, "UTC"), settings)
     }
 }

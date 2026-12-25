@@ -171,6 +171,23 @@ class SyncDatabaseMigrationTest {
         helper.runMigrationsAndValidate(databasePath, 15, true, SyncDatabase.MIGRATION_13_14, SyncDatabase.MIGRATION_14_15).close()
     }
 
+    /** BL-080: a rename that waits goes on, with no text to look for. */
+    @Test
+    fun migrationFifteenToSixteenKeepsAWaitingRename() {
+        val databasePath = RuntimeEnvironment.getApplication().getDatabasePath(TEST_DATABASE).absolutePath
+        helper.createDatabase(databasePath, 15).apply {
+            execSQL("INSERT INTO hidden_label (singleton_id, label_id, observed_ticket, name, rename_from) VALUES (1, NULL, 5, 'Second', 0)")
+            close()
+        }
+
+        helper.runMigrationsAndValidate(databasePath, 16, true, SyncDatabase.MIGRATION_15_16).use { migrated ->
+            migrated.query("SELECT name, rename_from, rename_from_names IS NULL FROM hidden_label").use { cursor ->
+                cursor.moveToFirst()
+                assertEquals(listOf("Second", "0", "1"), (0..2).map(cursor::getString))
+            }
+        }
+    }
+
     private companion object {
 
         const val TEST_DATABASE = "sync-migration-test"

@@ -53,7 +53,7 @@ class SyncScheduler(
     private val context: Context,
     private val engine: SyncEngine,
     private val repository: SyncRepository,
-    /** Work outside the repository that still waits for the server: the podcasts' skips. */
+    /** Work outside the repository that still waits for the server: the podcasts' skips, the place in the queue. */
     private val otherPending: () -> Boolean = { false },
     /** Receives every error the scheduler survives, with the place (BL-052). */
     private val onError: (String, Throwable) -> Unit = { _, _ -> },

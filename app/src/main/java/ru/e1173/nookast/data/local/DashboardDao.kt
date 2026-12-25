@@ -30,6 +30,10 @@ interface DashboardDao {
     @Query("SELECT * FROM dashboard_cache WHERE singleton_id = 1")
     fun observe(): Flow<DashboardCacheEntity?>
 
+    /** Home's statistics (BL-119), folded once a day. */
+    @Query("SELECT * FROM dashboard_cache WHERE singleton_id = 2")
+    fun observeStats(): Flow<DashboardCacheEntity?>
+
     /**
      * Locally authoritative continuation metadata. Every episode started by the app is cached
      * before playback and progress is merged by the sync reducer, so this join remains

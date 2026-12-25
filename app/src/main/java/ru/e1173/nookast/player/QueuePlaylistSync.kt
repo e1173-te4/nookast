@@ -18,10 +18,13 @@ import ru.e1173.nookast.data.local.QueueListEntry
 internal class QueuePlaylistSync(
     private val itemFactory: PlaybackItemFactory,
     private val loadSession: suspend () -> AuthSession?,
+    /** Told first, before any item is built: whether the playing episode is in the queue decides what its end does. */
+    private val queueSeen: (currentEpisodeId: Int, queue: List<Int>) -> Unit = { _, _ -> },
 ) {
     suspend fun synchronize(player: Player, entries: List<QueueListEntry>) {
         val currentItem = player.currentMediaItem ?: return
         val currentEpisodeId = currentItem.mediaId.toIntOrNull()?.takeIf { it != 0 } ?: return
+        queueSeen(currentEpisodeId, entries.map(QueueListEntry::episodeId))
         val playlistIds = player.episodeIds()
 
         val session = loadSession()

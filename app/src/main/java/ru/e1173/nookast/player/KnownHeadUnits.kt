@@ -15,8 +15,17 @@ data class KnownHeadUnit(
     val label: String,
     val minFontScale: Float,
     val densityScale: Float,
+    /** Its tall bar leaves this much air under its icons, in dp of the app: the screens start higher by it. */
+    val topInsetTrim: Float,
     val matches: (MediaDeviceIdentity) -> Boolean,
-)
+) {
+    /** The top inset of the screens under a bar of [barDp]: only what is above a usual bar is air. */
+    fun trimmedTop(barDp: Float): Float = maxOf(barDp - topInsetTrim, minOf(barDp, USUAL_BAR_DP))
+
+    private companion object {
+        const val USUAL_BAR_DP = 24f
+    }
+}
 
 object KnownHeadUnits {
     /**
@@ -29,6 +38,8 @@ object KnownHeadUnits {
         label = "JAECOO J7 14.8 / DesaySV",
         minFontScale = 1.25f,
         densityScale = 1.5f,
+        // Two thirds of the 24 dp gear of the first screen (user, 24.12.2026).
+        topInsetTrim = 16f,
     ) { identity ->
         val build = listOf(identity.manufacturer, identity.brand, identity.model, identity.device, identity.product)
         val jaecoo = build.any { it.contains("jaecoo", ignoreCase = true) }

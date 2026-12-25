@@ -32,4 +32,13 @@ class HeadUnitDetectionTest {
     fun otherDesaySvUnitsAreNotAssumedToBeJaecoo() {
         assertNull(detectBuiltInMediaProfileId(identity("other_platform", 1_920, 720, 160)))
     }
+
+    @Test
+    fun onlyTheAirOfATallBarIsTrimmed() {
+        val unit = KnownHeadUnits.JAECOO_J7
+        assertEquals(44f, unit.trimmedTop(60f), 0f)
+        assertEquals(24f, unit.trimmedTop(32f), 0f)
+        assertEquals(16f, unit.trimmedTop(16f), 0f)
+        assertEquals(0f, unit.trimmedTop(0f), 0f)
+    }
 }

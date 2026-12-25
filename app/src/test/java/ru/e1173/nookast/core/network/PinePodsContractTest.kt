@@ -92,6 +92,8 @@ class PinePodsContractTest {
         api.restoreToInbox(session, listOf(5))
         api.podcastInbox(session, 3)
         api.setPodcastInbox(session, 3, true)
+        api.queueAddPosition(session)
+        api.setQueueAddPosition(session, ru.e1173.nookast.player.QueueAddPosition.TOP)
         return synchronized(sent) { sent.toList() }
     }
 
@@ -165,7 +167,7 @@ class PinePodsContractTest {
         )
     }
 
-    private fun isSince093(path: String) = path == PROGRESS || path.contains("/inbox")
+    private fun isSince093(path: String) = path == PROGRESS || path.contains("/inbox") || path.contains("queue_add_position")
 
     private companion object {
         const val SPEC = "pinepods-openapi.snapshot.json"
@@ -174,7 +176,7 @@ class PinePodsContractTest {
         /** One answer that satisfies every parser; what it says does not matter here. */
         const val ANSWER = """{"status":"success","data":"x","detail":"x","message":"x","user_id":2,"retrieved_key":"key","verified":true,
             "auto_complete_seconds":0,"episodes":[],"total":0,"changed":0,"inbox":true,"pinepods_instance":true,"database":true,"redis":true,"episode":{"episodeid":5},
-            "results":[{"found":true}]}"""
+            "results":[{"found":true}],"position":"top"}"""
 
         /** What the parsers read, where the description says anything about the answer. */
         val ANSWERS = mapOf(

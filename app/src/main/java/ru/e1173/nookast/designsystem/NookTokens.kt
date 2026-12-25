@@ -78,6 +78,10 @@ object NookMotion {
     /** Settling back (the player closing): 0.86 / 420. */
     fun <T> settle() = spring<T>(dampingRatio = 0.86f, stiffness = 420f)
 
+    /** The bar's lens: its front edge goes ahead, the rest of the drop is drawn after it. */
+    fun <T> flowFront() = spring<T>(dampingRatio = 0.9f, stiffness = 340f)
+    fun <T> flowTail() = spring<T>(dampingRatio = 0.95f, stiffness = 150f)
+
     /** Material's own low-bounce spring where a component needs it. */
     fun <T> soft() = spring<T>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
 }
@@ -129,9 +133,6 @@ object NookType {
 
     /** Started time of an episode, the current chapter. */
     fun markedWeight(on: Boolean) = if (on) FontWeight.SemiBold else FontWeight.Normal
-
-    /** The highlighted bar label of the week chart. */
-    fun highlightWeight(on: Boolean) = if (on) FontWeight.Bold else FontWeight.Normal
 
     /** The weight of emphasis inside running text (time links in a description). */
     val emphasis = FontWeight.SemiBold

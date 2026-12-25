@@ -42,6 +42,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import ru.e1173.nookast.designsystem.NookIcons
 import ru.e1173.nookast.core.sync.EpisodeLabel
 import ru.e1173.nookast.data.local.QueueListEntry
 import ru.e1173.nookast.designsystem.LocalNookastColors
@@ -121,7 +122,7 @@ class EpisodeLabelsUiTest {
             EpisodeTile(
                 title = "Выпуск", subtitle = "13 декабря", artworkUrl = "", podcastName = null, durationSeconds = 5400, listenedSeconds = 1200.0,
                 completed = false, downloaded = true, downloading = false, downloadProgress = null, playing = false, largeControls = false,
-                onOpen = {}, onPlay = {}, menu = listOf(EpisodeMenuItem("menu", {})), labels = labels,
+                onOpen = {}, onPlay = {}, menu = listOf(EpisodeMenuItem("menu", NookIcons.Trash, {})), labels = labels,
             )
         }
         width = 160
@@ -191,7 +192,7 @@ class EpisodeLabelsUiTest {
                                 title = entry.episodeTitle.orEmpty(), date = "20 дек", name = "Запуск завтра", artworkUrl = "", podcastName = null, current = count == 1, showArtwork = count == 4,
                                 durationSeconds = 5400, listenedSeconds = 1200.0, completed = false, downloaded = count != 1, downloading = false,
                                 downloadProgress = null, playing = false, largeControls = false, onOpen = {}, onPlay = {},
-                                menu = listOf(EpisodeMenuItem("menu", {})), labels = four.take(count),
+                                menu = listOf(EpisodeMenuItem("menu", NookIcons.Trash, {})), labels = four.take(count),
                             )
                         }
                         Box(Modifier.width(180.dp)) {
@@ -199,7 +200,7 @@ class EpisodeLabelsUiTest {
                                 title = entry.episodeTitle.orEmpty(), subtitle = "20 декабря", artworkUrl = "", podcastName = null,
                                 durationSeconds = 5400, listenedSeconds = 1200.0, completed = false, downloaded = true, downloading = false,
                                 downloadProgress = null, playing = false, largeControls = false, onOpen = {}, onPlay = {},
-                                menu = listOf(EpisodeMenuItem("menu", {})), labels = four,
+                                menu = listOf(EpisodeMenuItem("menu", NookIcons.Trash, {})), labels = four,
                             )
                         }
                         EpisodeInformation(entry, downloaded = true, scale = 1f, onOpenPodcast = {})

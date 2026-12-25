@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,11 +29,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -61,23 +66,40 @@ fun NookLensSwitch(
     val haptics = rememberNookHaptics()
     val names = listOf(labels.first, labels.second)
     val shares = listOf(split, 1f - split)
-    val glass = if (colors.isDark) colors.textPrimary.copy(alpha = 0.07f) else colors.surface
-    Box(modifier.height(maxOf(48.dp, height)), contentAlignment = Alignment.Center) {
+    // The frame's smoked glass: the ground shows through and goes darker, not greyer.
+    val glass = if (colors.isDark) colors.surface.copy(alpha = 0.58f) else colors.surface
+    val rim = if (colors.isDark) Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.04f))) else SolidColor(colors.cardOutline)
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier.height(maxOf(48.dp, height)), contentAlignment = Alignment.Center) {
+        // Both words keep one size: the longer one decides it for the shorter.
+        val fits = with(LocalDensity.current) {
+            names.zip(shares).minOf { (name, share) ->
+                val width = measurer.measure(name, NookType.rowTitle.copy(fontWeight = FontWeight.Bold, fontSize = textSize.sp), maxLines = 1).size.width
+                (maxWidth.toPx() * share - 2 * WORD_SIDE.toPx()) / width
+            }
+        }
+        val wordSize = (textSize * fits.coerceAtMost(1f)).coerceAtLeast(MIN_WORD)
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(height)
                 .background(glass, NookShapes.full)
-                .border(1.dp, colors.cardOutline, NookShapes.full)
+                .border(1.dp, rim, NookShapes.full)
                 .drawBehind {
                     val lens = lensRect(size, position(), split).mirrored(size.width, layoutDirection)
                     val radius = CornerRadius(lens.height / 2f)
                     if (colors.isDark) {
-                        val halo = Offset(lens.center.x, lens.bottom)
-                        drawCircle(Brush.radialGradient(listOf(colors.accent.copy(alpha = 0.16f), Color.Transparent), halo, lens.width * 0.6f), lens.width * 0.6f, halo)
+                        inset(lens.left, lens.top, size.width - lens.right, size.height - lens.bottom) {
+                            drawCssShadow(colors.accent.copy(alpha = 0.20f), 14.dp, lens.height / 2f)
+                        }
+                        drawRoundRect(colors.stripStart.copy(alpha = 0.20f), lens.topLeft, lens.size, radius)
+                        // Light along the top edge alone, as on a drop of glass.
+                        val edge = Brush.verticalGradient(0f to Color.White.copy(alpha = 0.18f), 0.4f to Color.Transparent, startY = lens.top, endY = lens.bottom)
+                        drawRoundRect(edge, lens.topLeft, lens.size, radius, style = Stroke(1.dp.toPx()))
+                    } else {
+                        drawRoundRect(colors.tintContainer, lens.topLeft, lens.size, radius)
+                        drawRoundRect(colors.stripStart.copy(alpha = 0.34f), lens.topLeft, lens.size, radius, style = Stroke(1.dp.toPx()))
                     }
-                    drawRoundRect(if (colors.isDark) colors.stripStart.copy(alpha = 0.26f) else colors.tintContainer, lens.topLeft, lens.size, radius)
-                    drawRoundRect(colors.stripStart.copy(alpha = 0.34f), lens.topLeft, lens.size, radius, style = Stroke(1.dp.toPx()))
                 },
         ) {
             // What the lens covers is drawn once, by the layer above.
@@ -85,14 +107,16 @@ fun NookLensSwitch(
                 names,
                 shares,
                 colors.textSecondary,
-                textSize,
+                wordSize,
+                FontWeight.SemiBold,
                 Modifier.drawWithContent { clipPath(lensPath(lensRect(size, position(), split).mirrored(size.width, layoutDirection)), ClipOp.Difference) { this@drawWithContent.drawContent() } },
             )
             LensLabels(
                 names,
                 shares,
                 colors.accentText,
-                textSize,
+                wordSize,
+                FontWeight.Bold,
                 Modifier.drawWithContent { clipPath(lensPath(lensRect(size, position(), split).mirrored(size.width, layoutDirection))) { this@drawWithContent.drawContent() } },
             )
         }
@@ -108,32 +132,32 @@ fun NookLensSwitch(
                             onSelect(index)
                         },
                     contentAlignment = Alignment.Center,
-                ) { LensLabel(name, Color.Transparent, textSize) }
+                ) { LensLabel(name, Color.Transparent, wordSize, FontWeight.Bold) }
             }
         }
     }
 }
 
 @Composable
-private fun LensLabels(names: List<String>, shares: List<Float>, color: Color, textSize: Float, modifier: Modifier = Modifier) {
+private fun LensLabels(names: List<String>, shares: List<Float>, color: Color, textSize: Float, weight: FontWeight, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth().fillMaxHeight().clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically) {
         names.forEachIndexed { index, name ->
-            Box(Modifier.weight(shares[index]), contentAlignment = Alignment.Center) { LensLabel(name, color, textSize) }
+            Box(Modifier.weight(shares[index]), contentAlignment = Alignment.Center) { LensLabel(name, color, textSize, weight) }
         }
     }
 }
 
 @Composable
-private fun LensLabel(name: String, color: Color, textSize: Float) {
+private fun LensLabel(name: String, color: Color, textSize: Float, weight: FontWeight) {
     Text(
         name,
-        Modifier.padding(horizontal = 8.dp),
-        style = NookType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
+        Modifier.padding(horizontal = WORD_SIDE),
+        style = NookType.rowTitle.copy(fontWeight = weight),
         color = color,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         // A long word or a large system type shrinks to its half instead of being cut (BL-036).
-        autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = textSize.sp, stepSize = 0.25.sp),
+        autoSize = TextAutoSize.StepBased(minFontSize = MIN_WORD.sp, maxFontSize = textSize.sp, stepSize = 0.25.sp),
     )
 }
 
@@ -153,6 +177,8 @@ internal fun lensRect(size: Size, position: Float, split: Float): Rect {
     return Rect(left.coerceAtLeast(inset), inset + thin, right.coerceAtMost(size.width - inset), size.height - inset - thin)
 }
 
+private val WORD_SIDE = 8.dp
+private const val MIN_WORD = 9f
 private const val LENS_INSET_PART = 12f
 private const val LENS_STRETCH = 0.12f
 private const val LENS_THIN = 0.05f

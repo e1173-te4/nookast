@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -73,7 +72,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 
 /*
@@ -146,7 +144,7 @@ fun NookSeekButton(
 }
 
 /**
- * Play/Pause: 90 dp disc with the accent gradient (135°) and its coloured shadow; in dark themes
+ * Play/Pause: 80 dp disc with the accent gradient (135°) and its coloured shadow; in dark themes
  * a sharper glow under it instead (DEC-021).
  */
 @Composable
@@ -771,104 +769,9 @@ private fun ChevronButton(icon: androidx.compose.ui.graphics.vector.ImageVector,
     }
 }
 
-enum class SourceHealth { HEALTHY, CHECKING, UNAVAILABLE, LOCAL }
-
-/**
- * Sound quality word for a bitrate (DEC-029): SD below 96 kbps, HD up to 191, HQ from 192; null
- * when the bitrate is unknown.
- */
-fun qualityLabel(bitrateKbps: Int?): String? = when {
-    bitrateKbps == null || bitrateKbps <= 0 -> null
-    bitrateKbps < 96 -> "SD"
-    bitrateKbps < 192 -> "HD"
-    else -> "HQ"
-}
-
-/**
- * Source chip under the timeline (DEC-029, replaces the badge over the artwork): a quiet capsule
- * like Apple Music's Lossless mark — status glyph (a softly glowing dot; a spinning ring while
- * checking or buffering; a check for a verified file on the device; coral when the source is
- * unreachable), the source word and the quality tag in a hairline frame. Tap opens the details.
- */
-@Composable
-fun NookSourceChip(
-    label: String,
-    quality: String?,
-    health: SourceHealth,
-    busy: Boolean,
-    onClick: () -> Unit,
-    contentDescription: String,
-    modifier: Modifier = Modifier,
-    scale: Float = 1f,
-    // Replaces the status glyph, e.g. with the bars of another episode playing.
-    glyph: (@Composable () -> Unit)? = null,
-) {
-    val colors = nook
-    val coral = if (colors.isDark) Color(0xFFFF6E61) else Color(0xFFED6575)
-    val tone = if (health == SourceHealth.UNAVAILABLE) coral else colors.textSecondary
-    val interaction = remember { MutableInteractionSource() }
-    val pressed = pressScale(interaction)
-    Row(
-        modifier
-            .scale(pressed)
-            .height(28.dp * scale)
-            .background(colors.textSecondary.copy(alpha = if (colors.isDark) 0.12f else 0.09f), CircleShape)
-            .clickable(interaction, indication = null, role = Role.Button, onClick = onClick)
-            .semantics { this.contentDescription = contentDescription }
-            .padding(horizontal = 11.dp * scale),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp * scale),
-    ) {
-        when {
-            glyph != null -> glyph()
-            busy || health == SourceHealth.CHECKING -> CircularProgressIndicator(
-                color = colors.textSecondary,
-                strokeWidth = 1.5.dp * scale,
-                modifier = Modifier.size(11.dp * scale),
-            )
-            health == SourceHealth.LOCAL -> Icon(NookIcons.CheckBold, null, tint = colors.success, modifier = Modifier.size(12.dp * scale))
-            else -> {
-                val dot = if (health == SourceHealth.UNAVAILABLE) coral else colors.success
-                Box(
-                    Modifier
-                        .size(7.dp * scale)
-                        .drawBehind { drawGlowCircle(dot.copy(alpha = 0.7f), center, size.minDimension / 2f, 6.dp) }
-                        .background(dot, CircleShape),
-                )
-            }
-        }
-        Text(
-            label,
-            style = TextStyle(fontFamily = Manrope, fontSize = 12.5.sp * scale, lineHeight = 16.sp * scale, fontWeight = FontWeight(600)),
-            color = tone,
-            maxLines = 1,
-        )
-        if (quality != null && health != SourceHealth.UNAVAILABLE) {
-            Box(
-                Modifier
-                    .border(1.dp, tone.copy(alpha = 0.55f), RoundedCornerShape(3.dp * scale))
-                    .padding(horizontal = 3.dp * scale),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    quality,
-                    style = TextStyle(
-                        fontFamily = Manrope,
-                        fontSize = 9.5.sp * scale,
-                        lineHeight = 13.sp * scale,
-                        fontWeight = FontWeight(800),
-                        letterSpacing = 0.04.em,
-                    ),
-                    color = tone,
-                )
-            }
-        }
-    }
-}
-
 /**
  * The way back to what plays while Now Playing previews another episode (DP-4.2, X-2). It stands
- * where the source chip stands, but reads as an action: the label says where it leads, the text
+ * where the source pill stands, but reads as an action: the label says where it leads, the text
  * and a hairline are in the accent, and a return arrow closes it. [glyph] shows the playing
  * episode's state (bars that move while it plays). Never wider than [maxWidth]: the label is cut
  * with an ellipsis before it reaches the times beside it.
@@ -909,116 +812,6 @@ fun NookReturnChip(
             modifier = Modifier.weight(1f, fill = false),
         )
         Icon(NookIcons.ChevronRight, null, tint = colors.accent, modifier = Modifier.size(14.dp * scale))
-    }
-}
-
-/**
- * Source badge over the artwork: capsule, translucent surface, status dot and 11/700 text. Width
- * follows the text so it never overflows (DEC-022).
- */
-@Composable
-fun NookSourceBadge(
-    label: String,
-    health: SourceHealth,
-    onClick: () -> Unit,
-    contentDescription: String,
-    modifier: Modifier = Modifier,
-    scale: Float = 1f,
-) {
-    val colors = nook
-    val dot = when (health) {
-        SourceHealth.HEALTHY -> colors.success
-        SourceHealth.LOCAL -> null // a verified file on the device needs no status dot
-        SourceHealth.CHECKING -> colors.textSecondary
-        SourceHealth.UNAVAILABLE -> Color(0xFFED6575)
-    }
-    // Night reference: rgba(14,12,22,.65) glass, 1 px white .16 rim, 0 2px 8px black .4.
-    val background = if (colors.isDark) Color(0xA60E0C16) else Color(0xC7FFFFFF)
-    Row(
-        modifier
-            .drawBehind { if (colors.isDark) drawCssShadow(Color.Black.copy(alpha = 0.4f), 8.dp, this.size.height / 2f, dy = 2.dp) }
-            .background(background, CircleShape)
-            .border(if (colors.isDark) 1.dp else 0.75.dp, if (colors.isDark) Color(0x29FFFFFF) else Color(0xE6FFFFFF), CircleShape)
-            .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { this.contentDescription = contentDescription }
-            .padding(horizontal = 8.dp * scale, vertical = 4.dp * scale),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp * scale),
-    ) {
-        if (dot != null) {
-            Box(
-                Modifier
-                    .size(8.dp * scale)
-                    .drawBehind {
-                        if (colors.isDark) drawGlowCircle(dot.copy(alpha = 0.8f), center, this.size.minDimension / 2f - 1.dp.toPx(), 6.dp)
-                        else drawCircle(dot.copy(alpha = 0.35f))
-                    }
-                    .padding(1.dp * scale)
-                    .background(dot, CircleShape),
-            )
-        }
-        Text(
-            label,
-            style = TextStyle(fontFamily = Manrope, fontSize = 11.sp * scale, fontWeight = FontWeight(700), lineHeight = 13.sp * scale, letterSpacing = (-0.01).em),
-            color = if (colors.isDark) Color(0xFFCBD5E1) else colors.textPrimary,
-            maxLines = 1,
-        )
-    }
-}
-
-/** Header tab: 13.5 sp, bold and underlined (2.5 dp accent) when selected, medium otherwise. */
-@Composable
-fun NookHeaderTab(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, scale: Float = 1f) {
-    val colors = nook
-    Box(
-        modifier
-            .clip(RoundedCornerShape(8.dp * scale))
-            .clickable(role = Role.Tab, onClick = onClick)
-            .padding(bottom = 4.dp * scale),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        Text(
-            label,
-            style = TextStyle(
-                fontFamily = Manrope,
-                fontSize = 13.5.sp * scale,
-                fontWeight = FontWeight(if (selected) 700 else 500),
-                lineHeight = 20.25.sp * scale,
-                letterSpacing = (-0.025).em,
-            ),
-            color = if (selected) colors.textPrimary else colors.textSecondary,
-            modifier = Modifier.padding(bottom = 4.dp * scale),
-        )
-        if (selected) {
-            Box(Modifier.matchParentWidth().height(2.5.dp * scale).background(colors.accent, CircleShape))
-        }
-    }
-}
-
-private fun Modifier.matchParentWidth(): Modifier = this.then(Modifier.fillMaxWidth())
-
-/** Title block: 20/750 title, 14/550 podcast name, centred. */
-@Composable
-fun NookNowPlayingTitle(title: String, podcast: String, onPodcastClick: () -> Unit, modifier: Modifier = Modifier, scale: Float = 1f) {
-    val colors = nook
-    androidx.compose.foundation.layout.Column(modifier.padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            title,
-            style = TextStyle(fontFamily = Manrope, fontSize = 20.sp * scale, fontWeight = FontWeight(750), lineHeight = 25.sp * scale, letterSpacing = (-0.02).em),
-            color = colors.textPrimary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-        Text(
-            podcast,
-            style = TextStyle(fontFamily = Manrope, fontSize = 14.sp * scale, fontWeight = FontWeight(550), lineHeight = 21.sp * scale, letterSpacing = (-0.025).em),
-            color = colors.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 4.dp * scale).clip(RoundedCornerShape(8.dp * scale)).clickable(onClick = onPodcastClick),
-        )
     }
 }
 

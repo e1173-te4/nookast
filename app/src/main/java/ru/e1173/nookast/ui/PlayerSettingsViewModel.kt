@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import ru.e1173.nookast.app.appGraph
+import ru.e1173.nookast.core.sync.AccountIdentity
 import ru.e1173.nookast.player.PlaybackPreferences
 import ru.e1173.nookast.player.QueueInsertionPosition
 import ru.e1173.nookast.player.QueueSwipeAction
@@ -15,8 +17,12 @@ internal data class PlayerSettings(
     val downloadWholeEpisodeOnPlayback: Boolean = false,
     val prefetchOnMobile: Boolean = false,
     val aheadCacheMegabytes: Int = PlaybackPreferences.DEFAULT_AHEAD_CACHE_MB,
+    /** 0 = go on from the same place after a long break (BL-120). */
+    val rewindAfterBreakSeconds: Int = PlaybackPreferences.DEFAULT_REWIND_AFTER_BREAK_SECONDS,
     val playbackStartQueuePosition: QueueInsertionPosition = QueueInsertionPosition.FIRST,
     val manualQueuePosition: QueueInsertionPosition = QueueInsertionPosition.AFTER_CURRENT,
+    /** The server keeps the place above, and it has no «first» (BL-006). */
+    val manualQueuePositionOnServer: Boolean = false,
     val queueSwipeStartAction: QueueSwipeAction = QueueSwipeAction.DOWNLOAD_OR_DELETE,
     val queueSwipeEndAction: QueueSwipeAction = QueueSwipeAction.REMOVE_FROM_QUEUE,
     val autoAddStartedEpisodeToQueue: Boolean = true,
@@ -35,7 +41,7 @@ internal class PlayerSettingsViewModel(application: Application) : AndroidViewMo
     private val _settings = MutableStateFlow(read())
     val settings: StateFlow<PlayerSettings> = _settings.asStateFlow()
 
-    // Settings brought in by a transfer file (plan 8.2) show at once, not after a restart.
+    // A value changed elsewhere (the server's queue place) shows at once, not after a restart.
     private val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> _settings.update { read() } }
         .also(preferences::registerListener)
 
@@ -47,8 +53,10 @@ internal class PlayerSettingsViewModel(application: Application) : AndroidViewMo
         downloadWholeEpisodeOnPlayback = preferences.downloadWholeEpisodeOnPlayback,
         prefetchOnMobile = preferences.prefetchOnMobile,
         aheadCacheMegabytes = preferences.aheadCacheMegabytes,
+        rewindAfterBreakSeconds = preferences.rewindAfterBreakSeconds,
         playbackStartQueuePosition = preferences.playbackStartQueuePosition,
         manualQueuePosition = preferences.manualQueuePosition,
+        manualQueuePositionOnServer = preferences.manualQueuePositionOnServer,
         queueSwipeStartAction = preferences.queueSwipeStartAction,
         queueSwipeEndAction = preferences.queueSwipeEndAction,
         autoAddStartedEpisodeToQueue = preferences.autoAddStartedEpisodeToQueue,
@@ -79,9 +87,24 @@ internal class PlayerSettingsViewModel(application: Application) : AndroidViewMo
 
     fun setAheadCacheMegabytes(megabytes: Int) = change { aheadCacheMegabytes = megabytes }
 
+    fun setRewindAfterBreakSeconds(seconds: Int) = change { rewindAfterBreakSeconds = seconds }
+
     fun setPlaybackStartQueuePosition(position: QueueInsertionPosition) = change { playbackStartQueuePosition = position }
 
-    fun setManualQueuePosition(position: QueueInsertionPosition) = change { manualQueuePosition = position }
+    /** Works at once; a server that keeps the place gets it with the next pass (BL-006). */
+    fun setManualQueuePosition(position: QueueInsertionPosition) {
+        val graph = getApplication<Application>().appGraph
+        graph.queueAddPosition.choose(graph.session.load()?.let { AccountIdentity.of(it).fingerprint }, position)
+        _settings.update { read() }
+        graph.syncScheduler.requestSync()
+    }
+
+    /** The setting is on screen: the web app may have changed it. */
+    fun refreshManualQueuePosition() {
+        val graph = getApplication<Application>().appGraph
+        graph.queueAddPositionSync.readSoon()
+        graph.syncScheduler.requestSync()
+    }
 
     fun setQueueSwipeStartAction(action: QueueSwipeAction) = change { queueSwipeStartAction = action }
 

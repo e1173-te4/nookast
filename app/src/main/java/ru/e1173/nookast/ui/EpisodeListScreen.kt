@@ -200,17 +200,9 @@ internal fun EpisodeListScreen(
                 showHidden,
                 scale = 1f,
                 width = 36.dp,
-                more = buildList {
-                    if (playlistId != null && options.hidePlayedInMenu) {
-                        add(
-                            EpisodeMenuItem(
-                                stringResource(if (hidePlayed) R.string.episodes_show_played else R.string.podcast_hide_played),
-                                onClick = { preferences.setPlaylistHidePlayed(playlistId, !hidePlayed) },
-                            ),
-                        )
-                    }
-                    addAll(options.listMenu)
-                },
+                hidePlayed = hidePlayed.takeIf { playlistId != null && options.hidePlayedInMenu },
+                onHidePlayed = { hide -> playlistId?.let { preferences.setPlaylistHidePlayed(it, hide) } },
+                more = options.listMenu,
                 onShowHidden = { showHidden = it },
             )
         }

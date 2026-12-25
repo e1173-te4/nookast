@@ -75,10 +75,11 @@ internal fun ControlReadMessage(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                stringResource(
-                    if (shown.jumped) R.string.control_read_jumped else R.string.control_read_offer,
-                    formatListeningPosition(shown.serverMs),
-                ),
+                shown.rewoundMs?.let { stringResource(R.string.break_rewind_done, skipLabel((it / 1_000).toInt())) }
+                    ?: stringResource(
+                        if (shown.jumped) R.string.control_read_jumped else R.string.control_read_offer,
+                        formatListeningPosition(shown.serverMs),
+                    ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textPrimary,
                 modifier = Modifier.weight(1f, fill = false).padding(vertical = 8.dp),

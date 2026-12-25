@@ -118,7 +118,7 @@ internal fun DashboardEpisodeCard(
                         val time = timing.text.orEmpty()
                         val spoken = listOfNotNull(time.ifBlank { null }, podcastName?.ifBlank { null }).joinToString()
                         Text(
-                            quietUnits(time),
+                            if (completed) quietUnits(time) else quietUnits(time, colors.textPrimary),
                             Modifier.semantics { contentDescription = spoken },
                             style = NookType.rowMeta.scaled(scale),
                             color = if (completed) colors.success else colors.textSecondary,

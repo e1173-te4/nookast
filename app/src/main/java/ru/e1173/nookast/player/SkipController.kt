@@ -79,6 +79,9 @@ internal class SkipController(
         }
     }
 
+    /** Where the current item begins when it is played again. */
+    fun startOverMs(): Long = skip.startPosition(0L, player()?.duration?.takeIf { it != C.TIME_UNSET && it > 0 })
+
     /** The length may have just become known: the ending moves with it. */
     fun lengthKnown() {
         skipIntro()

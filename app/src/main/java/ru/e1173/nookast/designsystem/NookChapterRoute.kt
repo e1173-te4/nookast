@@ -4,80 +4,70 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import kotlin.math.PI
-import kotlin.math.roundToInt
-import kotlin.math.sin
+import kotlin.math.ceil
 
 enum class RoutePart { BEHIND, CURRENT, AHEAD }
 
 /**
- * One row's piece of the way down the chapters (DEC-098), at [x] from the row's start. The passed line waves a
- * whole number of times per row, so the pieces join whatever the row's height: two strands in Signature, one in
- * the other themes. The ball stands level with the first line of the current chapter.
+ * One row's piece of the way down the chapters (DEC-102), at [x] from the row's start: a straight line with a
+ * station for every chapter. Passed stations are full, the ones ahead are open and quiet, the current one is a
+ * ring with a point in it. The current station stands at [stationY], level with the first line of the title,
+ * the others in the middle of their rows. [more]: the list is a window, and the way comes from above its first
+ * row and goes on below its last one.
  */
 @Composable
-fun Modifier.chapterRoute(part: RoutePart, x: Dp, ballY: Dp, scale: Float, first: Boolean, last: Boolean): Modifier {
+fun Modifier.chapterRoute(part: RoutePart, x: Dp, stationY: Dp, scale: Float, first: Boolean, last: Boolean, more: Boolean): Modifier {
     val colors = LocalNookastColors.current
-    val plaited = LocalThemePalette.current == ThemePalette.SIGNATURE
+    val passed = if (LocalThemePalette.current == ThemePalette.SIGNATURE) colors.stripStart else colors.trackFill
     return drawWithCache {
         val unit = 1.dp.toPx() * scale
         val cx = if (layoutDirection == LayoutDirection.Rtl) size.width - x.toPx() else x.toPx()
-        val ball = ballY.toPx()
-        val passedTo = when (part) {
-            // Over the hairline to the next row.
-            RoutePart.BEHIND -> size.height + 1.dp.toPx()
-            RoutePart.CURRENT -> ball
-            RoutePart.AHEAD -> 0f
-        }
-        val top = 0f
-        val strands = if (passedTo <= top || (first && part == RoutePart.CURRENT)) {
-            emptyList()
-        } else {
-            val waves = ((passedTo - top) / (WAVE * unit)).roundToInt().coerceAtLeast(1)
-            (if (plaited) listOf(1f to colors.stripStart, -1f to colors.stripEnd) else listOf(1f to colors.trackFill)).map { (side, color) ->
-                strand(cx, top, passedTo, side * 3.5f * unit, waves, unit) to color
-            }
-        }
-        val stroke = Stroke(2.2f * unit, cap = StrokeCap.Round)
-        val gap = 3f * unit
-        val aheadFrom = if (part == RoutePart.CURRENT) ball + 11f * unit else gap
-        val glow = Brush.radialGradient(listOf(colors.accent.copy(alpha = 0.55f), Color.Transparent), Offset(cx, ball), 18f * unit)
-        val body = Brush.radialGradient(listOf(colors.stripStart, colors.stripEnd), Offset(cx - 2f * unit, ball - 3f * unit), 12f * unit)
+        val at = Offset(cx, if (part == RoutePart.CURRENT) stationY.toPx() else size.height / 2f)
+        val radius = if (part == RoutePart.CURRENT) RING * unit else STATION * unit
+        val line = LINE * unit
+        val above = if (part == RoutePart.AHEAD) colors.timelineTrack else passed
+        val below = if (part == RoutePart.BEHIND) passed else colors.timelineTrack
+        // Over the hairline, which takes whole pixels, to the next row; the current one has none under it.
+        val end = size.height + if (part == RoutePart.CURRENT || last) 0f else ceil(1.dp.toPx())
+        val comes = if (first) Brush.verticalGradient(listOf(above.copy(alpha = 0f), above), 0f, at.y - radius) else SolidColor(above)
+        val goes = if (last) Brush.verticalGradient(listOf(below, below.copy(alpha = 0f)), at.y + radius, size.height) else SolidColor(below)
+        // A soft shadow of light that starts under the ring and leaves its inside clear.
+        val reach = (RING + GLOW) * unit
+        val edge = RING / (RING + GLOW)
+        val light = colors.accent.copy(alpha = if (colors.isDark) GLOW_NIGHT else GLOW_DAY)
+        val glow = Brush.radialGradient(
+            edge to Color.Transparent, edge to light, (1f + edge) / 2f to light.copy(alpha = light.alpha * 0.3f), 1f to Color.Transparent,
+            center = at, radius = reach,
+        )
         onDrawBehind {
-            if (part != RoutePart.BEHIND) {
-                val to = size.height - if (last) 6f * unit else gap
-                if (to > aheadFrom) drawLine(colors.timelineTrack, Offset(cx, aheadFrom), Offset(cx, to), 2.6f * unit, StrokeCap.Round)
-            }
-            strands.forEach { (path, color) ->
-                // The way comes out of the chapters above the short list.
-                val ink = if (first) Brush.verticalGradient(listOf(color.copy(alpha = 0f), color), 0f, 22f * unit) else SolidColor(color)
-                drawPath(path, ink, style = stroke)
-            }
-            if (part == RoutePart.CURRENT) {
-                if (colors.isDark) drawRect(glow, Offset(cx - 18f * unit, ball - 18f * unit), Size(36f * unit, 36f * unit))
-                drawCircle(body, 8f * unit, Offset(cx, ball))
+            if (!first || more) drawLine(comes, Offset(cx, 0f), Offset(cx, at.y - radius), line)
+            if (!last || more) drawLine(goes, Offset(cx, at.y + radius), Offset(cx, end), line)
+            when (part) {
+                RoutePart.BEHIND -> drawCircle(passed, radius, at)
+                RoutePart.AHEAD -> drawCircle(colors.timelineTrack, radius - line / 2f, at, style = Stroke(line))
+                RoutePart.CURRENT -> {
+                    drawCircle(glow, reach, at)
+                    drawCircle(colors.accent, radius - line / 2f, at, style = Stroke(line))
+                    drawCircle(colors.accent, POINT * unit, at)
+                }
             }
         }
     }
 }
 
-private fun strand(cx: Float, from: Float, to: Float, amplitude: Float, waves: Int, step: Float): Path = Path().apply {
-    var y = from
-    moveTo(cx, y)
-    while (y < to) {
-        y = (y + step).coerceAtMost(to)
-        lineTo(cx + amplitude * sin(2f * PI.toFloat() * waves * (y - from) / (to - from)), y)
-    }
-}
+private const val LINE = 2.2f
+private const val STATION = 4f
+private const val RING = 7.5f
+private const val POINT = 3f
+private const val GLOW = 7f
 
-private const val WAVE = 46f
+// Half of the alphas of the approved mock (0.75 and 0.4): a blurred shadow has half its strength at the edge.
+private const val GLOW_NIGHT = 0.38f
+private const val GLOW_DAY = 0.2f

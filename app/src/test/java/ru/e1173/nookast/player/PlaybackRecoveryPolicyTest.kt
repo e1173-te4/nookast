@@ -104,6 +104,10 @@ class PlaybackRecoveryPolicyTest {
         // The server answered with an error status: no promise that Play helps.
         val status = androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
         assertEquals(PlaybackError.SOURCE_REFUSED, stoppedError(status, playWhenReady = false, remote = true, networkValidated = { true }))
+        // The service saw a 404: the file is gone, whatever the sign-in.
+        assertEquals(PlaybackError.SOURCE_MISSING, stoppedError(status, playWhenReady = false, remote = true, kind = PlaybackErrorKind.MISSING, networkValidated = { true }))
+        assertEquals(PlaybackError.SOURCE_REFUSED, stoppedError(status, playWhenReady = false, remote = true, kind = PlaybackErrorKind.TRANSIENT, networkValidated = { true }))
+        assertEquals(PlaybackError.NO_CONNECTION, stoppedError(status, playWhenReady = false, remote = true, kind = PlaybackErrorKind.MISSING, networkValidated = { false }))
         // A local file is not retried: its error shows at once and has nothing to do with the network.
         assertEquals(PlaybackError.SOURCE_MISSING, stoppedError(missing, playWhenReady = true, remote = false, networkValidated = { false }))
         assertNull(stoppedError(null, playWhenReady = false, remote = true, networkValidated = { false }))

@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,6 +46,8 @@ import ru.e1173.nookast.core.sync.hiddenLabelLength
 import ru.e1173.nookast.core.sync.hiddenLabelName
 import ru.e1173.nookast.designsystem.NookButton
 import ru.e1173.nookast.designsystem.NookButtonVariant
+import ru.e1173.nookast.designsystem.NookSettingsGroup
+import ru.e1173.nookast.designsystem.NookSpacing
 import ru.e1173.nookast.designsystem.NookTextField
 import ru.e1173.nookast.designsystem.ScaledAlertDialog
 import ru.e1173.nookast.sync.SyncWorkScheduler
@@ -70,7 +71,7 @@ class HiddenLabelViewModel(application: Application) : AndroidViewModel(applicat
 }
 
 @Composable
-internal fun HiddenLabelPanel(touchTarget: Dp, model: HiddenLabelViewModel = viewModel()) {
+internal fun HiddenLabelSettings(touchTarget: Dp, model: HiddenLabelViewModel = viewModel()) {
     val label by model.label.collectAsStateWithLifecycle()
     label?.let { HiddenLabelEditor(it, touchTarget, model::choose) }
 }
@@ -90,14 +91,8 @@ internal fun HiddenLabelEditor(label: HiddenLabelChoice, touchTarget: Dp, onChoo
             if (label.marked > 0 && !name.equals(label.name, ignoreCase = true)) asking = true else onChoose(name, true)
         }
     }
-    SettingsGroupLabel(R.string.hidden_label_title, modifier = Modifier.padding(top = 14.dp))
-    SettingsPanel {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                stringResource(R.string.hidden_label_help),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    NookSettingsGroup(footer = stringResource(R.string.hidden_label_help)) {
+        Column(Modifier.padding(NookSpacing.l), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             NookTextField(
                 value = draft,
                 onValueChange = { draft = hiddenLabelInput(it) },

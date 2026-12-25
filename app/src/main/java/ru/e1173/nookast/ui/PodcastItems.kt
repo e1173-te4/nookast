@@ -45,6 +45,7 @@ import ru.e1173.nookast.designsystem.coverGlow
 import ru.e1173.nookast.designsystem.currentRowCard
 import ru.e1173.nookast.designsystem.listenedStrip
 import ru.e1173.nookast.designsystem.rememberNookRowMetrics
+import ru.e1173.nookast.designsystem.selectedGround
 
 /** The podcast whose episode is in the player: lists of podcasts light it up (DEC-098). */
 internal data class PlayingPodcast(val name: String = "", val isPlaying: Boolean = false) {
@@ -60,6 +61,8 @@ internal fun PodcastGridItem(
     countDisplay: PodcastCountDisplay?,
     coverSize: Dp,
     freshness: PodcastFreshness?,
+    /** Open in the pane beside the grid. */
+    selected: Boolean,
     pressed: Boolean,
     onClick: () -> Unit,
 ) {
@@ -70,9 +73,13 @@ internal fun PodcastGridItem(
     Column(
         Modifier
             .fillMaxWidth()
+            .then(if (selected) Modifier.selectedGround(NookShapes.coverRadius, outset = 5.dp) else Modifier)
             .background(if (pressed) colors.tintContainer else androidx.compose.ui.graphics.Color.Transparent, NookShapes.m)
             .podcastClickable(onClick = onClick)
-            .semantics { if (spoken != null) stateDescription = spoken }
+            .semantics {
+                if (selected) this.selected = true
+                if (spoken != null) stateDescription = spoken
+            }
             .padding(bottom = 3.dp),
     ) {
         Box(Modifier.coverGlow(current, player.isPlaying, NookShapes.coverRadius)) {
@@ -127,7 +134,8 @@ internal fun PodcastListItem(
             .fillMaxWidth()
             .height(metrics.height)
             .then(if (current) Modifier.currentRowCard(metrics, player.isPlaying, metrics.contentStart + cover / 2) else Modifier.clip(shape))
-            .then(if (pressed || (selected && !current)) Modifier.background(colors.tintContainer) else Modifier)
+            .then(if (pressed) Modifier.background(colors.tintContainer) else Modifier)
+            .then(if (selected) Modifier.selectedGround(NookShapes.lRadius * metrics.scale, filled = !current) else Modifier)
             .listenedStrip({ if (total > 0) (podcast.episodesPlayed.toFloat() / total).coerceIn(0f, 1f) else 0f }, metrics, current)
             .podcastClickable(onClick = onClick)
             .semantics {

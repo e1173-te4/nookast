@@ -28,6 +28,7 @@ import ru.e1173.nookast.designsystem.NookPullToRefresh
 import ru.e1173.nookast.designsystem.NookSwipeAction
 import ru.e1173.nookast.designsystem.NookSwipeTone
 import ru.e1173.nookast.designsystem.NookTextSegments
+import ru.e1173.nookast.designsystem.NookTextSegmentsSize
 import ru.e1173.nookast.designsystem.ScaledAlertDialog
 import ru.e1173.nookast.offline.EpisodeDownloadState
 import ru.e1173.nookast.preferences.AppPreferencesViewModel
@@ -119,10 +120,10 @@ internal fun FeedScreen(
     } else {
         {
             NookTextSegments(
-                listOf(stringResource(R.string.feed_inbox), stringResource(R.string.feed_all)),
+                stringResource(R.string.feed_inbox) to stringResource(R.string.feed_all),
                 selectedIndex = if (showInbox) 0 else 1,
                 onSelect = { inboxActions.onShowAll(it == 1) },
-                scale = if (rows.largeControls) 4f / 3f else 1f,
+                size = if (rows.largeControls) NookTextSegmentsSize.CAR else if (rows.wide) NookTextSegmentsSize.WIDE else NookTextSegmentsSize.PHONE,
             )
         }
     }
@@ -146,8 +147,8 @@ internal fun FeedScreen(
             } else {
                 null
             },
-            listMenu = listOf(EpisodeMenuItem(stringResource(R.string.inbox_dismiss_all), onClick = { confirmDismissAll = true })),
-            episodeMenu = { entry -> listOf(EpisodeMenuItem(dismiss, onClick = { inboxActions.onDismiss(listOf(entry.episodeId)) })) },
+            listMenu = listOf(EpisodeMenuItem(stringResource(R.string.inbox_dismiss_all), NookIcons.ListChecks, onClick = { confirmDismissAll = true })),
+            episodeMenu = { entry -> listOf(EpisodeMenuItem(dismiss, NookIcons.ListChecks, onClick = { inboxActions.onDismiss(listOf(entry.episodeId)) })) },
             swipe = { entry ->
                 NookSwipeAction(
                     queueShort,

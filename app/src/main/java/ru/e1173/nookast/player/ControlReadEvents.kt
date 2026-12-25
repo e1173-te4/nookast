@@ -14,6 +14,8 @@ data class ControlReadEvent(
     val serverMs: Long,
     /** Where the action button seeks: back to the own position after a jump, or to the server. */
     val targetMs: Long,
+    /** Set when the app went back by itself after a long break: by how much (§5.10a). */
+    val rewoundMs: Long? = null,
 )
 
 /**
@@ -25,8 +27,9 @@ object ControlReadEvents {
     val latest: StateFlow<ControlReadEvent?> = _latest.asStateFlow()
     private var nextId = 0L
 
-    internal fun publish(mediaId: String, jumped: Boolean, serverMs: Long, targetMs: Long) {
-        _latest.value = ControlReadEvent(++nextId, mediaId, jumped, serverMs, targetMs)
+    internal fun publish(mediaId: String, jumped: Boolean, serverMs: Long, targetMs: Long, rewoundMs: Long? = null): Long {
+        _latest.value = ControlReadEvent(++nextId, mediaId, jumped, serverMs, targetMs, rewoundMs)
+        return nextId
     }
 
     fun consume(id: Long) {

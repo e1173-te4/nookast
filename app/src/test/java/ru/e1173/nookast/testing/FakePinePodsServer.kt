@@ -53,6 +53,9 @@ class FakePinePodsServer : Closeable {
     var autoCompleteSeconds: Int = 0
     var version: String = "0.9.0"
 
+    /** `QueueAddPosition` of 0.9.3 (aea1609, handlers/auth.rs, database/user_settings.rs): «bottom» until somebody chose. */
+    var queueAddPosition: String = "bottom"
+
     /**
      * PinePods 0.9.1+ queue (tag 0.9.2, caed396, rust-api/src/database.rs queue_episode,
      * mark_episode_completed): an added episode goes under [nowPlayingElsewhere] or to the top,
@@ -79,6 +82,17 @@ class FakePinePodsServer : Closeable {
 
     /** Labels and the inbox exist from 0.9.3 (aea1609, handlers/inbox.rs, database/inbox.rs). */
     private val labels093: Boolean get() = version >= "0.9.3"
+
+    /**
+     * MySQL compares label names by the collation of its database, which takes «е» and «ё» for one letter
+     * (`LOWER(Name) = LOWER(?)`, database/inbox.rs:559 at aea1609); PostgreSQL only ignores the case.
+     */
+    var accentBlindLabels: Boolean = false
+
+    private fun sameLabelName(a: String, b: String): Boolean {
+        fun key(name: String) = if (accentBlindLabels) name.replace('ё', 'е').replace('Ё', 'Е') else name
+        return key(a).equals(key(b), ignoreCase = true)
+    }
 
     /** Runs once right before the next label is created: another client wins the race. */
     var beforeNextLabel: (() -> Unit)? = null
@@ -403,6 +417,20 @@ class FakePinePodsServer : Closeable {
             "/api/data/get_auto_complete_seconds/$owner" ->
                 json(200, JSONObject().put("auto_complete_seconds", autoCompleteSeconds))
 
+            "/api/data/get_queue_add_position/$owner" -> {
+                if (version < "0.9.3") return error(404, "Resource not found", "No route for $path")
+                json(200, JSONObject().put("user_id", owner).put("position", queueAddPosition))
+            }
+
+            "/api/data/update_queue_add_position" -> {
+                if (version < "0.9.3") return error(404, "Resource not found", "No route for $path")
+                if (json!!.optInt("user_id") != owner) return forbidden()
+                val position = json.optString("position")
+                if (position != "top" && position != "bottom") return text(422, "position: unknown variant `$position`")
+                queueAddPosition = position
+                json(200, json)
+            }
+
             "/api/data/get_episode_metadata" -> {
                 val id = json!!.requireInt("episode_id") ?: return missingField("episode_id")
                 if (json.optInt("user_id") != owner) return forbidden()
@@ -605,7 +633,7 @@ class FakePinePodsServer : Closeable {
                 beforeNextLabel?.also { beforeNextLabel = null }?.invoke()
                 val name = json!!.getString("name").trim()
                 if (name.isEmpty() || name.length > 64) return error(400, "Bad request", "Label name must be 1 to 64 characters")
-                if (labels.any { it.owner == owner && it.name.equals(name, ignoreCase = true) }) {
+                if (labels.any { it.owner == owner && sameLabelName(it.name, name) }) {
                     return error(409, "Conflict", "A label with that name already exists")
                 }
                 json(200, labelJson(Label(nextLabelId++, owner, name, json.optString("color", "blue")).also { labels += it }))
@@ -615,7 +643,7 @@ class FakePinePodsServer : Closeable {
                 val id = ONE_LABEL.find(path)!!.groupValues[1].toInt()
                 val name = json!!.getString("name").trim()
                 val label = mine.firstOrNull { it.id == id } ?: return error(404, "Resource not found", "Not found: Label not found")
-                if (mine.any { it.id != id && it.name.equals(name, ignoreCase = true) }) {
+                if (mine.any { it.id != id && sameLabelName(it.name, name) }) {
                     return error(409, "Conflict", "A label with that name already exists")
                 }
                 label.name = name

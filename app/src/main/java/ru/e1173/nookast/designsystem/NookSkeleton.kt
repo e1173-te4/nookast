@@ -105,7 +105,7 @@ fun NookSkeletonTile(modifier: Modifier = Modifier) {
     }
 }
 
-/** A placeholder block of a given height (a week card, a playlist tile). */
+/** A placeholder block of a given height (a playlist tile). */
 @Composable
 fun NookSkeletonBlock(height: Dp, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(height).nookSkeleton(NookShapes.l))

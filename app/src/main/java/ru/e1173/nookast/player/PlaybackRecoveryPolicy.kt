@@ -106,10 +106,12 @@ internal fun playbackIntended(isPlaying: Boolean, playWhenReady: Boolean, state:
  * Play is the way to try again then (BL-029), and the text stays until Play, not just until the next
  * player event. Without internet a remote source says nothing of the episode ([offlineAwareErrorKind]).
  */
-internal fun stoppedError(errorCode: Int?, playWhenReady: Boolean, remote: Boolean, networkValidated: () -> Boolean): PlaybackError? {
+internal fun stoppedError(errorCode: Int?, playWhenReady: Boolean, remote: Boolean, kind: PlaybackErrorKind? = null, networkValidated: () -> Boolean): PlaybackError? {
     if (errorCode == null || (playWhenReady && remote)) return null
     if (remote && !networkValidated()) return PlaybackError.NO_CONNECTION
-    // The status does not cross the session; a server that answered with an error did refuse, and a promise
+    // The status does not cross the session, only the service's [kind] of it: a missing file has its own words.
+    if (kind == PlaybackErrorKind.MISSING) return PlaybackError.SOURCE_MISSING
+    // A server that answered with another error did refuse, and a promise
     // that Play helps would be empty for a deleted episode.
     if (errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) return PlaybackError.SOURCE_REFUSED
     return playbackErrorKind(errorCode).shownError()

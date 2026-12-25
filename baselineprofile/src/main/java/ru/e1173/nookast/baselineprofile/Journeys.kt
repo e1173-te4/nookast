@@ -40,11 +40,30 @@ fun MacrobenchmarkScope.openTab(vararg names: String): Boolean {
 fun MacrobenchmarkScope.openFirstPodcast() {
     if (!openTab("Podcasts", "Подкасты")) return
     device.wait(Until.hasObject(By.scrollable(true)), WAIT_MS)
-    scrollCurrentList()
+    scrollBothPodcastViews()
     runCatching { device.findObject(By.scrollable(true))?.children?.firstOrNull { it.isClickable }?.click() }
     device.waitForIdle()
     scrollCurrentList()
     openEpisodeCard()
+    device.pressBack()
+    device.waitForIdle()
+}
+
+/** The library as large covers and as a list: both are long lists with rows of their own (BL-102). */
+fun MacrobenchmarkScope.scrollBothPodcastViews() {
+    for (names in listOf(arrayOf("Large covers", "Крупные обложки"), arrayOf("List", "Список"))) {
+        names.firstNotNullOfOrNull { device.findObject(By.desc(it)) }?.click()
+        device.waitForIdle()
+        scrollCurrentList()
+    }
+}
+
+/** The connection card of Now Playing: opened from its pill and closed (BL-115). */
+fun MacrobenchmarkScope.openConnectionCard() {
+    val pill = device.findObject(By.descContains("Tap to open")) ?: device.findObject(By.descContains("чтобы открыть"))
+        ?: return
+    pill.click()
+    device.waitForIdle()
     device.pressBack()
     device.waitForIdle()
 }
@@ -76,6 +95,7 @@ fun MacrobenchmarkScope.openNowPlaying(): Boolean {
         ?: return false
     mini.click()
     device.wait(Until.hasObject(By.text("About").pkg(PACKAGE)), WAIT_MS)
+    openConnectionCard()
     device.pressBack()
     device.waitForIdle()
     return true

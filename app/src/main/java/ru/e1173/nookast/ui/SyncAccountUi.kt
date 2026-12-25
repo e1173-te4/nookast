@@ -2,7 +2,10 @@ package ru.e1173.nookast.ui
 
 import ru.e1173.nookast.designsystem.NookButton
 import ru.e1173.nookast.designsystem.NookButtonVariant
+import ru.e1173.nookast.designsystem.NookSettingRow
+import ru.e1173.nookast.designsystem.NookSpacing
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -132,60 +135,62 @@ internal fun AccountQuarantineDialog(
     )
 }
 
-/** "Needs attention" in Settings: sign in again, and intents that could not be sent (§8.1). */
+/** "Needs attention" in Settings: the server refuses this device's key (§8.1). */
 @Composable
-internal fun SyncAttentionContent(
-    needsSignIn: Boolean,
-    deadLetters: List<DeadLetterUi>,
-    onSignInAgain: () -> Unit,
-    onRetry: (Long) -> Unit,
-    onDiscard: (Long) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (needsSignIn) {
-            Text(stringResource(R.string.sync_needs_sign_in), style = MaterialTheme.typography.bodyMedium)
-            NookButton(onClick = onSignInAgain) { Text(stringResource(R.string.sync_sign_in_again)) }
-        }
-        if (deadLetters.isNotEmpty()) {
-            Text(
-                stringResource(R.string.sync_dead_letters_title),
-                style = ru.e1173.nookast.designsystem.NookType.rowTitle,
-            )
-            deadLetters.forEach { letter ->
-                Column(Modifier.fillMaxWidth()) {
-                    val title = letter.title ?: stringResource(R.string.sync_dead_letter_unknown_episode)
-                    Text(
-                        when (letter.aggregate) {
-                            "progress" -> stringResource(R.string.sync_dead_letter_progress, title)
-                            "queue" -> letter.title?.let { stringResource(R.string.sync_dead_letter_queue_episode, it) }
-                                ?: stringResource(R.string.sync_dead_letter_queue)
-                            "saved" -> stringResource(R.string.sync_dead_letter_saved, title)
-                            "hidden" -> stringResource(R.string.sync_dead_letter_hidden, title)
-                            "inbox", "podcast-inbox" -> stringResource(R.string.sync_dead_letter_inbox)
-                            else -> stringResource(R.string.sync_dead_letter_podcast)
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        // A deletion on the server reads as words, other verdicts keep their code (§1.6).
-                        if (letter.reason == "EPISODE_DELETED" && letter.aggregate == "queue") {
-                            stringResource(R.string.sync_dead_letter_episode_deleted)
-                        } else if (letter.reason == "EPISODE_DELETED") {
-                            stringResource(R.string.sync_dead_letter_episode_not_found)
-                        } else if (letter.reason == "QUEUE_REFUSED") {
-                            stringResource(R.string.sync_dead_letter_queue_refused)
-                        } else {
-                            stringResource(R.string.sync_dead_letter_reason, letter.reason)
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-                        if (letter.retryable) {
-                            NookButton(variant = NookButtonVariant.Outline, onClick = { onRetry(letter.id) }) { Text(stringResource(R.string.sync_retry)) }
-                        }
-                        NookButton(variant = NookButtonVariant.Text, onClick = { onDiscard(letter.id) }) { Text(stringResource(R.string.sync_discard)) }
+internal fun SignInAgainRow(onSignIn: () -> Unit) {
+    NookSettingRow(
+        title = stringResource(R.string.sync_needs_sign_in_title),
+        description = stringResource(R.string.sync_needs_sign_in),
+        under = {
+            Box(Modifier.fillMaxWidth().padding(top = NookSpacing.s, bottom = NookSpacing.xs), contentAlignment = Alignment.CenterEnd) {
+                NookButton(stringResource(R.string.sync_sign_in_again), onSignIn)
+            }
+        },
+    )
+}
+
+/** "Needs attention" in Settings: intents that could not be sent (§8.1). */
+@Composable
+internal fun DeadLettersRow(deadLetters: List<DeadLetterUi>, onRetry: (Long) -> Unit, onDiscard: (Long) -> Unit) {
+    Column(Modifier.padding(horizontal = NookSpacing.l, vertical = NookSpacing.m), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            stringResource(R.string.sync_dead_letters_title),
+            style = ru.e1173.nookast.designsystem.NookType.rowTitle,
+        )
+        deadLetters.forEach { letter ->
+            Column(Modifier.fillMaxWidth()) {
+                val title = letter.title ?: stringResource(R.string.sync_dead_letter_unknown_episode)
+                Text(
+                    when (letter.aggregate) {
+                        "progress" -> stringResource(R.string.sync_dead_letter_progress, title)
+                        "queue" -> letter.title?.let { stringResource(R.string.sync_dead_letter_queue_episode, it) }
+                            ?: stringResource(R.string.sync_dead_letter_queue)
+                        "saved" -> stringResource(R.string.sync_dead_letter_saved, title)
+                        "hidden" -> stringResource(R.string.sync_dead_letter_hidden, title)
+                        "inbox", "podcast-inbox" -> stringResource(R.string.sync_dead_letter_inbox)
+                        else -> stringResource(R.string.sync_dead_letter_podcast)
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    // A deletion on the server reads as words, other verdicts keep their code (§1.6).
+                    if (letter.reason == "EPISODE_DELETED" && letter.aggregate == "queue") {
+                        stringResource(R.string.sync_dead_letter_episode_deleted)
+                    } else if (letter.reason == "EPISODE_DELETED") {
+                        stringResource(R.string.sync_dead_letter_episode_not_found)
+                    } else if (letter.reason == "QUEUE_REFUSED") {
+                        stringResource(R.string.sync_dead_letter_queue_refused)
+                    } else {
+                        stringResource(R.string.sync_dead_letter_reason, letter.reason)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                    if (letter.retryable) {
+                        NookButton(variant = NookButtonVariant.Outline, onClick = { onRetry(letter.id) }) { Text(stringResource(R.string.sync_retry)) }
                     }
+                    NookButton(variant = NookButtonVariant.Text, onClick = { onDiscard(letter.id) }) { Text(stringResource(R.string.sync_discard)) }
                 }
             }
         }

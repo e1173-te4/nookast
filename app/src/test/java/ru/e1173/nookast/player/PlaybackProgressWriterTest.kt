@@ -7,9 +7,11 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -19,6 +21,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import ru.e1173.nookast.data.local.OfflineCacheDao
+import ru.e1173.nookast.data.local.OwnProgress
+import ru.e1173.nookast.data.local.PodcastRefreshStateEntity
+import ru.e1173.nookast.data.local.PodcastSubscriptionEntity
+import ru.e1173.nookast.data.local.pinePodsPodcastRefreshKey
 import ru.e1173.nookast.data.local.PodcastCacheSource
 import ru.e1173.nookast.data.local.PodcastEpisodeCacheEntity
 import ru.e1173.nookast.data.local.SyncDatabase
@@ -135,5 +141,36 @@ class PlaybackProgressWriterTest {
         assertNull(dao.findRssOnlyEpisode(42))
         database.openHelper.writableDatabase.execSQL("DELETE FROM podcast_episode_cache WHERE pinepods_episode_id IS NULL")
         assertNull("the remembered key does not outlive its row", dao.findRssOnlyEpisode(id))
+    }
+
+    @Test
+    fun `own progress is told for the episodes of one podcast`() = runBlocking<Unit> {
+        val dao: OfflineCacheDao = database.offlineCacheDao()
+        assertTrue(dao.observeOwnProgress(12).first().isEmpty())
+        report(120_000, ProgressCause.COMPLETE)
+        assertEquals(listOf(OwnProgress(42, completed = true, started = true, newer = true)), dao.observeOwnProgress(12).first())
+        // The server confirms the write: this device still knows better until the podcast is read again.
+        val sql = database.openHelper.writableDatabase
+        sql.execSQL("UPDATE playback_progress SET dirty = 0, completed = 0, position_ms = 0, updated_at_epoch_ms = 5000")
+        fun readAt(time: Long) = PodcastRefreshStateEntity(pinePodsPodcastRefreshKey(12), 12, "", null, null, time, time, null)
+        dao.upsertRefreshState(readAt(4_000))
+        assertEquals(listOf(OwnProgress(42, completed = false, started = false, newer = true)), dao.observeOwnProgress(12).first())
+        dao.upsertRefreshState(readAt(6_000))
+        assertEquals(listOf(OwnProgress(42, completed = false, started = false, newer = false)), dao.observeOwnProgress(12).first())
+        assertTrue(dao.observeOwnProgress(13).first().isEmpty())
+    }
+
+    @Test
+    fun `a library is unread until every subscription was read once`() = runBlocking<Unit> {
+        val dao: OfflineCacheDao = database.offlineCacheDao()
+        fun podcast(id: Int) = PodcastSubscriptionEntity(id, "p$id", "", "", null, 0, "https://example.org/$id", "", null, "", 0L)
+        fun read(id: Int) = PodcastRefreshStateEntity(pinePodsPodcastRefreshKey(id), id, "", null, null, 1, 1, null)
+        database.openHelper.writableDatabase.execSQL("DELETE FROM podcast_subscriptions")
+        assertFalse(dao.hasUnreadPodcast())
+        database.podcastDao().replaceSubscriptions(listOf(podcast(1), podcast(12)))
+        dao.upsertRefreshState(read(1))
+        assertTrue("the first read broke off", dao.hasUnreadPodcast())
+        dao.upsertRefreshState(read(12))
+        assertFalse(dao.hasUnreadPodcast())
     }
 }

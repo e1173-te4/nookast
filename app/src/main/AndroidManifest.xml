@@ -117,6 +117,8 @@
         </receiver>
         <!-- Plan 5.6: release builds can be measured (macrobenchmark, simpleperf) without being debuggable. -->
         <profileable android:shell="true" tools:targetApi="29" />
+        <!-- Present on automotive images only; «all signals» reads its properties there (BL-102). -->
+        <uses-library android:name="android.car" android:required="false" />
     </application>
 
 </manifest>

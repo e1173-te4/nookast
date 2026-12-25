@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -21,14 +22,17 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import ru.e1173.nookast.R
+import ru.e1173.nookast.data.remote.MAX_FEED_EPISODE_COUNT
 import ru.e1173.nookast.designsystem.LocalNookastColors
 import ru.e1173.nookast.designsystem.NookHeaderDisc
 import ru.e1173.nookast.designsystem.NookIcons
@@ -36,13 +40,14 @@ import ru.e1173.nookast.designsystem.NookScreenTitle
 import ru.e1173.nookast.designsystem.NookShapes
 import ru.e1173.nookast.designsystem.NookType
 import ru.e1173.nookast.designsystem.nookTitleBrush
+import ru.e1173.nookast.designsystem.quietUnits
 import ru.e1173.nookast.designsystem.NookType.scaled
 
 /**
  * The top of the Feed (redesign 1.2.10): the name with its count and the switch at its end, then Play and the
  * list's own controls; a wide screen has it all in one row. What fits is measured rather than guessed from the
  * screen's width. Only large type, which would cut the name or the count under it, gives the switch a row of its
- * own. The count itself is not measured: it changes with the switch, and the switch must not move.
+ * own. The count shown is not measured: it changes with the switch, and the switch must not move. A full Feed's is.
  */
 @Composable
 internal fun FeedHead(
@@ -57,6 +62,8 @@ internal fun FeedHead(
 ) {
     val measurer = rememberTextMeasurer()
     val style = NookType.display.scaled(scale)
+    val countStyle = NookType.meta.scaled(scale)
+    val fullCount = quietUnits(pluralStringResource(R.plurals.dashboard_episode_count, MAX_FEED_EPISODE_COUNT, MAX_FEED_EPISODE_COUNT))
     SubcomposeLayout(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp)) { constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val whole = constraints.maxWidth
@@ -65,10 +72,15 @@ internal fun FeedHead(
         fun part(slot: String, limits: Constraints, content: @Composable () -> Unit) = subcompose(slot) { Box { content() } }.first().measure(limits)
 
         val icon = part("tile", loose) { FeedTile(glyph, scale) }
-        val pill = switch?.let { part("switch", loose, it) }
+        val room = (whole - icon.width - gap).coerceAtLeast(0)
+        // Slightly larger type: the switch keeps to the place beside the smallest name, its words give way first.
+        val smallestName = measurer.measure(title, NookType.display.scaled(scale * TITLE_SIZES.last()), maxLines = 1).size.width
+        val countWidth = measurer.measure(fullCount, countStyle, maxLines = 1).size.width
+        val switchRoom = room - NAME_TO_SWITCH.roundToPx() - maxOf(smallestName, countWidth)
+        val mayStandBeside = fontScale < LARGE_TYPE && switchRoom >= MIN_SWITCH.roundToPx()
+        val pill = switch?.let { part("switch", if (mayStandBeside) loose.copy(maxWidth = switchRoom) else loose, it) }
         val button = part("play", loose, play)
         val pillWidth = pill?.let { it.width + gap } ?: 0
-        val room = (whole - icon.width - gap).coerceAtLeast(0)
         val titleWidth = measurer.measure(title, style, maxLines = 1).size.width
         val ends = subcompose("controls") { Row(verticalAlignment = Alignment.CenterVertically) { controls() } }.first()
         val endsWidth = ends.maxIntrinsicWidth(Constraints.Infinity)
@@ -82,7 +94,7 @@ internal fun FeedHead(
         } else {
             TITLE_SIZES.firstOrNull { measurer.measure(title, NookType.display.scaled(scale * it), maxLines = 1).size.width <= room - besideName }
         }
-        val beside = titleFit != null && (oneRow || fontScale < LARGE_TYPE)
+        val beside = titleFit != null && (oneRow || pill == null || mayStandBeside)
         val nameRoom = room - if (oneRow) afterName else if (beside) besideName else 0
         val name = part("name", loose.copy(maxWidth = nameRoom)) {
             Column {
@@ -162,7 +174,8 @@ internal fun ListCount(text: String, loading: Boolean, scale: Float) {
     val style = NookType.meta.scaled(scale)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OfflineSlot(style, Modifier.weight(1f, fill = false)) {
-            Text(text, style = style, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // «100 выпусков» leads with its number; a sentence such as «Новых нет» keeps one size.
+            Text(remember(text) { if (text.firstOrNull()?.isDigit() == true) quietUnits(text) else AnnotatedString(text) }, style = style, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (loading) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = colors.accentText)
     }
@@ -170,6 +183,9 @@ internal fun ListCount(text: String, loading: Boolean, scale: Float) {
 
 private val HEAD_GAP = 12.dp
 private val NAME_TO_SWITCH = 12.dp
+
+/** Narrower than this its words are too small to read, and it takes a row of its own. */
+private val MIN_SWITCH = 140.dp
 
 /** The sizes of the name beside the switch against its own, the first that fits. */
 private val TITLE_SIZES = listOf(1f, 0.96f, 0.92f, 0.88f, 0.84f, 0.8f, 0.76f)

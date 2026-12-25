@@ -104,7 +104,7 @@ class ReadCacheRefreshWorker(
         val graph = applicationContext.appGraph
         val report = graph.syncEngine.syncNow()
         if (report.stoppedBy == null && !report.quarantined) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { graph.podcastSkipSync.deliver(session) }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { graph.syncServerSettings(session) }
         }
         val repository = graph.syncRepository
         val pending = repository.dirtyProgress(Int.MAX_VALUE).size + repository.queueIntents().size +

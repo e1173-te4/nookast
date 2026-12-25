@@ -110,7 +110,7 @@ class ListPlayShownTest {
         headerPlay().performClick()
 
         compose.onNodeWithContentDescription("More for this list").performClick()
-        compose.onNodeWithText("Show hidden").performClick()
+        compose.onNodeWithText("Hide «Not going to listen»").performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("Episode 1").assertCountEquals(1)
         headerPlay().performClick()
@@ -126,7 +126,7 @@ class ListPlayShownTest {
         show(4, entry(1, completed = false), hidden = setOf(1))
         headerPlay().assertIsNotEnabled()
         compose.onNodeWithContentDescription("More for this list").performClick()
-        compose.onNodeWithText("Show hidden").performClick()
+        compose.onNodeWithText("Hide «Not going to listen»").performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("Episode 1").assertCountEquals(1)
     }

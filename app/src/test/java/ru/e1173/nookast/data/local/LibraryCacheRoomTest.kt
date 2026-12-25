@@ -41,7 +41,7 @@ class LibraryCacheRoomTest {
     @Test
     fun anRssTwinGoesOncePinePodsKnowsTheEpisode() = runTest {
         val key = rssEpisodeCacheKey(7, "guid-1", "https://cdn.example/1.mp3", "One", "2026-10-20")
-        database.offlineCacheDao().upsertEpisodes(listOf(rssRow(key)))
+        database.offlineCacheDao().upsertEpisodes(listOf(rssRow(key).copy(seasonNumber = 8, episodeNumber = 7)))
 
         // The feed answers 304 from now on; only PinePods learns about the episode.
         cache.replacePinePodsEpisodes(
@@ -62,6 +62,8 @@ class LibraryCacheRoomTest {
 
         val episodes = database.offlineCacheDao().getEpisodes(7)
         assertEquals("listed once", listOf(501), episodes.map { it.pinePodsEpisodeId })
+        // The feed will not name them again, so they must not go with the twin (user, 24.12.2026).
+        assertEquals("keeps the feed's numbers", listOf(8 to 7), episodes.map { it.seasonNumber to it.episodeNumber })
         assertEquals("intents move before the row goes", listOf(mapOf(key to 501)), promoted)
     }
 

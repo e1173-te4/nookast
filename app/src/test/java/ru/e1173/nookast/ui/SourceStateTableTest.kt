@@ -54,6 +54,19 @@ class SourceStateTableTest {
     }
 
     @Test
+    fun aDeletedFileOffersNoDownloadToTheServer() {
+        fun offer(origin: NodeProbe) = playing.copy(isPlaying = false, bufferedAheadMs = 0, probes = ConnectionProbes(internet = ok, server = ok, origin = origin)).let { s ->
+            assertEquals(SourceState.BLOCKED, state(s, StreamReachability.UNAVAILABLE))
+            sceneModel(s, SourceState.BLOCKED, null).offer
+        }
+        val missing = NodeProbe().answered(ok = false, latencyMs = 40, missing = true)
+        assertFalse(offer(missing))
+        assertTrue(offer(fail))
+        // The mark goes with the next answer.
+        assertFalse(missing.answered(ok = true, latencyMs = 40).missing)
+    }
+
+    @Test
     fun aStalledHostIsBlockedEvenAfterItPlayed() {
         val s = playing.copy(sourceAnswered = true, originStalled = true, bufferedAheadMs = 0)
         assertEquals(SourceState.BLOCKED, state(s))

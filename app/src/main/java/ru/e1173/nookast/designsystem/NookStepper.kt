@@ -3,13 +3,18 @@ package ru.e1173.nookast.designsystem
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,31 +31,39 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import ru.e1173.nookast.designsystem.NookType.scaled
 import kotlinx.coroutines.delay
 
 /**
- * «− | +» in one capsule, for a value that is found by small steps (DEC-083). The value itself stands beside
- * it. Holding a side repeats the step; [onStep] then gets `held = true` and may take a longer one.
+ * «−», the value and «+» (DEC-105): two discs on the tint with the number between them, for a value that is found
+ * by small steps. Holding a side repeats the step; [onStep] then gets `held = true` and may take a longer one.
  */
+
 @Composable
 fun NookStepper(
+    value: String,
     onStep: (up: Boolean, held: Boolean) -> Unit,
     canDecrease: Boolean,
     canIncrease: Boolean,
     decreaseDescription: String,
     increaseDescription: String,
-    valueDescription: String,
     modifier: Modifier = Modifier,
+    valueDescription: String = value,
     scale: Float = 1f,
 ) {
     val colors = LocalNookastColors.current
-    Row(
-        modifier.clip(NookShapes.full).background(colors.tintContainer),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         StepperSide(NookIcons.Minus, decreaseDescription, valueDescription, canDecrease, scale) { held -> onStep(false, held) }
-        Box(Modifier.size(1.dp, 18.dp * scale).background(colors.divider))
+        Text(
+            value,
+            Modifier.padding(horizontal = 2.dp * scale).widthIn(min = 30.dp * scale),
+            style = NookType.rowTitle.scaled(scale).copy(fontFeatureSettings = "tnum"),
+            color = colors.textPrimary,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+        )
         StepperSide(NookIcons.Plus, increaseDescription, valueDescription, canIncrease, scale) { held -> onStep(true, held) }
     }
 }
@@ -87,9 +100,10 @@ private fun StepperSide(
     }
     Box(
         Modifier
-            .size(48.dp * scale, 40.dp * scale)
+            .size(48.dp * scale)
+            .clip(CircleShape)
             .focusRing(NookShapes.full, colors.accent)
-            .clickable(interaction, LocalIndication.current, enabled = enabled, role = Role.Button) {
+            .clickable(interaction, null, enabled = enabled, role = Role.Button) {
                 if (!held) {
                     haptics.tick()
                     step(false)
@@ -102,7 +116,13 @@ private fun StepperSide(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, Modifier.size(18.dp * scale).alpha(if (enabled) 1f else DISABLED_GLYPH_ALPHA), tint = colors.accentText)
+        // The disc is smaller than the place for the finger.
+        Box(
+            Modifier.size(36.dp * scale).clip(CircleShape).background(colors.tintContainer).indication(interaction, LocalIndication.current),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, Modifier.size(16.dp * scale).alpha(if (enabled) 1f else DISABLED_GLYPH_ALPHA), tint = colors.accentText)
+        }
     }
 }
 

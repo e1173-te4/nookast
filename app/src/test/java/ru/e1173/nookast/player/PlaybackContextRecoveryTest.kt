@@ -32,6 +32,13 @@ class PlaybackContextRecoveryTest {
         assertNull(restorablePlaybackEpisodeId(context(pinePodsEpisodeId = 42, completed = true)))
     }
 
+    @Test
+    fun `a completed episode comes back only when it was left finished in the player`() {
+        val completed = context(pinePodsEpisodeId = 42, completed = true)
+        assertEquals(42, restorablePlaybackEpisodeId(completed, finishedId = 42))
+        assertNull(restorablePlaybackEpisodeId(completed, finishedId = 41))
+    }
+
     private fun context(
         pinePodsEpisodeId: Int?,
         cacheKey: String = "pinepods:42",

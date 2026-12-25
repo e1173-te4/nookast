@@ -164,6 +164,21 @@ fun NookastRoot(
     var handledOpenNowPlayingRequest by rememberSaveable { mutableLongStateOf(0L) }
     // Plan 5.1: one back stack per tab instead of loose flags (U-11).
     val navigator = rememberAppNavigator()
+    // The frame log names the screen on top, never what is on it (BL-102).
+    androidx.compose.runtime.SideEffect {
+        // Written out: R8 renames the classes, so their names say nothing in a release build.
+        ru.e1173.nookast.diagnostics.FrameRecorder.screen = if (playerExpanded) "Player" else when (navigator.top) {
+            Route.Home -> "Home"
+            Route.Podcasts -> "Podcasts-" + displayPreferences.podcastViewMode.name
+            Route.Feed -> "Feed"
+            Route.Queue -> "Queue"
+            Route.Settings -> "Settings"
+            Route.Search -> "Search"
+            is Route.Podcast -> "Podcast"
+            is Route.Playlist -> "Playlist"
+            is Route.Episode -> "Episode"
+        }
+    }
     // Episode-list anchors of the open podcast pages (audit DP-4.3); a page closed in every tab
     // forgets its anchor, so opening it again starts at the top.
     val podcastScrollAnchors = androidx.compose.runtime.saveable.rememberSaveable(saver = PodcastScrollAnchors.Saver) { PodcastScrollAnchors() }
@@ -226,6 +241,9 @@ fun NookastRoot(
                     queueViewModel.clearLocalState {
                         syncAccount.quarantineResolved()
                         queueViewModel.refresh()
+                        // Home was entered before the data went, so its own reads have to be asked for again.
+                        queueViewModel.refreshDashboard(force = true)
+                        queueViewModel.refreshPodcastCatalogIfStale(onlyMissing = true)
                     }
                 },
             )
@@ -251,6 +269,7 @@ fun NookastRoot(
     LaunchedEffect(state.stage, selectedDestination) {
         if (state.stage == LoginStage.CONNECTED && selectedDestination == AppDestination.HOME) {
             queueViewModel.refreshDashboard()
+            queueViewModel.refreshPodcastCatalogIfStale(onlyMissing = true)
         }
         if (state.stage == LoginStage.CONNECTED && selectedDestination == AppDestination.SETTINGS) {
             queueViewModel.refreshStorageStats()
@@ -302,8 +321,8 @@ fun NookastRoot(
     // trip to another city); only with the permission, which can be taken back at any time.
     val skyContext = androidx.compose.ui.platform.LocalContext.current
     val skyPreferences = androidx.lifecycle.viewmodel.compose.viewModel<ru.e1173.nookast.preferences.AppPreferencesViewModel>()
-    LaunchedEffect(displayPreferences.skyPlaceMode) {
-        if (displayPreferences.skyPlaceMode != ru.e1173.nookast.preferences.SkyPlaceMode.AUTO) return@LaunchedEffect
+    LaunchedEffect(displayPreferences.skyPlaceMode, displayPreferences.skyOn) {
+        if (!displayPreferences.skyOn || displayPreferences.skyPlaceMode != ru.e1173.nookast.preferences.SkyPlaceMode.AUTO) return@LaunchedEffect
         while (true) {
             val known = skyPreferences.state.value.skyPlace
             val stale = known == null || System.currentTimeMillis() - known.fixedAtEpochMs >= ru.e1173.nookast.preferences.SkyLocator.AUTO_REFRESH_MS
@@ -315,7 +334,7 @@ fun NookastRoot(
     }
     // Sky moods (morning, white nights, evening) follow the sun over the saved place, once a minute;
     // without a place there is no sky (user, 2.11.2026: no default city).
-    val skyPlace = displayPreferences.skyPlace
+    val skyPlace = displayPreferences.skyPlace?.takeIf { displayPreferences.skyOn }
     val skyState by androidx.compose.runtime.produceState(
         initialValue = ru.e1173.nookast.designsystem.SkyState.None,
         displayPreferences.skyMorning,
@@ -354,7 +373,9 @@ fun NookastRoot(
     val episodeNumbers = remember(episodeNumberRows) { EpisodeNumbers.from(episodeNumberRows) }
     // Screens run under the status bar and pad themselves by it (user, 29.10.2026).
     val topInsetPx = WindowInsets.safeDrawing.getTop(LocalDensity.current)
-    val topInset = with(interfaceDensity) { topInsetPx.toDp() }
+    val statusBarInset = with(interfaceDensity) { topInsetPx.toDp() }
+    val headUnit = ru.e1173.nookast.player.KnownHeadUnits.current(numbersContext)
+    val topInset = headUnit?.trimmedTop(statusBarInset.value)?.dp ?: statusBarInset
     // The glass of the whole app blurs this base colour too (user, 31.10.2026).
     val rootBackground = if (
         state.stage == LoginStage.CONNECTED &&
@@ -392,6 +413,7 @@ fun NookastRoot(
     CompositionLocalProvider(
         LocalOffline provides offline,
         LocalTopInset provides topInset,
+        LocalStatusBarInset provides statusBarInset,
         LocalPodcastScrollAnchors provides podcastScrollAnchors,
         LocalGlassVeil provides rootBackground,
         LocalPlaybackPosition provides playbackViewModel.position.collectAsStateWithLifecycle(),
@@ -681,7 +703,10 @@ fun NookastRoot(
                             largeControls = largeControls,
                             onRefresh = queueViewModel::refresh,
                             onRefreshDashboard = queueViewModel::refreshDashboard,
-                            onPullDashboard = { queueViewModel.refreshDashboard(force = true) },
+                            onPullDashboard = {
+                                queueViewModel.refreshDashboard(force = true)
+                                queueViewModel.refreshPodcastCatalogIfStale(onlyMissing = true)
+                            },
                             onRefreshFeed = listsViewModel::refreshFeed,
                             listsState = listsState,
                             onTogglePlayback = playbackViewModel::togglePlayPause,
@@ -696,7 +721,7 @@ fun NookastRoot(
                                         initialPlayerTab = NowPlayingTab.PLAYBACK
                                         playerExpanded = true
                                     },
-                                    onMoveEpisode = queueViewModel::moveInQueueTo,
+                                    onMoveEpisode = queueViewModel::moveInQueueBelow,
                                     onRemoveEpisode = queueViewModel::removeFromQueue,
                                     onDownloadEpisode = queueViewModel::downloadEpisode,
                                     onDeleteDownloadEpisode = queueViewModel::removeEpisodeDownload,
@@ -938,7 +963,7 @@ fun NookastRoot(
                                 initialPlayerTab = NowPlayingTab.PLAYBACK
                                 playerExpanded = true
                             },
-                            onMoveEpisode = queueViewModel::moveInQueueTo,
+                            onMoveEpisode = queueViewModel::moveInQueueBelow,
                             onRemoveEpisode = queueViewModel::removeFromQueue,
                             onDownloadEpisode = queueViewModel::downloadEpisode,
                             onDeleteDownloadEpisode = queueViewModel::removeEpisodeDownload,
@@ -1044,7 +1069,7 @@ fun NookastRoot(
                                 onPlayEpisode = { index ->
                                     pickFromQueue(index)
                                 },
-                                onMoveEpisode = queueViewModel::moveInQueueTo,
+                                onMoveEpisode = queueViewModel::moveInQueueBelow,
                                 onRemoveEpisode = queueViewModel::removeFromQueue,
                                 onDownloadEpisode = queueViewModel::downloadEpisode,
                                 onDeleteDownloadEpisode = queueViewModel::removeEpisodeDownload,

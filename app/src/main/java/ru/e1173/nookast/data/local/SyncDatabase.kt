@@ -44,7 +44,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PodcastInboxEntity::class,
         EpisodeLabelEntity::class,
     ],
-    version = 15,
+    version = 16,
     exportSchema = true,
 )
 @TypeConverters(SyncTypeConverters::class)
@@ -104,6 +104,7 @@ abstract class SyncDatabase : RoomDatabase() {
                     MIGRATION_12_13,
                     MIGRATION_13_14,
                     MIGRATION_14_15,
+                    MIGRATION_15_16,
                 )
                 .addCallback(
                     boundStoredTextsCallback(
@@ -409,6 +410,13 @@ abstract class SyncDatabase : RoomDatabase() {
                     "CREATE TABLE IF NOT EXISTS episode_labels (episode_id INTEGER NOT NULL, label_id INTEGER NOT NULL, " +
                         "name TEXT NOT NULL, color TEXT NOT NULL, PRIMARY KEY(episode_id, label_id))",
                 )
+            }
+        }
+
+        /** The texts of a label to be renamed whose id was never read (BL-080). */
+        internal val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE hidden_label ADD COLUMN `rename_from_names` TEXT")
             }
         }
 

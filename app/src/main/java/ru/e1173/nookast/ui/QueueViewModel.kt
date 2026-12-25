@@ -28,7 +28,9 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
@@ -287,6 +289,7 @@ class QueueViewModel(
                 database.offlineCacheDao().observeLatestPublished(),
                 database.offlineCacheDao().observeRssRefreshStates(),
             ) { podcasts, latest, states -> podcastFreshnessOf(podcasts, latest, states) to feedsReadLately(states) }
+                .batched(CATALOG_BATCH_MS) { _, _ -> false }
                 .flowOn(kotlinx.coroutines.Dispatchers.Default).survivingStorageErrors(application, "library").collect { (freshness, readByPhone) ->
                 _state.update { it.copy(podcastFreshness = freshness, feedsReadByPhone = readByPhone) }
             }
@@ -296,8 +299,13 @@ class QueueViewModel(
                 syncStore.podcastDao.observeSubscriptions(),
                 syncStore.podcastDao.observePendingCount(),
             ) { podcasts, pendingCount -> podcasts to pendingCount }
+                // A subscription added or removed and a change waiting for the server are the listener's own.
+                .batched(CATALOG_BATCH_MS) { (shown, waiting), (next, waitingNow) ->
+                    waiting != waitingNow || shown.size != next.size || shown.indices.any { shown[it].podcastId != next[it].podcastId }
+                }
                 .survivingStorageErrors(application, "library")
                 .collect { (podcasts, pendingCount) ->
+                    ru.e1173.nookast.diagnostics.PerfCounters.listUpdates.incrementAndGet()
                     _state.update {
                         it.copy(
                             podcasts = podcasts,
@@ -313,7 +321,7 @@ class QueueViewModel(
         actionScope.launch {
             // Podcast covers are fetched to the disk cache in the background, so scrolling the
             // podcast list only decodes local files instead of waiting for each cover's network
-            // request as it comes into view (APK-2.1). Bounds-only: nothing is held in memory.
+            // request as it comes into view (APK-2.1). Nothing is held in memory.
             syncStore.podcastDao.observeSubscriptions()
                 .map { podcasts -> podcasts.map(PodcastSubscriptionEntity::artworkUrl).filter(String::isNotBlank).toSet() }
                 .distinctUntilChanged()
@@ -457,23 +465,17 @@ class QueueViewModel(
     fun moveInQueue(episodeId: Int, delta: Int) {
         val currentIndex = _state.value.entries.indexOfFirst { it.episodeId == episodeId }
         if (currentIndex < 0) return
-        val destination = (currentIndex + delta).coerceIn(0, _state.value.entries.lastIndex)
-        moveInQueueTo(episodeId, destination)
+        val ids = _state.value.entries.map(QueueListEntry::episodeId)
+        val destination = (currentIndex + delta).coerceIn(0, ids.lastIndex)
+        if (destination != currentIndex) moveInQueueBelow(episodeId, (ids - episodeId).take(destination))
     }
 
-    fun moveInQueueTo(episodeId: Int, destinationIndex: Int) {
-        val currentIndex = _state.value.entries.indexOfFirst { it.episodeId == episodeId }
-        if (currentIndex < 0) return
-        val destination = destinationIndex.coerceIn(0, _state.value.entries.lastIndex)
-        if (destination == currentIndex) return
-        enqueueQueueMutation(
-            QueueMutation.Move(
-                episodeId = episodeId,
-                destinationIndex = destination,
-                operationId = UUID.randomUUID().toString(),
-            ),
-        )
-    }
+    /**
+     * Puts the episode right under [above], the rows over it on screen. Not an index, and not compared with the
+     * queue here: either may be older than what the user sees (S104, S105).
+     */
+    fun moveInQueueBelow(episodeId: Int, above: List<Int>) =
+        enqueueQueueMutation(QueueMutation.Move(episodeId = episodeId, above = above, operationId = UUID.randomUUID().toString()))
 
     fun addStartedEpisodeToQueue(entry: QueueListEntry?) {
         entry ?: return
@@ -604,6 +606,33 @@ class QueueViewModel(
                     downloadStates = it.downloadStates +
                         (episodeId to EpisodeDownloadState.NOT_DOWNLOADED),
                     downloadProgress = it.downloadProgress - episodeId,
+                )
+            }
+            refreshStorageStats()
+        }
+    }
+
+    /** The episode in the player; before the player restores it on a cold start, the saved one counts. */
+    private suspend fun openEpisodeId(): Int? = ru.e1173.nookast.player.PlaybackActivity.openEpisodeId
+        ?: database.offlineCacheDao().getCurrentPlaybackContext()
+            ?.let { ru.e1173.nookast.player.restorablePlaybackEpisodeId(it, playbackPreferences.finishedInPlaceId) }
+
+    /** What «Delete all downloads» would take: the question names it before anything is deleted. */
+    suspend fun removableDownloads(): ru.e1173.nookast.offline.RemovableDownloads = withContext(Dispatchers.IO) {
+        downloadManager.removable(openEpisodeId())
+    }
+
+    /** Every download on the device but the open episode's (DEC-105). */
+    fun removeAllDownloads() {
+        actionScope.launch {
+            val removed = withContext(Dispatchers.IO) {
+                val saved = openEpisodeId()
+                downloadManager.removeAllButOpen { ru.e1173.nookast.player.PlaybackActivity.openEpisodeId ?: saved }
+            }
+            _state.update {
+                it.copy(
+                    downloadStates = it.downloadStates + removed.associateWith { EpisodeDownloadState.NOT_DOWNLOADED },
+                    downloadProgress = it.downloadProgress - removed.toSet(),
                 )
             }
             refreshStorageStats()
@@ -923,11 +952,13 @@ class QueueViewModel(
         }
     }
 
-    fun refreshPodcastCatalogIfStale() {
+    /** [onlyMissing]: a library that was never read. Home names podcasts and plays them, and after the first sign-in nothing else asks. */
+    fun refreshPodcastCatalogIfStale(onlyMissing: Boolean = false) {
         if (podcastCatalogJob?.isActive == true) return
         actionScope.launch {
             val shouldRefresh = withContext(Dispatchers.IO) {
-                offlinePodcastCache.isCatalogRefreshDue(clock.millis())
+                offlinePodcastCache.isCatalogRefreshDue(clock.millis()) &&
+                    (!onlyMissing || database.podcastDao().getSubscriptions().isEmpty() || database.offlineCacheDao().hasUnreadPodcast())
             }
             if (shouldRefresh) startPodcastCatalogRefresh(forceRss = false)
         }
@@ -947,6 +978,8 @@ class QueueViewModel(
             }
             runCatching { withContext(Dispatchers.IO) { podcastFeedClient.problems(session) } }
                 .onSuccess { problems -> _state.update { it.copy(serverFeedProblems = problems.associateBy { p -> p.podcastId }) } }
+            // As with Home: a cancelled read has nothing to say.
+            currentCoroutineContext().ensureActive()
             _state.update {
                 it.copy(
                     podcastsRefreshing = false,
@@ -980,16 +1013,22 @@ class QueueViewModel(
                     )
                 }
             }
+            // A cancelled read has nothing to say, and the next one may be on its way.
+            currentCoroutineContext().ensureActive()
             val enrichedDashboard = result.getOrNull()?.withPodcastArtwork(_state.value.podcasts)
             enrichedDashboard?.let { dashboard ->
-                withContext(Dispatchers.IO) {
-                    syncStore.dashboardDao.upsert(
-                        DashboardCacheEntity(
-                            payloadJson = dashboard.toCacheJson(),
-                            refreshedAtEpochMs = dashboard.refreshedAtEpochMs,
-                        ),
-                    )
+                // A full disk must not leave Home refreshing for ever.
+                bestEffort {
+                    withContext(Dispatchers.IO) {
+                        syncStore.dashboardDao.upsert(
+                            DashboardCacheEntity(
+                                payloadJson = dashboard.toCacheJson(),
+                                refreshedAtEpochMs = dashboard.refreshedAtEpochMs,
+                            ),
+                        )
+                    }
                 }
+                currentCoroutineContext().ensureActive()
             }
             _state.update { current ->
                 val savedIds = enrichedDashboard?.savedEpisodeIds
@@ -1397,6 +1436,7 @@ class QueueViewModel(
         downloadStatesRefreshJob?.cancel()
         podcastCatalogJob?.cancel()
         dashboardJob?.cancel()
+        _state.update { it.copy(dashboardRefreshing = false, podcastsRefreshing = false) }
         SyncWorkScheduler.cancelAll(getApplication())
         getApplication<Application>().appGraph.serverDownloads.clear()
         actionScope.launch {
@@ -1413,6 +1453,8 @@ class QueueViewModel(
                     ru.e1173.nookast.player.PlaybackStorage(getApplication()).clearForAccountReset()
                 }
             } finally {
+                // The next read falls back on what is shown, which must not be the old account's.
+                _state.update { it.copy(dashboard = null, savedEpisodeOverrides = emptyMap()) }
                 onFinished()
             }
         }
@@ -1486,6 +1528,9 @@ internal const val ACTIVE_QUEUE_SYNC_INTERVAL_MS = 13_000L
 private const val PODCAST_METADATA_CONCURRENCY = 4
 private const val ARTWORK_PREFETCH_CONCURRENCY = 3
 private const val ARTWORK_PREFETCH_DEBOUNCE_MS = 2_000L
+
+/** How often a catalog refresh may hand the screen a new list (BL-102). */
+private const val CATALOG_BATCH_MS = 500L
 private const val PROGRESS_TIMES_DEBOUNCE_MS = 1_000L
 
 internal fun preferredPodcastArtwork(
@@ -1522,9 +1567,6 @@ internal fun DashboardSnapshot.withPodcastArtwork(
         return catalog?.artworkUrl?.takeIf(String::isNotBlank) ?: current
     }
     return copy(
-        analytics = analytics.copy(
-            weekPodcastArtworkUrl = artwork(analytics.weekPodcastId, analytics.weekPodcastName, analytics.weekPodcastArtworkUrl),
-        ),
         savedEpisodes = savedEpisodes.map { episode ->
             episode.copy(
                 artworkUrl = artwork(

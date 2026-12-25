@@ -16,18 +16,21 @@ data class NodeProbe(
     val history: List<Long?> = emptyList(),
     /** Only the server has it: what PinePods says of its own database and cache (PP-04). */
     val health: ServerHealth = ServerHealth.UNKNOWN,
+    /** Only the host has it: it answers, but the episode's file is gone (404, 410). */
+    val missing: Boolean = false,
 ) {
     fun running() = copy(status = ProbeStatus.RUNNING)
 
     /** The last finished check failed, also while the next one runs. */
     val lastFailed: Boolean get() = status == ProbeStatus.FAIL || status == ProbeStatus.RUNNING && history.isNotEmpty() && history.last() == null
 
-    fun answered(ok: Boolean, latencyMs: Long): NodeProbe = NodeProbe(
+    fun answered(ok: Boolean, latencyMs: Long, missing: Boolean = false): NodeProbe = NodeProbe(
         status = if (ok) ProbeStatus.OK else ProbeStatus.FAIL,
         latencyMs = latencyMs.takeIf { ok },
         history = (history + latencyMs.takeIf { ok }).takeLast(HISTORY_SIZE),
         // Kept until the health check that follows answers, so a sick server does not blink as a well one.
         health = if (ok) health else ServerHealth.UNKNOWN,
+        missing = missing,
     )
 
     companion object {

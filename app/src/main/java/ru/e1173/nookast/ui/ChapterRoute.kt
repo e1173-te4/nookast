@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -40,8 +41,7 @@ import ru.e1173.nookast.designsystem.NookPlayerType
 import ru.e1173.nookast.designsystem.NookShapes
 import ru.e1173.nookast.designsystem.RoutePart
 import ru.e1173.nookast.designsystem.chapterRoute
-import ru.e1173.nookast.designsystem.currentRowCard
-import ru.e1173.nookast.designsystem.rememberNookRowMetrics
+import ru.e1173.nookast.designsystem.currentChapterCard
 
 /** The chapter that plays, or -1 before the first and for an episode that does not play. */
 internal fun currentChapterIndex(chapters: List<DescriptionTimestamp>, positionMs: Long): Int = chapters.indexOfLast { it.positionMs <= positionMs }
@@ -54,8 +54,8 @@ internal fun chapterWindow(count: Int, current: Int): IntRange {
 }
 
 /**
- * The chapters as a way (DEC-098): the theme's line down to the ball at the current chapter, the rest a quiet
- * track. Behind is dimmed, the current one lies on the lit glass card. A tap plays from there. Also in the
+ * The chapters as a way (DEC-102): a station for every chapter, full behind, a ring at the current one, open
+ * ahead. Behind is dimmed, the current one lies on the lit glass card. A tap plays from there. Also in the
  * episode card, where nothing is current unless the episode plays.
  */
 @Composable
@@ -66,17 +66,19 @@ internal fun ChapterList(
     onSelect: (Long) -> Unit,
     durationMs: Long = 0L,
     playing: Boolean = false,
+    /** What the card leaves at its sides and below the list: the line above «All chapters» runs across the whole card, and that row takes the place below. */
+    cardSide: Dp = 0.dp,
+    cardBottom: Dp = 0.dp,
 ) {
     val colors = LocalNookastColors.current
     val currentLabel = stringResource(R.string.current_chapter)
     val current = currentChapterIndex(chapters, positionMs)
     var expanded by rememberSaveable(chapters.size, chapters.firstOrNull()?.label) { mutableStateOf(false) }
     val shown = if (expanded) chapters.indices else chapterWindow(chapters.size, current)
-    val metrics = rememberNookRowMetrics(largeControls)
     val scale = if (largeControls) 1.2f else 1f
     val textStyle = if (largeControls) MaterialTheme.typography.bodyLarge.merge(NookPlayerType.chaptersLarge) else MaterialTheme.typography.bodyMedium.merge(NookPlayerType.chapters)
-    // The middle of a title's first line, where the ball stands.
-    val ballY = 8.dp * scale + with(LocalDensity.current) { textStyle.lineHeight.toDp() } / 2
+    // The middle of a title's first line, where its station stands.
+    val stationY = 8.dp * scale + with(LocalDensity.current) { textStyle.lineHeight.toDp() } / 2
     Column {
         for (index in shown) {
             val chapter = chapters[index]
@@ -96,11 +98,11 @@ internal fun ChapterList(
                         if (isCurrent) {
                             // Its glass reaches past the text on both sides, so all the times keep one edge.
                             Modifier.outset(OUTSET)
-                                .currentRowCard(metrics, playing, lightX = ROUTE_X * scale + OUTSET)
-                                .chapterRoute(part, ROUTE_X * scale + OUTSET, ballY, scale, first = index == shown.first, last = index == shown.last)
+                                .currentChapterCard(playing, lightX = ROUTE_X * scale + OUTSET, scale)
+                                .chapterRoute(part, ROUTE_X * scale + OUTSET, stationY, scale, first = index == shown.first, last = index == shown.last, more = if (index == shown.first) index > 0 else index < chapters.lastIndex)
                         } else {
                             // Outside the clip: the way runs on over the line between two rows.
-                            Modifier.chapterRoute(part, ROUTE_X * scale, ballY, scale, first = index == shown.first, last = index == shown.last).clip(NookShapes.s)
+                            Modifier.chapterRoute(part, ROUTE_X * scale, stationY, scale, first = index == shown.first, last = index == shown.last, more = if (index == shown.first) index > 0 else index < chapters.lastIndex).clip(NookShapes.s)
                         },
                     )
                     .clickable(role = Role.Button) { onSelect(chapter.positionMs) }
@@ -139,20 +141,23 @@ internal fun ChapterList(
             }
         }
         if (shown.count() < chapters.size || expanded) {
-            Box(Modifier.padding(top = 4.dp).fillMaxWidth().height(1.dp).drawBehind { drawRect(colors.divider, alpha = 0.6f) })
+            // The glass of the current chapter does not touch the line.
+            if (current == shown.last) Spacer(Modifier.height(4.dp))
+            Box(Modifier.outset(cardSide).fillMaxWidth().height(1.dp).drawBehind { drawRect(colors.divider, alpha = 0.6f) })
             Row(
-                Modifier.fillMaxWidth().clip(NookShapes.s).clickable(role = Role.Button) { expanded = !expanded }.heightIn(min = 48.dp * scale),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                Modifier.outset(cardSide).fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }.heightIn(min = 48.dp * scale),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     if (expanded) stringResource(R.string.chapters_fewer) else pluralStringResource(R.plurals.chapters_all, chapters.size, chapters.size),
-                    style = textStyle,
-                    fontWeight = NookPlayerType.chapterWeight(true),
+                    style = if (largeControls) NookPlayerType.chaptersFoldLarge else NookPlayerType.chaptersFold,
                     color = colors.accentText,
                 )
-                Icon(if (expanded) NookIcons.ChevronUp else NookIcons.ChevronDown, null, Modifier.size(18.dp * scale), tint = colors.accentText)
+                Icon(if (expanded) NookIcons.ChevronUp else NookIcons.ChevronDown, null, Modifier.size(14.dp * scale), tint = colors.accentText)
             }
+        } else {
+            Spacer(Modifier.height(cardBottom))
         }
     }
 }

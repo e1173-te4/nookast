@@ -81,7 +81,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -168,14 +167,12 @@ import ru.e1173.nookast.designsystem.DockShelf
 import ru.e1173.nookast.designsystem.NookActionDock
 import ru.e1173.nookast.designsystem.NookIcons
 import ru.e1173.nookast.designsystem.NookType
-import ru.e1173.nookast.designsystem.NookSourceBadge
 import ru.e1173.nookast.designsystem.NookChapterPill
 import ru.e1173.nookast.designsystem.NookTimecodes
 import ru.e1173.nookast.designsystem.NookExpandable
 import ru.e1173.nookast.designsystem.NookMiniPlayer
 import ru.e1173.nookast.designsystem.NookReturnChip
 import ru.e1173.nookast.designsystem.connection.NookSourcePill
-import ru.e1173.nookast.designsystem.qualityLabel
 import ru.e1173.nookast.designsystem.drawGlowBar
 import ru.e1173.nookast.designsystem.drawCssShadow
 import androidx.compose.ui.draw.drawBehind
@@ -307,7 +304,7 @@ internal fun NowPlayingScreen(
     onRunDiagnostics: () -> Unit,
     onDownloadToServer: () -> Unit = {},
     onPlayEpisode: (Int) -> Unit,
-    onMoveEpisode: (Int, Int) -> Unit,
+    onMoveEpisode: (episodeId: Int, above: List<Int>) -> Unit,
     onRemoveEpisode: (Int) -> Unit,
     onDownloadEpisode: (QueueListEntry) -> Unit,
     onDeleteDownloadEpisode: (Int) -> Unit,
@@ -467,13 +464,10 @@ internal fun NowPlayingScreen(
         var contentScrolled by remember(selectedTab) { mutableStateOf(false) }
         // The header and its glass start under the status bar (user, 29.10.2026).
         val statusInset = LocalTopInset.current
-        val headerHeight = statusInset + when {
-            largeControls -> 60.dp
-            wide -> 52.dp
-            else -> 48.dp
-        }
-        // Wide: only the scrolling right pane lies under the glass (user, 31.10.2026: the fixed player's
-        // cover smeared a grey band into the header over the left half).
+        val headerHeight = statusInset + 48.dp
+        // A wide player has no bar of its own: Collapse and Save stand beside the switch, and everything starts
+        // right under the status bar (user, 24.12.2026).
+        val wideTop = LocalStatusBarInset.current + WIDE_TOP_GAP
         Column(Modifier.fillMaxSize().then(if (wide) Modifier else Modifier.hazeSource(nowPlayingHaze).glassEdgeFade())) {
             // The mockup has no rule under the header.
             if (wide) {
@@ -494,7 +488,7 @@ internal fun NowPlayingScreen(
                             // the end padding is less by that, so both outer edges match.
                             start = if (largeControls) 33.33.dp else 28.dp,
                             end = if (largeControls) 13.33.dp else 16.dp,
-                            top = if (largeControls) headerHeight + 13.33.dp else 0.dp,
+                            top = wideTop,
                             bottom = if (largeControls) 26.67.dp else 12.dp,
                         ),
                     // Player → divider and divider → the panel's rows are the same 12 dp
@@ -542,22 +536,38 @@ internal fun NowPlayingScreen(
                         modifier = Modifier
                             .weight(playerWeight)
                             .fillMaxHeight()
-                            .padding(end = if (largeControls) 0.dp else 4.dp)
-                            // The cover starts just under the header, level with the right pane (user, 3.11.2026). Car: the
-                            // panes keep their 20 dp inset (user, 28.10.2026), so the cover starts as low (DP-2.3: it stood 30 px higher).
-                            .padding(top = if (largeControls) CAR_PANE_TOP_INSET else headerHeight + WIDE_TOP_GAP),
+                            .padding(end = if (largeControls) 0.dp else 4.dp),
                     )
                     Column(
                         Modifier
                             .weight(detailsWeight)
-                            .fillMaxHeight()
-                            // The switch starts level with the cover, its pane below it (DEC-098).
-                            .padding(top = if (largeControls) CAR_PANE_TOP_INSET else headerHeight + WIDE_TOP_GAP),
+                            .fillMaxHeight(),
                     ) {
                     val pane = androidx.compose.animation.core.animateFloatAsState(
                         selectedTab.ordinal.toFloat(),
                         if (ru.e1173.nookast.designsystem.rememberReducedMotion()) androidx.compose.animation.core.snap() else ru.e1173.nookast.designsystem.NookMotion.spatial(),
                         label = "paneLens",
+                    )
+                    val disc = if (largeControls) 53.dp else 40.dp
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            // Pulling down here closes the player (design audit 4.2).
+                            .playerDismissDrag()
+                            .padding(horizontal = if (largeControls) 20.dp else 12.dp)
+                            // The switch's track, not its taller touch zone, is level with the cover (DEC-098).
+                            .offset(y = if (largeControls) (-4).dp else (-5).dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                    ru.e1173.nookast.designsystem.NookHeaderDisc(
+                        icon = NookIcons.ChevronDown,
+                        contentDescription = stringResource(R.string.collapse_player),
+                        onClick = onCollapse,
+                        discSize = disc,
+                        zone = disc,
+                        fill = Color.Transparent,
+                        tint = MaterialTheme.colorScheme.onSurface,
                     )
                     ru.e1173.nookast.designsystem.NookLensSwitch(
                         labels = stringResource(R.string.queue_title) to stringResource(R.string.description_tab),
@@ -567,19 +577,24 @@ internal fun NowPlayingScreen(
                             selectedTab = NowPlayingTab.entries[it]
                             sourceStatusExpanded = false
                         },
-                        // Its track, not its taller touch zone, is level with the cover.
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = if (largeControls) 20.dp else 12.dp)
-                            .offset(y = if (largeControls) (-1).dp else (-5).dp),
+                        modifier = Modifier.weight(1f),
                         height = if (largeControls) 46.dp else 38.dp,
                         textSize = if (largeControls) 17f else 14f,
                     )
+                    ru.e1173.nookast.designsystem.NookHeaderDisc(
+                        icon = if (isSaved) NookIcons.HeartFilled else NookIcons.Heart,
+                        contentDescription = stringResource(if (isSaved) R.string.remove_episode_from_favorites else R.string.add_episode_to_favorites),
+                        onClick = onToggleSaved,
+                        discSize = if (largeControls) 46.dp else 38.dp,
+                        zone = disc,
+                        fill = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f),
+                        tint = if (isSaved) PlayerControlPurple else MaterialTheme.colorScheme.onSurface,
+                    )
+                    }
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .hazeSource(nowPlayingHaze)
                             // No underlay (user, 11.11.2026: on the large screen at night the faint veil read as a lighter
                             // block; without it the pane lies on the screen's own light like everything else).
                             .glassEdgeFade(),
@@ -753,12 +768,10 @@ internal fun NowPlayingScreen(
                     modifier = at,
                 )
             }
-            TopGlassHeader(nowPlayingHaze, contentScrolled, Modifier.align(Alignment.TopCenter), tint = screenBackground) {
+            if (!wide) TopGlassHeader(nowPlayingHaze, contentScrolled, Modifier.align(Alignment.TopCenter), tint = screenBackground) {
             PlayerHeader(
-                wide = wide,
-                largeControls = largeControls,
                 selectedTab = selectedTab,
-                pageFraction = if (wide) null else pageFraction,
+                pageFraction = pageFraction,
                 onTabSelected = {
                     selectedTab = it
                     sourceStatusExpanded = false
@@ -827,6 +840,10 @@ private fun PlayingBars(modifier: Modifier = Modifier, moving: Boolean = true) {
 /** The turn of the pages after a tap: the cover's flight needs its half a second. */
 private const val PAGE_TURN_MS = 500
 
+/** How much a row of the queue grows in the hand: at its edges by the 3 dp it has around it. */
+private const val LIFT_SCALE = 0.015f
+private val SWAP_SLACK = 6.dp
+
 private val NowPlayingCoverBounds = mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
 
 @Composable
@@ -837,7 +854,7 @@ internal fun UpNextScreen(
     /** Null as a tab (user, 1.11.2026): no Back, the title in its place. */
     onBack: (() -> Unit)?,
     onPlayEpisode: (Int) -> Unit,
-    onMoveEpisode: (Int, Int) -> Unit,
+    onMoveEpisode: (episodeId: Int, above: List<Int>) -> Unit,
     onRemoveEpisode: (Int) -> Unit,
     onDownloadEpisode: (QueueListEntry) -> Unit,
     onDeleteDownloadEpisode: (Int) -> Unit,
@@ -898,8 +915,6 @@ internal fun UpNextScreen(
 
 @Composable
 internal fun PlayerHeader(
-    wide: Boolean,
-    largeControls: Boolean,
     selectedTab: NowPlayingTab,
     /** Phone: the pager position, 0 on Playback and 1 on Description; the underlines follow it (4.3). */
     pageFraction: (() -> Float)? = null,
@@ -915,20 +930,10 @@ internal fun PlayerHeader(
     val savedDescription = stringResource(
         if (isSaved) R.string.remove_episode_from_favorites else R.string.add_episode_to_favorites,
     )
-    // Header row of the mockup: 44 dp tall, icons and tab labels on one centre line (APK-3.2 review).
-    val contentOffsetY = 0.dp
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(
-                when {
-                    // Car: 60 (was 72) so the Description panel can start level with the cover
-                    // (user, 28.10.2026).
-                    largeControls -> 60.dp
-                    wide -> 52.dp
-                    else -> 48.dp
-                },
-            )
+            .height(48.dp)
             .zIndex(10f)
             // Pulling down here closes the player (design audit 4.2).
             .playerDismissDrag()
@@ -941,42 +946,36 @@ internal fun PlayerHeader(
             onClick = onCollapse,
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .offset(x = 3.dp, y = contentOffsetY),
-            discSize = 40.dp * if (largeControls) 4f / 3f else 1f,
-            // Laid out at the disc, where the old 40 / 48 dp button stood; the header keeps its height.
-            zone = 40.dp * if (largeControls) 4f / 3f else 1f,
+                .offset(x = 3.dp),
+            discSize = 40.dp,
+            zone = 40.dp,
             fill = Color.Transparent,
             tint = MaterialTheme.colorScheme.onSurface,
         )
-        // Phone: centred in the room between the collapse arrow and the action capsule (BL-036). Wide screens
-        // have the switch over their right pane instead.
-        if (!wide && !largeControls) {
-            Box(
-                Modifier.align(Alignment.Center).padding(start = 46.dp, end = 93.dp).fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                ru.e1173.nookast.designsystem.NookLensSwitch(
-                    labels = stringResource(R.string.playback_tab) to stringResource(R.string.description_tab),
-                    position = pageFraction ?: { if (selectedTab == NowPlayingTab.DESCRIPTION) 1f else 0f },
-                    selectedIndex = selectedTab.ordinal,
-                    onSelect = { onTabSelected(NowPlayingTab.entries[it]) },
-                    modifier = Modifier.widthIn(max = 182.dp).fillMaxWidth(),
-                    split = 0.44f,
-                )
-            }
+        // Centred in the room between the collapse arrow and the action capsule (BL-036).
+        Box(
+            Modifier.align(Alignment.Center).padding(start = 46.dp, end = 93.dp).fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            ru.e1173.nookast.designsystem.NookLensSwitch(
+                labels = stringResource(R.string.playback_tab) to stringResource(R.string.description_tab),
+                position = pageFraction ?: { if (selectedTab == NowPlayingTab.DESCRIPTION) 1f else 0f },
+                selectedIndex = selectedTab.ordinal,
+                onSelect = { onTabSelected(NowPlayingTab.entries[it]) },
+                modifier = Modifier.widthIn(max = 182.dp).fillMaxWidth(),
+                split = 0.44f,
+            )
         }
         // Saved and the queue share one capsule at the end of the header, as Apple groups its
-        // toolbar actions (user, 29.10.2026: the heart lived apart from the queue button). Wide
-        // layouts always show the queue beside the player, so they keep only the heart. The
+        // toolbar actions (user, 29.10.2026: the heart lived apart from the queue button). The
         // capsule never takes part in measuring the two tabs.
-        val showQueueButton = !wide && !largeControls
-        val actionHeight = if (largeControls) 52.dp else 36.dp
-        val actionWidth = if (largeControls) 60.dp else 40.dp
-        val iconSize = if (largeControls) 28.dp else 19.dp
+        val actionHeight = 36.dp
+        val actionWidth = 40.dp
+        val iconSize = 19.dp
         Row(
             Modifier
                 .align(Alignment.CenterEnd)
-                .offset(x = if (largeControls) (-24).dp else (-8).dp, y = contentOffsetY)
+                .offset(x = (-8).dp)
                 .height(actionHeight)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)),
@@ -997,7 +996,6 @@ internal fun PlayerHeader(
                     modifier = Modifier.size(iconSize),
                 )
             }
-            if (showQueueButton) {
                 Box(
                     Modifier
                         .width(1.dp)
@@ -1019,7 +1017,6 @@ internal fun PlayerHeader(
                         modifier = Modifier.size(iconSize),
                     )
                 }
-            }
         }
     }
 }
@@ -1435,6 +1432,7 @@ private fun PlayerPane(
                         // The popup closes on the press outside it, before the chip sees the tap: a tap on the chip
                         // just after that close is the same tap and must not open the card again (user, 14.11.2026).
                         var closedAt by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+                        var openAskedAt by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
                         val sourceActions = LocalSourceActions.current
                         val sourceNow = sourceState(state, reach)
                         // What the pill told the listener, next to the player's own events (CYCLE-1.2.8 §1.1).
@@ -1450,11 +1448,13 @@ private fun PlayerPane(
                             maxWidth = pillRoom,
                             onClick = {
                                 val justClosed = android.os.SystemClock.uptimeMillis() - closedAt < POPOVER_RETAP_MS
+                                openAskedAt = android.os.SystemClock.uptimeMillis()
                                 onSourceStatusExpandedChange(!sourceStatusExpanded && !justClosed)
                             },
                             onLongPress = sourceActions?.quickCheck?.takeIf { !state.isLocalSource },
                             scale = componentScale,
                         )
+                        val activityView = androidx.compose.ui.platform.LocalView.current
                         if (sourceStatusExpanded) {
                             val density = LocalDensity.current
                             Popup(
@@ -1468,11 +1468,13 @@ private fun PlayerPane(
                                 },
                                 onDismissRequest = {
                                     closedAt = android.os.SystemClock.uptimeMillis()
+                                    CardTiming.closedAt = closedAt
                                     onSourceStatusExpandedChange(false)
                                 },
                                 properties = PopupProperties(focusable = true),
                             ) {
                                 // DEC-024 §2.6: grows from the chip (scale 0.88, rises 24 dp) on a 340/0.80 spring.
+                                CardTiming.Watch(journalContext.appGraph.controlJournal, activityView, openAskedAt, state.isPlaying)
                                 ru.e1173.nookast.designsystem.InterfaceScaled {
                                 val appear = remember { androidx.compose.animation.core.MutableTransitionState(false).apply { targetState = true } }
                                 androidx.compose.animation.AnimatedVisibility(
@@ -1494,6 +1496,7 @@ private fun PlayerPane(
                                                 val inside = tap.x in left..(left + cardSize.width) && tap.y in top..(top + cardSize.height)
                                                 if (!inside) {
                                                     closedAt = android.os.SystemClock.uptimeMillis()
+                                                    CardTiming.closedAt = closedAt
                                                     onSourceStatusExpandedChange(false)
                                                 }
                                             }
@@ -1780,7 +1783,7 @@ private fun DescriptionPane(
                     trailing = currentChapterIndex(chapters, positionMs).takeIf { it >= 0 }?.let { stringResource(R.string.chapters_place, it + 1, chapters.size) },
                     compact = compact,
                     largeControls = largeControls,
-                    compactBottomPadding = if (largeControls) 14.dp else 10.dp,
+                    openBottom = true,
                 ) {
                     ChapterList(
                         chapters = chapters,
@@ -1789,6 +1792,8 @@ private fun DescriptionPane(
                         onSelect = onSelectChapter,
                         durationMs = (currentEntry?.durationSeconds ?: 0) * 1000L,
                         playing = playing,
+                        cardSide = detailCardSide(largeControls),
+                        cardBottom = if (largeControls) 14.dp else 10.dp,
                     )
                 }
             }
@@ -1807,17 +1812,21 @@ private fun DescriptionPane(
                     )
                     Spacer(Modifier.height(6.dp))
                 }
-                // One metadata strip without wraps (DEC-025, Stitch §3.2): season and number • date • length • size • bitrate.
+                // A line of its own: at the head of the strip «S8 E7» went unnoticed (user, 24.12.2026).
+                currentEntry?.let { episodeNumberWords(it.episodeId, it.episodeTitle.orEmpty()) }?.let { number ->
+                    Text(
+                        number,
+                        style = if (largeControls) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
+                        color = LocalNookastColors.current.accentText,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                // One metadata strip without wraps (DEC-025, Stitch §3.2): date • length • size • bitrate.
                 val durationLabel = currentEntry?.durationSeconds?.takeIf { it > 0 }?.let {
                     minutesLabel((it / 60).coerceAtLeast(1))
                 }
                 val bitrateLabel = bitrateKbps?.let { stringResource(R.string.audio_bitrate_kbps, it) }
                 val metadata = listOfNotNull(
-                    currentEntry?.let { entry ->
-                        val number = LocalEpisodeNumbers.current[entry.episodeId]?.takeUnless(EpisodeNumber::isEmpty)
-                            ?: episodeTitleParts(entry.episodeTitle.orEmpty()).number
-                        episodeNumberLabel(number)
-                    },
                     currentEntry?.publishedAt?.takeIf(String::isNotBlank)?.let { listDate(it, locale) },
                     durationLabel,
                     mediaSizeBytes?.let { Formatter.formatShortFileSize(context, it) },
@@ -1981,6 +1990,8 @@ private fun DescriptionPane(
     }
 }
 
+private fun detailCardSide(largeControls: Boolean): Dp = if (largeControls) 18.dp else 12.dp
+
 @Composable
 private fun DetailCard(
     title: String,
@@ -1989,6 +2000,8 @@ private fun DetailCard(
     compact: Boolean = false,
     largeControls: Boolean = false,
     compactBottomPadding: Dp = 20.dp,
+    /** The content reaches the bottom edge itself. */
+    openBottom: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Box(Modifier.nookCard()) {
@@ -1996,14 +2009,15 @@ private fun DetailCard(
             Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = if (largeControls) 18.dp else 12.dp,
-                    end = if (largeControls) 18.dp else 12.dp,
+                    start = detailCardSide(largeControls),
+                    end = detailCardSide(largeControls),
                     top = when {
                         largeControls -> 12.dp
                         compact -> 6.dp
                         else -> 10.dp
                     },
                     bottom = when {
+                        openBottom -> 0.dp
                         largeControls -> compactBottomPadding
                         compact -> compactBottomPadding
                         else -> 10.dp
@@ -2082,24 +2096,27 @@ internal data class QueueDragTarget(
 )
 
 /**
- * Where the dragged row belongs: it passes a neighbour only once the finger crosses that
+ * Where the dragged row belongs: it passes a neighbour once its edge, [halfHeight] from its middle, crosses that
  * neighbour's centre in the direction of travel. Choosing the nearest centre made rows of
  * different heights swap back and forth near the boundary (jitter, APK-3.2 review).
+ * [slack] is how far past the centre the edge must go, so a trembling finger does not send the neighbour to and fro.
  */
 internal fun queueDragTargetIndex(
     pointerCenterY: Float,
     visibleTargets: List<QueueDragTarget>,
     currentIndex: Int,
+    halfHeight: Float = 0f,
+    slack: Float = 0f,
 ): Int {
     if (currentIndex < 0 || visibleTargets.isEmpty()) return currentIndex
     val others = visibleTargets.filter { it.index != currentIndex }.sortedBy { it.index }
     var target = currentIndex
     for (next in others.filter { it.index > currentIndex }) {
-        if (pointerCenterY > next.centerY) target = next.index else break
+        if (pointerCenterY + halfHeight > next.centerY + slack) target = next.index else break
     }
     if (target != currentIndex) return target
     for (previous in others.filter { it.index < currentIndex }.asReversed()) {
-        if (pointerCenterY < previous.centerY) target = previous.index else break
+        if (pointerCenterY - halfHeight < previous.centerY - slack) target = previous.index else break
     }
     return target
 }
@@ -2119,7 +2136,7 @@ internal fun UpNextPanel(
     topInset: Dp = 0.dp,
     onScrolledChange: (Boolean) -> Unit = {},
     onPlayEpisode: (Int) -> Unit,
-    onMoveEpisode: (Int, Int) -> Unit,
+    onMoveEpisode: (episodeId: Int, above: List<Int>) -> Unit,
     onRemoveEpisode: (Int) -> Unit,
     onDownloadEpisode: (QueueListEntry) -> Unit,
     onDeleteDownloadEpisode: (Int) -> Unit,
@@ -2136,13 +2153,16 @@ internal fun UpNextPanel(
     val density = LocalDensity.current
     val autoScrollEdgePx = with(density) { 64.dp.toPx() }
     val maxAutoScrollStepPx = with(density) { 22.dp.toPx() }
-    var draggedEpisodeId by remember { mutableStateOf<Int?>(null) }
-    var draggedOriginalIndex by remember { mutableIntStateOf(-1) }
-    var draggedIndex by remember { mutableIntStateOf(-1) }
-    var draggedPointerCenterY by remember { mutableFloatStateOf(0f) }
+    val swapSlackPx = with(density) { SWAP_SLACK.toPx() }
+    val drag = rememberQueueDrag(listState)
+    var draggedFrom by remember { mutableIntStateOf(-1) }
+    var dropped by remember { mutableStateOf<DroppedOrder?>(null) }
+    val latestEntries by androidx.compose.runtime.rememberUpdatedState(entries)
+
+    fun rowsAbove(id: Int, index: Int) = visualEntries.map(QueueListEntry::episodeId).minus(id).take(index)
 
     fun moveDraggedEntryToPointer() {
-        val episodeId = draggedEpisodeId ?: return
+        val episodeId = drag.heldId ?: return
         val candidates = listState.layoutInfo.visibleItemsInfo.mapNotNull { item ->
             val candidateEpisodeId = item.key as? Int ?: return@mapNotNull null
             val candidateIndex = visualEntries.indexOfFirst {
@@ -2150,11 +2170,15 @@ internal fun UpNextPanel(
             }
             if (candidateIndex < 0) null else QueueDragTarget(candidateIndex, item.offset + item.size / 2f)
         }
+        // Laid out before the last swap: the next frame asks again.
+        if (candidates.zipWithNext().any { (above, below) -> above.index > below.index }) return
         val fromIndex = visualEntries.indexOfFirst { it.episodeId == episodeId }
         val targetIndex = queueDragTargetIndex(
-            pointerCenterY = draggedPointerCenterY,
+            pointerCenterY = drag.center,
             visibleTargets = candidates,
             currentIndex = fromIndex,
+            halfHeight = (listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == episodeId }?.size ?: 0) / 2f,
+            slack = swapSlackPx,
         )
         if (fromIndex >= 0 && targetIndex >= 0 && targetIndex != fromIndex) {
             // The lazy list keeps its first visible item in place by key; when that item moves,
@@ -2163,7 +2187,6 @@ internal fun UpNextPanel(
             val firstOffset = listState.firstVisibleItemScrollOffset
             val moved = visualEntries.removeAt(fromIndex)
             visualEntries.add(targetIndex, moved)
-            draggedIndex = targetIndex
             listState.requestScrollToItem(firstVisible, firstOffset)
         }
     }
@@ -2192,42 +2215,49 @@ internal fun UpNextPanel(
         // The list holds its first row in place by key: the note would appear above the edge.
         if (playingOutside && listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) listState.requestScrollToItem(0)
     }
-    LaunchedEffect(entries, draggedEpisodeId) {
-        if (draggedEpisodeId == null && visualEntries != entries) {
+    LaunchedEffect(entries, drag.heldId, dropped) {
+        if (drag.heldId != null) return@LaunchedEffect
+        val shown = dropped?.applyTo(entries)
+        if (shown == null) dropped = null
+        val next = shown ?: entries
+        if (visualEntries != next) {
             visualEntries.clear()
-            visualEntries.addAll(entries)
+            visualEntries.addAll(next)
         }
     }
-    LaunchedEffect(draggedEpisodeId) {
-        while (draggedEpisodeId != null) {
+    LaunchedEffect(dropped) {
+        if (dropped == null) return@LaunchedEffect
+        kotlinx.coroutines.delay(DROP_WAIT_MS)
+        dropped = null
+    }
+    LaunchedEffect(drag.heldId) {
+        while (drag.heldId != null) {
             withFrameNanos { }
             val layoutInfo = listState.layoutInfo
             val viewportStart = layoutInfo.viewportStartOffset.toFloat()
             val viewportEnd = layoutInfo.viewportEndOffset.toFloat()
             val scrollDelta = when {
-                draggedPointerCenterY < viewportStart + autoScrollEdgePx -> {
-                    val pressure = ((viewportStart + autoScrollEdgePx - draggedPointerCenterY) /
+                drag.center < viewportStart + autoScrollEdgePx -> {
+                    val pressure = ((viewportStart + autoScrollEdgePx - drag.center) /
                         autoScrollEdgePx).coerceIn(0f, 1f)
                     -maxAutoScrollStepPx * pressure
                 }
-                draggedPointerCenterY > viewportEnd - autoScrollEdgePx -> {
-                    val pressure = ((draggedPointerCenterY - (viewportEnd - autoScrollEdgePx)) /
+                drag.center > viewportEnd - autoScrollEdgePx -> {
+                    val pressure = ((drag.center - (viewportEnd - autoScrollEdgePx)) /
                         autoScrollEdgePx).coerceIn(0f, 1f)
                     maxAutoScrollStepPx * pressure
                 }
                 else -> 0f
             }
-            if (abs(scrollDelta) >= 0.5f) {
-                listState.scrollBy(scrollDelta)
-                moveDraggedEntryToPointer()
-            }
+            if (abs(scrollDelta) >= 0.5f) listState.scrollBy(scrollDelta)
+            moveDraggedEntryToPointer()
         }
     }
     LazyColumn(
         flingBehavior = deviceFling(),
         modifier = modifier.clipToBounds(),
         state = listState,
-        userScrollEnabled = draggedEpisodeId == null,
+        userScrollEnabled = drag.heldId == null,
         verticalArrangement = Arrangement.spacedBy(ru.e1173.nookast.designsystem.ROW_SPACING),
         // Beside the player the queue starts where the Description cards start, level with the
         // cover (user, 29.10.2026).
@@ -2267,21 +2297,16 @@ internal fun UpNextPanel(
             item { ru.e1173.nookast.designsystem.NookEmptyState(stringResource(R.string.queue_empty), message = stringResource(R.string.empty_queue_message)) }
         }
         itemsIndexed(visualEntries, key = { _, entry -> entry.episodeId }) { index, entry ->
-            val dragging = draggedEpisodeId == entry.episodeId
+            val dragging = drag.heldId == entry.episodeId
+            val floats = drag.floats(entry.episodeId)
             Column(
-                modifier = (if (dragging) Modifier else Modifier.animateItem())
-                    .zIndex(if (dragging) 1f else 0f)
+                modifier = (if (floats) Modifier else Modifier.animateItem())
+                    .zIndex(if (dragging) 2f else if (floats) 1f else 0f)
                     .graphicsLayer {
-                        // Read in the layer phase, after this frame's layout: composition saw the
-                        // previous frame's offsets, so after each swap the dragged row jumped for a
-                        // frame over its neighbours (APK-3.4 review).
-                        translationY = if (dragging) {
-                            listState.layoutInfo.visibleItemsInfo
-                                .firstOrNull { it.key == entry.episodeId }
-                                ?.let { draggedPointerCenterY - (it.offset + it.size / 2f) } ?: 0f
-                        } else {
-                            0f
-                        }
+                        translationY = drag.translation(entry.episodeId)
+                        val scale = 1f + LIFT_SCALE * drag.lift(entry.episodeId)
+                        scaleX = scale
+                        scaleY = scale
                     },
             ) {
                 UpNextRow(
@@ -2296,9 +2321,10 @@ internal fun UpNextPanel(
                 largeControls = largeControls,
                 canMoveUp = index > 0,
                 canMoveDown = index < visualEntries.lastIndex,
-                onPlay = { onPlayEpisode(index) },
-                onMoveUp = { onMoveEpisode(entry.episodeId, index - 1) },
-                onMoveDown = { onMoveEpisode(entry.episodeId, index + 1) },
+                // The player asks by the place in the queue itself, which may still have the order before a drop.
+                onPlay = { latestEntries.indexOfFirst { it.episodeId == entry.episodeId }.takeIf { it >= 0 }?.let(onPlayEpisode) },
+                onMoveUp = { onMoveEpisode(entry.episodeId, rowsAbove(entry.episodeId, index - 1)) },
+                onMoveDown = { onMoveEpisode(entry.episodeId, rowsAbove(entry.episodeId, index + 1)) },
                 onRemove = { onRemoveEpisode(entry.episodeId) },
                 onDownload = { onDownloadEpisode(entry) },
                 onDeleteDownload = { onDeleteDownloadEpisode(entry.episodeId) },
@@ -2306,41 +2332,35 @@ internal fun UpNextPanel(
                 swipeStartAction = swipeStartAction,
                 swipeEndAction = swipeEndAction,
                 dragging = dragging,
-                onDragStart = { pointerOffsetFromHandleCenter ->
-                    draggedEpisodeId = entry.episodeId
-                    draggedOriginalIndex = index
-                    draggedIndex = index
-                    val itemInfo = listState.layoutInfo.visibleItemsInfo
-                        .firstOrNull { it.key == entry.episodeId }
-                    draggedPointerCenterY = (itemInfo?.let { it.offset + it.size / 2f } ?: 0f) +
-                        pointerOffsetFromHandleCenter
+                lift = { drag.lift(entry.episodeId) },
+                onDragStart = {
+                    if (drag.start(entry.episodeId)) draggedFrom = index
                 },
-                onDrag = drag@{ delta ->
-                    val layoutInfo = listState.layoutInfo
-                    val viewportStart = layoutInfo.viewportStartOffset.toFloat()
-                    val viewportEnd = layoutInfo.viewportEndOffset.toFloat()
-                    draggedPointerCenterY = (draggedPointerCenterY + delta)
-                        .coerceIn(viewportStart, viewportEnd)
+                onDrag = { delta ->
+                    drag.dragBy(entry.episodeId, delta)
                     moveDraggedEntryToPointer()
                 },
-                onDragEnd = {
-                    val destination = draggedIndex
-                    val original = draggedOriginalIndex
-                    if (original >= 0 && destination >= 0 && original != destination) {
-                        onMoveEpisode(entry.episodeId, destination)
+                onDragEnd = { velocity ->
+                    // A second finger on another grip holds nothing.
+                    if (drag.heldId == entry.episodeId) {
+                        val order = visualEntries.map(QueueListEntry::episodeId)
+                        val destination = order.indexOf(entry.episodeId)
+                        if (draggedFrom >= 0 && destination >= 0 && draggedFrom != destination) {
+                            // Every order the queue may still pass through on its way to this one.
+                            val passing = dropped?.let { it.stale + setOf(it.ids) }.orEmpty()
+                            dropped = DroppedOrder(order, passing + setOf(latestEntries.map(QueueListEntry::episodeId)))
+                            onMoveEpisode(entry.episodeId, order.take(destination))
+                        }
+                        draggedFrom = -1
+                        drag.release(velocity)
                     }
-                    draggedEpisodeId = null
-                    draggedOriginalIndex = -1
-                    draggedIndex = -1
-                    draggedPointerCenterY = 0f
                 },
                 onDragCancel = {
-                    draggedEpisodeId = null
-                    draggedOriginalIndex = -1
-                    draggedIndex = -1
-                    draggedPointerCenterY = 0f
-                    visualEntries.clear()
-                    visualEntries.addAll(entries)
+                    // The effect above brings back the order of the queue once nothing is held.
+                    if (drag.heldId == entry.episodeId) {
+                        draggedFrom = -1
+                        drag.release()
+                    }
                 },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -2449,8 +2469,10 @@ internal fun Artwork(
     // lists stutter (user, 29.10.2026). Without a size the cover still measures itself.
     if (decodeSize != null) {
         val decodePx = with(LocalDensity.current) { decodeSize.roundToPx() }
+        // The shared cover's decode size says nothing about the size on screen: that one is measured.
+        val compact = if (decodeSize == SHARED_COVER_DECODE) null else decodeSize < COMPACT_COVER
         Box(modifier.clip(shape)) {
-            ArtworkLayers(decodePx, url, title, downloaded, badgeSize, reloadKey, fallbackUrl, placeholder, holdFallbackWhileLoading)
+            ArtworkLayers(decodePx, url, title, downloaded, badgeSize, reloadKey, fallbackUrl, placeholder, holdFallbackWhileLoading, compact)
         }
         return
     }
@@ -2510,14 +2532,18 @@ private fun BoxScope.ArtworkLayers(
     fallbackUrl: String?,
     placeholder: Brush,
     holdFallbackWhileLoading: Boolean = false,
+    compact: Boolean? = null,
 ) {
     run {
         val bitmap = rememberArtworkBitmap(url, reloadKey, fallbackUrl, decodePx, holdFallbackWhileLoading)
-        val artworkAlpha by animateFloatAsState(
+        val artworkAlpha = animateFloatAsState(
             targetValue = if (bitmap == null) 0f else 1f,
             animationSpec = ru.e1173.nookast.designsystem.NookMotion.standard(), // design audit 5.4
             label = "artworkFadeIn",
         )
+        // Nothing is built under a cover that is fully in: a list row with its cover in memory
+        // pays for the image alone (BL-102).
+        val placeholderShown by remember(artworkAlpha) { androidx.compose.runtime.derivedStateOf { artworkAlpha.value < 1f } }
         if (LocalInspectionMode.current && url.startsWith(PREVIEW_ARTWORK_PREFIX)) {
             PreviewArtwork(title = title, modifier = Modifier.fillMaxSize())
         } else {
@@ -2525,13 +2551,15 @@ private fun BoxScope.ArtworkLayers(
             // and showed through covers with transparent areas as a dark strip with a letter
             // (user, 28.10.2026: «Игровой граммофон»). Transparent covers now sit on plain white,
             // as podcast directories show them.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = 1f - artworkAlpha }
-                    .background(placeholder),
-            ) {
-                ArtworkInitialPlaceholder(title = title, modifier = Modifier.fillMaxSize())
+            if (placeholderShown) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = 1f - artworkAlpha.value }
+                        .background(placeholder),
+                ) {
+                    ArtworkInitialPlaceholder(title, compact, Modifier.fillMaxSize())
+                }
             }
             bitmap?.let {
                 Image(
@@ -2539,7 +2567,7 @@ private fun BoxScope.ArtworkLayers(
                     contentDescription = null,
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = artworkAlpha }
+                        .graphicsLayer { alpha = artworkAlpha.value }
                         .background(Color.White)
                         .then(wholeCoverBackdrop(it)),
                     contentScale = coverScale(it),
@@ -2738,31 +2766,40 @@ private const val ARTWORK_HOLD_MS = 600L
 @Composable
 private fun ArtworkInitialPlaceholder(
     title: String,
+    compact: Boolean?,
     modifier: Modifier = Modifier,
 ) {
     val initial = title.firstOrNull { it.isLetterOrDigit() }
         ?.uppercaseChar()
         ?.toString()
         ?: "•"
-    BoxWithConstraints(modifier) {
-        val compact = maxWidth < 72.dp
-        val inset = if (compact) 5.dp else 8.dp
-        val vertical = if (compact) 2.dp else 5.dp
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(horizontal = inset, vertical = inset),
-            shape = RoundedCornerShape(if (compact) ru.e1173.nookast.designsystem.NookShapes.xsRadius else ru.e1173.nookast.designsystem.NookShapes.sRadius),
-            color = ru.e1173.nookast.designsystem.NookFixedColors.CoverCaption,
-            contentColor = Color.White,
-        ) {
-            Text(
-                text = initial,
-                modifier = Modifier.padding(horizontal = if (compact) 4.dp else 7.dp, vertical = vertical),
-                style = (if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.titleMedium).merge(ru.e1173.nookast.designsystem.NookPlayerType.medium),
-            )
-        }
+    if (compact != null) {
+        Box(modifier) { InitialCaption(initial, compact) }
+    } else {
+        BoxWithConstraints(modifier) { InitialCaption(initial, maxWidth < COMPACT_COVER) }
+    }
+}
+
+private val COMPACT_COVER = 72.dp
+
+@Composable
+private fun BoxScope.InitialCaption(initial: String, compact: Boolean) {
+    val inset = if (compact) 5.dp else 8.dp
+    val vertical = if (compact) 2.dp else 5.dp
+    Surface(
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .padding(horizontal = inset, vertical = inset),
+        shape = RoundedCornerShape(if (compact) ru.e1173.nookast.designsystem.NookShapes.xsRadius else ru.e1173.nookast.designsystem.NookShapes.sRadius),
+        color = ru.e1173.nookast.designsystem.NookFixedColors.CoverCaption,
+        contentColor = Color.White,
+    ) {
+        Text(
+            text = initial,
+            modifier = Modifier.padding(horizontal = if (compact) 4.dp else 7.dp, vertical = vertical),
+            style = (if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.titleMedium).merge(ru.e1173.nookast.designsystem.NookPlayerType.medium),
+        )
     }
 }
 
@@ -3035,8 +3072,5 @@ internal fun QueueBar(
     )
 }
 
-// The car's right panes (queue heading, first Description card) and the cover start this far below the row top.
-private val CAR_PANE_TOP_INSET = 20.dp
-
-/** The wide player's gap under the header: the cover and the right pane start there. */
-private val WIDE_TOP_GAP = 4.dp
+/** The wide player's gap under the status bar: the cover and the row of the switch start there. */
+private val WIDE_TOP_GAP = 8.dp

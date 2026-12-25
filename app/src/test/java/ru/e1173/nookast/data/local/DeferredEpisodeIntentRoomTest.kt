@@ -81,6 +81,32 @@ class DeferredEpisodeIntentRoomTest {
         assertEquals(true, database.savedEpisodeDao().getReady(Long.MAX_VALUE, 10).single().desiredSaved)
     }
 
+    /** S104: the queue lost a row while the finger held another one; the place counts from the rows, not by index. */
+    @Test
+    fun moveLandsUnderTheRowsTheUserSawAfterTheQueueChanged() = runTest {
+        listOf(1, 2, 3, 4, 5).forEach { store.enqueueQueueMutation(QueueMutation.Add(it, null, "add$it"), 100) }
+        store.enqueueQueueMutation(QueueMutation.Remove(1, "gone"), 110)
+
+        store.enqueueQueueMutation(QueueMutation.Move(4, above = listOf(1, 2), operationId = "drop"), 120)
+        assertEquals(listOf(2, 4, 3, 5), queue())
+
+        store.enqueueQueueMutation(QueueMutation.Move(5, above = listOf(1), operationId = "top"), 130)
+        assertEquals(listOf(5, 2, 4, 3), queue())
+    }
+
+    /** S105: moved away and at once back, before the first move showed. */
+    @Test
+    fun moveBackIsNotLostWhenTheFirstMoveHasNotShownYet() = runTest {
+        listOf(1, 2, 3).forEach { store.enqueueQueueMutation(QueueMutation.Add(it, null, "add$it"), 100) }
+
+        store.enqueueQueueMutation(QueueMutation.Move(1, above = listOf(2, 3), operationId = "away"), 110)
+        store.enqueueQueueMutation(QueueMutation.Move(1, above = emptyList(), operationId = "back"), 120)
+
+        assertEquals(listOf(1, 2, 3), queue())
+    }
+
+    private suspend fun queue() = database.queueDao().getQueue().map { it.episodeId }
+
     @Test
     fun completionAndQueueRemovalStayAtomicWhenIdentityIsResolved() = runTest {
         val key = rssEpisodeCacheKey(12, "guid", "", "Episode", "2026-10-18")

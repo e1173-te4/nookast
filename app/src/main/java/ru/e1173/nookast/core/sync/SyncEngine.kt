@@ -841,9 +841,13 @@ class SyncEngine(
         var old: ServerLabel? = null
         return try {
             val labels = api.labels(session)
-            old = if (from == HIDDEN_LABEL_UNSEEN) labels.named(defaultHiddenLabelNames) else labels.firstOrNull { it.id == from }
+            old = if (from == HIDDEN_LABEL_UNSEEN) {
+                labels.named(renameCandidates(sent.renameFromNames))
+            } else {
+                labels.firstOrNull { it.id == from }
+            }
             // Its id is kept before the request: by the new name it could not be found again.
-            if (from == HIDDEN_LABEL_UNSEEN && old != null) sent = repository.foundHiddenRename(old.id) ?: return false
+            if (from == HIDDEN_LABEL_UNSEEN && old != null) sent = repository.foundHiddenRename(sent, old.id) ?: return false
             val name = sent.name ?: return true
             val taken = labels.firstOrNull { it.id != old?.id && it.name.equals(name, ignoreCase = true) }
             when {
@@ -988,13 +992,24 @@ class SyncEngine(
         return repository.rememberHiddenLabel(generation, own, found?.id, found?.name)
     }
 
-    private suspend fun createHiddenLabel(session: AuthSession, generation: Int, own: HiddenLabelEntity): HiddenLabelEntity? = try {
+    private suspend fun createHiddenLabel(session: AuthSession, generation: Int, own: HiddenLabelEntity): HiddenLabelEntity? {
         val name = own.name ?: defaultHiddenLabelName()
-        repository.rememberHiddenLabel(generation, own, api.createLabel(session, name, HIDDEN_LABEL_COLOR), name)
-    } catch (error: SyncCallException) {
-        // Another device made it since the list was read.
-        if (error.httpCode != 409) throw error
-        findHiddenLabel(session, generation).also { if (it != null && it.labelId == null) throw error }
+        return try {
+            repository.rememberHiddenLabel(generation, own, api.createLabel(session, name, HIDDEN_LABEL_COLOR), name)
+        } catch (error: SyncCallException) {
+            if (error.httpCode != 409) throw error
+            val current = repository.hiddenLabel()
+            // Another text chosen meanwhile: the answer is not about that one.
+            if (current?.name != own.name) return null
+            val labels = api.labels(session)
+            // Another device made it since the list was read.
+            val found = findHiddenLabel(generation, current, labels) ?: return null
+            if (found.labelId != null) return found
+            // The list has no such name, yet the server says it is taken: a MySQL collation ignores accents.
+            // Only here: PostgreSQL keeps «все» and «всё» apart, and one of them may be the user's own.
+            val spelled = labels.filter { looseLabelName(it.name) == looseLabelName(name) }.singleOrNull() ?: throw error
+            repository.rememberHiddenLabel(generation, found, spelled.id, spelled.name)
+        }
     }
 
     private suspend fun pullHidden(

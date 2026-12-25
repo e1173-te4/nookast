@@ -22,6 +22,27 @@ internal object PlaybackActivity {
     var openEpisodeId: Int? = null
         internal set
 
+    /** The episode after which nothing starts by itself ([FinishedInPlace]): Up next then names no next one. */
+    @Volatile
+    var stopsAfterEpisodeId: Int? = null
+        internal set
+
+    /** What the service made of its latest error: the HTTP status does not cross the session, a 404 has its own words. */
+    @Volatile
+    internal var lastErrorKind: PlaybackErrorKind? = null
+
+    /** The episode that has ended and waits in the player. */
+    @Volatile
+    var finishedEpisodeId: Int? = null
+        internal set
+
+    /**
+     * Ends the current episode where it is, as if it had played out ([FinishedInPlace.finishHere]); false when the
+     * queue goes on instead. Set while the service lives, called on the main thread.
+     */
+    var finishCurrentHere: (() -> Boolean)? = null
+        internal set
+
     /** Car controllers (Android Auto and head units) connected to the media session right now. */
     private val carControllers = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 

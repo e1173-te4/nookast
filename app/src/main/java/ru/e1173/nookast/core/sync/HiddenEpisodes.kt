@@ -1,5 +1,6 @@
 package ru.e1173.nookast.core.sync
 
+import java.text.Normalizer
 import java.util.Locale
 
 /**
@@ -27,13 +28,24 @@ fun hiddenLabelInput(text: String): String {
 /** The name as the server would store it, or null when it would refuse it. */
 fun hiddenLabelName(text: String): String? = hiddenLabelInput(text.trim()).trim().ifEmpty { null }
 
+/** The name without case and accents: MySQL may take «е» and «ё» for one letter, PostgreSQL does not (BL-080). */
+internal fun looseLabelName(name: String): String =
+    Normalizer.normalize(name, Normalizer.Form.NFD).replace(ACCENTS, "").lowercase(Locale.ROOT)
+
+/** «й» is a letter of its own for the collations too. */
+private val ACCENTS = Regex("(?<![иИ])\\p{Mn}")
+
 private val LINE_BREAKS = Regex("[\\r\\n\\t]+")
 
 /** One of the server's label colors (`LABEL_COLORS`, database/inbox.rs at aea1609). */
 internal const val HIDDEN_LABEL_COLOR = "red"
 
-/** To be renamed: the label with a usual name, if the server has one; its id was never read. */
+/** To be renamed: a label whose id was never read; it is found by its text, or by the usual names if none was chosen. */
 internal const val HIDDEN_LABEL_UNSEEN = 0
+
+/** Where to look for a label to be renamed whose id was never read ([HiddenLabelEntity.renameFromNames]). */
+internal fun renameCandidates(texts: String?): List<String> =
+    texts.orEmpty().split("\n").flatMap { if (it.isEmpty()) defaultHiddenLabelNames else listOf(it) }
 
 /** The key of a failed label read in [SyncReport.failures]; no intent waits for it. */
 internal const val HIDDEN_READ = "hidden read"

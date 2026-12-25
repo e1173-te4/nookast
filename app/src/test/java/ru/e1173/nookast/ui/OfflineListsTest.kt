@@ -36,6 +36,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import ru.e1173.nookast.designsystem.NookIcons
 import ru.e1173.nookast.data.local.PodcastSubscriptionEntity
 import ru.e1173.nookast.data.remote.PodcastCountDisplay
 import ru.e1173.nookast.designsystem.NookType
@@ -98,7 +99,7 @@ class OfflineListsTest {
                 largeControls = false,
                 onOpen = {},
                 onPlay = {},
-                menu = listOf(EpisodeMenuItem("menu", {})),
+                menu = listOf(EpisodeMenuItem("menu", NookIcons.Trash, {})),
             )
         }
         for (font in listOf(1f, 1.3f)) for (width in listOf(346, 360, 412)) {

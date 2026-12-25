@@ -48,8 +48,8 @@ internal val LocalEpisodeNumbers = staticCompositionLocalOf { EpisodeNumbers.Emp
 internal data class EpisodeTitleParts(val title: String, val number: EpisodeNumber?)
 
 private val TitleNumberPatterns = listOf(
-    // S02E99, S2 E5, S02.E99
-    Regex("""(?iu)\bS(\d{1,3})\s*[.\-]?\s*E(\d{1,4})\b"""),
+    // S02E99, S2 E5, S02.E99, S8, E7
+    Regex("""(?iu)\bS(\d{1,3})\s*[.,\-]?\s*E(\d{1,4})\b"""),
     // Season 2 Episode 5, Season 2, Ep. 5
     Regex("""(?iu)\bSeason\s*(\d{1,3})\s*[,.:\-]?\s*Ep(?:isode|\.)?\s*(\d{1,4})\b"""),
     // Сезон 2, выпуск 5 / Сезон 2 эпизод 5 / Сезон 2 серия 5
@@ -104,6 +104,19 @@ internal fun episodeNumberLabel(number: EpisodeNumber?): String? {
             stringResource(R.string.episode_number_season_episode, number.season, number.episode)
         number.episode != null -> stringResource(R.string.episode_number_episode, number.episode)
         else -> stringResource(R.string.episode_number_season, number.season ?: 0)
+    }
+}
+
+/** The same in words, for the places that tell about one episode: «Season 13, episode 473» (user, 24.12.2026). */
+@Composable
+internal fun episodeNumberWords(episodeId: Int, title: String): String? {
+    val number = LocalEpisodeNumbers.current[episodeId]?.takeUnless(EpisodeNumber::isEmpty) ?: episodeTitleParts(title).number
+    if (number == null || number.isEmpty) return null
+    return when {
+        number.season != null && number.episode != null ->
+            stringResource(R.string.episode_number_words_season_episode, number.season, number.episode)
+        number.episode != null -> stringResource(R.string.episode_number_words_episode, number.episode)
+        else -> stringResource(R.string.episode_number_words_season, number.season ?: 0)
     }
 }
 

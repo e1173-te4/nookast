@@ -436,6 +436,166 @@ class HiddenEpisodesScenariosTest {
         assertEquals(setOf(1), phone.hiddenIds())
     }
 
+    /** S102 (BL-080): the chosen text had no id here yet, so only the text can tell which label to rename. */
+    @Test
+    fun aRenameFindsTheLabelAnotherDeviceMadeWithTheChosenText() = runBlocking {
+        val phone = device("phone")
+        phone.sync()
+        phone.chooseLabel("First", renameOld = false)
+        phone.hide(1) // not delivered yet
+        val tablet = device("tablet")
+        tablet.sync()
+        tablet.chooseLabel("First", renameOld = false)
+        tablet.hide(2)
+        tablet.sync()
+
+        phone.chooseLabel("Second", renameOld = true)
+        phone.chooseLabel("Third", renameOld = true)
+        phone.syncRepeatedly()
+        tablet.sync()
+
+        assertEquals("renamed, not doubled", listOf("Third"), server.labels().map { it.name })
+        assertEquals(setOf(1, 2), phone.hiddenIds())
+        assertEquals(setOf(1, 2), tablet.hiddenIds())
+        assertEquals(0, phone.pendingHidden())
+    }
+
+    /** S102 as the settings do it offline: with nothing hidden the first text is saved without a question. */
+    @Test
+    fun twoTextsChosenOfflineFindTheLabelOfTheOtherDevice() = runBlocking {
+        val tablet = device("tablet")
+        tablet.sync()
+        tablet.chooseLabel("First", renameOld = false)
+        tablet.hide(2)
+        tablet.sync()
+
+        val phone = device("phone")
+        phone.repository.saveServerSettings(null, "0.9.3")
+        phone.chooseLabel("First", renameOld = true)
+        phone.hide(1)
+        phone.chooseLabel("Second", renameOld = true)
+        phone.chooseLabel("Third", renameOld = true)
+        phone.syncRepeatedly()
+
+        assertEquals("renamed, not doubled", listOf("Third"), server.labels().map { it.name })
+        assertEquals(setOf(1, 2), phone.hiddenIds())
+        assertEquals(0, phone.pendingHidden())
+    }
+
+    /** The first text was to be renamed, then kept: an answer about it must not serve the next rename. */
+    @Test
+    fun aLabelToKeepIsNotRenamedByAnAnswerOnItsWay() = runBlocking {
+        val phone = device("phone")
+        phone.sync()
+        phone.chooseLabel("First", renameOld = false)
+        phone.hide(1)
+        val first = server.webLabel("First")
+        phone.chooseLabel("Second", renameOld = true)
+        server.beforeNext["/api/data/labels"] = {
+            runBlocking {
+                phone.chooseLabel("Third", renameOld = false)
+                phone.chooseLabel("Fourth", renameOld = true)
+            }
+        }
+        phone.syncRepeatedly()
+
+        assertEquals("First", server.labels().single { it.id == first }.name)
+        assertEquals(listOf(1), server.labelledIds(server.labels().single { it.name == "Fourth" }.id))
+    }
+
+    /** S102 on one device: the label with the chosen text is being made when the next text comes. */
+    @Test
+    fun aRenameWhileTheChosenLabelIsMadeRenamesIt() = runBlocking {
+        val phone = device("phone")
+        phone.chooseLabel("First", renameOld = false)
+        phone.hide(1)
+        server.beforeNextLabel = { runBlocking { phone.chooseLabel("Second", renameOld = true) } }
+        phone.syncRepeatedly()
+
+        assertEquals("renamed, not doubled", listOf("Second"), server.labels().map { it.name })
+        assertEquals(setOf(1), phone.hiddenIds())
+    }
+
+    /** Without hidden episodes the settings ask nothing: a text typed by mistake must not rename the user's own label. */
+    @Test
+    fun aTextTakenBackBeforeAnyHideLeavesTheUsersLabelAlone() = runBlocking {
+        val phone = device("phone")
+        phone.sync()
+        server.webLabel("Travel")
+        phone.chooseLabel("Travel", renameOld = false)
+        phone.chooseLabel("Skip these", renameOld = true)
+        phone.syncRepeatedly()
+
+        assertEquals(listOf("Travel"), server.labels().map { it.name })
+        assertEquals(0, phone.pendingHidden())
+    }
+
+    /** «Keep the old one» after a rename that never left the phone: nothing is renamed any more. */
+    @Test
+    fun aRenameTakenBackBeforeDeliveryLeavesTheLabelOfTheOtherDevice() = runBlocking {
+        val phone = device("phone")
+        phone.sync()
+        phone.chooseLabel("First", renameOld = false)
+        phone.hide(1)
+        val first = server.webLabel("First")
+        phone.chooseLabel("Second", renameOld = true)
+        phone.chooseLabel("Third", renameOld = false)
+        phone.syncRepeatedly()
+
+        assertEquals("First", server.labels().single { it.id == first }.name)
+        assertEquals(listOf(1), server.labelledIds(server.labels().single { it.name == "Third" }.id))
+    }
+
+    /** S103 (BL-080): MySQL takes «е» and «ё» for one letter, so the label is there under another spelling. */
+    @Test
+    fun aNameTheServerTakesForAnotherSpellingUsesThatLabel() = runBlocking {
+        server.accentBlindLabels = true
+        val label = server.webLabel("Все потом")
+        val phone = device("phone")
+        phone.sync()
+        phone.chooseLabel("Всё потом", renameOld = false)
+        phone.hide(1)
+        phone.syncRepeatedly()
+
+        assertEquals(listOf(1), server.labelledIds(label))
+        assertEquals(1, server.labels().size)
+        assertEquals("the server's spelling", "Все потом", phone.labelName())
+        assertEquals(0, phone.pendingHidden())
+    }
+
+    /** A text chosen while the server refuses the old one stays: the other spelling is not taken for it. */
+    @Test
+    fun aTextChosenWhileTheNameIsRefusedStays() = runBlocking {
+        server.accentBlindLabels = true
+        val other = server.webLabel("Все потом")
+        val phone = device("phone")
+        phone.sync()
+        phone.chooseLabel("Всё потом", renameOld = false)
+        phone.hide(1)
+        server.beforeNextLabel = { runBlocking { phone.chooseLabel("Third", renameOld = false) } }
+        phone.syncRepeatedly()
+
+        assertEquals("Third", phone.labelName())
+        assertEquals(emptyList<Int>(), server.labelledIds(other))
+        assertEquals(listOf(1), server.labelledIds(server.labels().single { it.name == "Third" }.id))
+    }
+
+    /** PostgreSQL keeps both spellings: the user's other label is not ours. */
+    @Test
+    fun anotherSpellingIsAnotherLabelWhereTheServerKeepsBoth() = runBlocking {
+        val other = server.webLabel("Все потом")
+        server.webAssign(other, 3)
+        val phone = device("phone")
+        phone.sync()
+        phone.chooseLabel("Всё потом", renameOld = false)
+        phone.hide(1)
+        phone.syncRepeatedly()
+
+        assertEquals(listOf(3), server.labelledIds(other))
+        assertEquals(setOf(1), phone.hiddenIds())
+        assertEquals(setOf("Все потом", "Всё потом"), server.labels().map { it.name }.toSet())
+    }
+
     @Test
     fun anotherTextDuringAMoveRenamesTheLabelTheEpisodesWentTo() = runBlocking {
         val phone = device("phone")

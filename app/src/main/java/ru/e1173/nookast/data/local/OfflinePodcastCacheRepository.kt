@@ -272,9 +272,15 @@ class OfflinePodcastCacheRepository(
      * episode used to stay listed twice until the feed changed (N-03).
      */
     private suspend fun promoteResolvedCachedIntents(podcastId: Int) {
-        val mappings = resolvedCachedRssEpisodeMappings(offlineCacheDao.getEpisodes(podcastId))
+        val rows = offlineCacheDao.getEpisodes(podcastId)
+        val mappings = resolvedCachedRssEpisodeMappings(rows)
         if (mappings.isEmpty()) return
         if (promoteDeferredIntents(mappings) == PROMOTION_REFUSED) return
+        // The feed may answer 304 from now on, so its numbers move to the PinePods row with the intents.
+        offlineCacheDao.giveNumbers(
+            rows.filter { it.seasonNumber != null || it.episodeNumber != null }
+                .mapNotNull { twin -> mappings[twin.cacheKey]?.let { it to (twin.seasonNumber to twin.episodeNumber) } }.toMap(),
+        )
         // The episode playing now keeps its row: the service still writes its progress by the RSS
         // identity until the item changes (review 3.6, finding 3); the next refresh removes it.
         val playing = offlineCacheDao.getCurrentPlaybackContext()?.episodeCacheKey

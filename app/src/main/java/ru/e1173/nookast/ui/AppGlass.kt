@@ -44,10 +44,14 @@ import ru.e1173.nookast.designsystem.nookElevation
 internal val LocalBottomInset = compositionLocalOf<Dp> { 0.dp }
 
 /**
- * Height of the Android status bar. Every screen runs under it (user, 29.10.2026: the bar kept the
+ * Where a screen begins: under the Android status bar, a little higher where the bar has air of its own
+ * ([ru.e1173.nookast.player.KnownHeadUnit.topInsetTrim]). Every screen runs under it (user, 29.10.2026: the bar kept the
  * screen colour while the glass header below it changed), so lists add it to their top padding.
  */
 internal val LocalTopInset = compositionLocalOf<Dp> { 0.dp }
+
+/** The whole height of the Android status bar: for its glass and for what must not reach under it. */
+internal val LocalStatusBarInset = compositionLocalOf<Dp> { 0.dp }
 
 /**
  * The colour of the screen under the glass: the theme background, or the screen's own (Podcasts has
@@ -220,11 +224,12 @@ internal fun BoxScope.GlassBase(state: HazeState) {
 /** The bare status bar glass of a screen without a header of its own. */
 @Composable
 internal fun BoxScope.StatusBarGlass(state: HazeState) {
-    val inset = LocalTopInset.current
+    val inset = LocalStatusBarInset.current
     if (inset <= 0.dp) return
     // The glass runs a little past the bar with its blur thinning out, as on iOS: a glass that
     // stopped at the bar's edge cut the scrolled list with a visible seam (user, 30.10.2026).
-    val fade = StatusBarFade
+    // A head unit with a trimmed top starts its content higher: the thinning end must not reach the titles.
+    val fade = (StatusBarFade - (inset - LocalTopInset.current)).coerceIn(0.dp, StatusBarFade)
     val density = androidx.compose.ui.platform.LocalDensity.current
     val solidPx = with(density) { (inset * STATUS_SOLID).toPx() }
     val fadePx = with(density) { (inset + fade).toPx() } - solidPx

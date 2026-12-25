@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
         openNowPlayingRequest = savedInstanceState?.getLong(STATE_OPEN_NOW_PLAYING) ?: 0L
         consumeLaunchIntent(intent)
         enableEdgeToEdge()
+        ru.e1173.nookast.diagnostics.FrameRecorder.follow(this, appGraph.controlJournal)
         val crashStore = CrashReportStore(this)
         val exitReports = ExitReasonReports(this)
         val savedCrashReport = crashStore.read()

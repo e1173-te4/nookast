@@ -49,6 +49,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -68,8 +69,14 @@ import ru.e1173.nookast.designsystem.LocalNookastColors
 import ru.e1173.nookast.designsystem.NookIcons
 import ru.e1173.nookast.designsystem.NookMiniPlayButton
 
-/** One item of an episode row's "⋯" menu. */
-internal data class EpisodeMenuItem(val label: String, val onClick: () -> Unit, val destructive: Boolean = false)
+/** One item of an episode row's or a list's "⋯" menu; [checked] makes it a switch. */
+internal data class EpisodeMenuItem(
+    val label: String,
+    val icon: ImageVector,
+    val onClick: () -> Unit,
+    val destructive: Boolean = false,
+    val checked: Boolean? = null,
+)
 
 /**
  * The one episode row of every list (redesign 1.2.10, DEC-098), straight on the background: the strip
@@ -386,7 +393,9 @@ internal fun EpisodeMenu(menu: List<EpisodeMenuItem>, expanded: Boolean, onDismi
                     onDismiss()
                     item.onClick()
                 },
+                icon = item.icon,
                 destructive = item.destructive,
+                checked = item.checked,
             )
         }
     }
@@ -420,8 +429,8 @@ internal fun EpisodeDownloadMark(
  */
 @Composable
 internal fun hiddenMenuItem(onHide: (() -> Unit)?, onRestore: (() -> Unit)?): EpisodeMenuItem? = when {
-    onRestore != null -> EpisodeMenuItem(stringResource(R.string.episode_unhide), onRestore)
-    onHide != null -> EpisodeMenuItem(stringResource(R.string.episode_hide), onHide)
+    onRestore != null -> EpisodeMenuItem(stringResource(R.string.episode_unhide), NookIcons.TurnBackLine, onRestore)
+    onHide != null -> EpisodeMenuItem(stringResource(R.string.episode_hide), NookIcons.Shelf, onHide)
     else -> null
 }
 
@@ -439,17 +448,17 @@ internal fun standardEpisodeMenu(
     onHide: (() -> Unit)? = null,
     onRestore: (() -> Unit)? = null,
 ): List<EpisodeMenuItem> = buildList {
-    add(EpisodeMenuItem(stringResource(R.string.add_to_queue), onAddToQueue))
+    add(EpisodeMenuItem(stringResource(R.string.add_to_queue), NookIcons.ListPlus, onAddToQueue))
     if (completed && onMarkUnplayed != null) {
-        add(EpisodeMenuItem(stringResource(R.string.mark_unplayed), onMarkUnplayed))
+        add(EpisodeMenuItem(stringResource(R.string.mark_unplayed), NookIcons.CircleDot, onMarkUnplayed))
     } else {
-        add(EpisodeMenuItem(stringResource(R.string.mark_played_action), onMarkPlayed))
+        add(EpisodeMenuItem(stringResource(R.string.mark_played_action), NookIcons.CheckLine, onMarkPlayed))
     }
     hiddenMenuItem(onHide, onRestore)?.let(::add)
     if (downloaded && onDeleteDownload != null) {
-        add(EpisodeMenuItem(stringResource(R.string.delete_download), onDeleteDownload, destructive = true))
+        add(EpisodeMenuItem(stringResource(R.string.delete_download), NookIcons.Trash, onDeleteDownload, destructive = true))
     } else if (!downloaded) {
-        add(EpisodeMenuItem(stringResource(R.string.download_episode), onDownload))
+        add(EpisodeMenuItem(stringResource(R.string.download_episode), NookIcons.DownloadLine, onDownload))
     }
 }
 

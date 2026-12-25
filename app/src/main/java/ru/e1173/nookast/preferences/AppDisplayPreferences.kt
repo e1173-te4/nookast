@@ -76,6 +76,8 @@ data class DisplayPreferencesState(
     val episodeListViewMode: PodcastViewMode = PodcastViewMode.LIST,
     /** Now Playing washed with the cover colours (user trial 27.10.2026, switchable in Settings). */
     val artworkTint: Boolean = true,
+    /** Sunrise and sunset in the background at all (DEC-105); off keeps what is chosen under it. */
+    val skyOn: Boolean = false,
     /** «Immersion» (user, 29.10.2026): the morning, white-night and evening skies, each on its own. */
     val skyMorning: Boolean = true,
     val skyWhiteNights: Boolean = true,
@@ -83,7 +85,7 @@ data class DisplayPreferencesState(
     /** The clock lengthening the morning and the evening into the dark (minutes of the day; null: by the sun only). */
     val skyMorningFromMinutes: Int? = DEFAULT_SKY_MORNING_FROM_MINUTES,
     val skyEveningUntilMinutes: Int? = DEFAULT_SKY_EVENING_UNTIL_MINUTES,
-    /** The story of the connection scheme (DEC-069): Settings → Appearance → «Схема связи». */
+    /** The story of the connection scheme (DEC-069): Settings → Appearance → «Delivery picture». */
     val connectionStory: String = "cosmos",
     /** The scheme's first-open hint was closed: never shown again. */
     val sourceIntroSeen: Boolean = false,
@@ -119,6 +121,10 @@ data class SkyPlace(val latitude: Double, val longitude: Double, val fixedAtEpoc
         )
     }
 }
+
+/** A sky was on before the switch over all of them: a place to work it out from, or a way to find one, and a mood. */
+internal fun hadSky(before: DisplayPreferencesState): Boolean =
+    (before.skyPlace != null || before.skyPlaceMode != SkyPlaceMode.OFF) && (before.skyMorning || before.skyWhiteNights || before.skyEvening)
 
 internal fun parsePodcastIdSet(values: Set<String>?): Set<Int> = values.orEmpty()
     .mapNotNull(String::toIntOrNull)
@@ -175,6 +181,14 @@ internal fun resolveInterfacePresentation(
 private class AppDisplayPreferences(context: Context) {
     private val preferences = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
+    init {
+        // The switch over the skies came with DEC-105: whoever had a sky keeps it.
+        if (!preferences.contains(KEY_SKY_ON)) {
+            val before = state
+            preferences.edit { putBoolean(KEY_SKY_ON, hadSky(before)) }
+        }
+    }
+
     val state: DisplayPreferencesState
         get() = DisplayPreferencesState(
             themeMode = AppThemeMode.fromStoredValue(preferences.getString(KEY_THEME_MODE, null)),
@@ -204,6 +218,7 @@ private class AppDisplayPreferences(context: Context) {
             episodeListViewMode = preferences.getString(KEY_EPISODE_LIST_VIEW_MODE, null)
                 ?.let(PodcastViewMode::fromStoredValue) ?: PodcastViewMode.LIST,
             artworkTint = preferences.getBoolean(KEY_ARTWORK_TINT, true),
+            skyOn = preferences.getBoolean(KEY_SKY_ON, false),
             // The one former switch is the default of all three.
             skyMorning = preferences.getBoolean(KEY_SKY_MORNING, preferences.getBoolean(KEY_SKY_MOODS, true)),
             skyWhiteNights = preferences.getBoolean(KEY_SKY_WHITE_NIGHTS, preferences.getBoolean(KEY_SKY_MOODS, true)),
@@ -260,6 +275,15 @@ private class AppDisplayPreferences(context: Context) {
         preferences.edit { putBoolean(KEY_ARTWORK_TINT, enabled) }
     }
 
+    /** On with no sky left under it brings all three: a switch that shows nothing would look broken. */
+    fun setSkyOn(on: Boolean) {
+        val empty = with(state) { !skyMorning && !skyWhiteNights && !skyEvening }
+        preferences.edit {
+            putBoolean(KEY_SKY_ON, on)
+            if (on && empty) listOf(KEY_SKY_MORNING, KEY_SKY_WHITE_NIGHTS, KEY_SKY_EVENING).forEach { putBoolean(it, true) }
+        }
+    }
+
     fun setSkyMood(mood: ru.e1173.nookast.designsystem.SkyMood, enabled: Boolean) {
         val key = when (mood) {
             ru.e1173.nookast.designsystem.SkyMood.MORNING -> KEY_SKY_MORNING
@@ -300,6 +324,7 @@ private class AppDisplayPreferences(context: Context) {
                 remove(KEY_SKY_PLACE_LATITUDE)
                 remove(KEY_SKY_PLACE_LONGITUDE)
                 remove(KEY_SKY_PLACE_AT)
+                putBoolean(KEY_SKY_ON, false)
             }
         }
     }
@@ -365,6 +390,7 @@ private class AppDisplayPreferences(context: Context) {
         const val KEY_PODCAST_VIEW_MODE = "podcast_view_mode"
         const val KEY_EPISODE_LIST_VIEW_MODE = "episode_list_view_mode"
         const val KEY_ARTWORK_TINT = "artwork_tint"
+        const val KEY_SKY_ON = "sky_on"
         const val KEY_SKY_MOODS = "sky_moods"
         const val KEY_SKY_MORNING = "sky_morning"
         const val KEY_SKY_WHITE_NIGHTS = "sky_white_nights"
@@ -429,6 +455,11 @@ class AppPreferencesViewModel(application: Application) : AndroidViewModel(appli
 
     fun setArtworkTint(enabled: Boolean) {
         preferences.setArtworkTint(enabled)
+        _state.value = preferences.state
+    }
+
+    fun setSkyOn(on: Boolean) {
+        preferences.setSkyOn(on)
         _state.value = preferences.state
     }
 

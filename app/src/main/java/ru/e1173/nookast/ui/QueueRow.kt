@@ -1,5 +1,6 @@
 package ru.e1173.nookast.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -24,9 +25,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -81,9 +84,12 @@ internal fun UpNextRow(
     swipeStartAction: QueueSwipeAction,
     swipeEndAction: QueueSwipeAction,
     dragging: Boolean,
-    onDragStart: (Float) -> Unit,
+    /** How far the row is off the list: 0 in it, 1 in the hand. */
+    lift: () -> Float,
+    onDragStart: () -> Unit,
     onDrag: (Float) -> Unit,
-    onDragEnd: () -> Unit,
+    /** With the speed of the finger, in pixels a second. */
+    onDragEnd: (Float) -> Unit,
     onDragCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -119,7 +125,7 @@ internal fun UpNextRow(
             Modifier
                 .fillMaxWidth()
                 .height(if (isCurrent) metrics.height + CURRENT_EXTRA * scale else metrics.height)
-                .liftedRow(dragging, metrics)
+                .liftedRow(lift, metrics)
                 .then(if (isCurrent) Modifier.currentRowCard(metrics, isPlaying, metrics.contentStart + cover / 2) else Modifier.clip(shape))
                 .listenedStrip({ listenedShare(entry.durationSeconds, entry.listenDurationSeconds, entry.completed == true && !isCurrent) }, metrics, isCurrent)
                 .focusRing(shape)
@@ -172,15 +178,15 @@ internal fun UpNextRow(
                 onDragEnd = onDragEnd,
                 onDragCancel = onDragCancel,
             ) { close ->
-                NookMenuItem(stringResource(R.string.move_up), { close(); onMoveUp() }, enabled = canMoveUp)
-                NookMenuItem(stringResource(R.string.move_down), { close(); onMoveDown() }, enabled = canMoveDown)
-                onHide?.let { hide -> NookMenuItem(stringResource(R.string.episode_hide), { close(); hide() }) }
-                NookMenuItem(stringResource(R.string.remove_from_queue), { close(); onRemove() }, destructive = true)
+                NookMenuItem(stringResource(R.string.move_up), { close(); onMoveUp() }, icon = NookIcons.ArrowUp, enabled = canMoveUp)
+                NookMenuItem(stringResource(R.string.move_down), { close(); onMoveDown() }, icon = NookIcons.ArrowDown, enabled = canMoveDown)
+                onHide?.let { hide -> NookMenuItem(stringResource(R.string.episode_hide), { close(); hide() }, icon = NookIcons.Shelf) }
                 if (downloadState == EpisodeDownloadState.DOWNLOADED) {
-                    NookMenuItem(stringResource(R.string.delete_download), { close(); onDeleteDownload() }, destructive = true)
+                    NookMenuItem(stringResource(R.string.delete_download), { close(); onDeleteDownload() }, icon = NookIcons.Trash, destructive = true)
                 } else if (downloadState == EpisodeDownloadState.NOT_DOWNLOADED || downloadState == EpisodeDownloadState.FAILED) {
-                    NookMenuItem(stringResource(R.string.download_episode), { close(); onDownload() })
+                    NookMenuItem(stringResource(R.string.download_episode), { close(); onDownload() }, icon = NookIcons.DownloadLine)
                 }
+                NookMenuItem(stringResource(R.string.remove_from_queue), { close(); onRemove() }, icon = NookIcons.QueueRemove, destructive = true)
             }
         }
     }
@@ -193,9 +199,9 @@ private fun QueueRowEnd(
     scale: Float,
     key: Any,
     dragging: Boolean,
-    onDragStart: (Float) -> Unit,
+    onDragStart: () -> Unit,
     onDrag: (Float) -> Unit,
-    onDragEnd: () -> Unit,
+    onDragEnd: (Float) -> Unit,
     onDragCancel: () -> Unit,
     menu: @Composable (close: () -> Unit) -> Unit,
 ) {
@@ -214,15 +220,25 @@ private fun QueueRowEnd(
                 .fillMaxHeight()
                 .widthIn(min = 54.dp * scale)
                 .pointerInput(key) {
+                    // The grip moves with the row, so the speed is counted from the steps, not from the places.
+                    val speed = VelocityTracker()
+                    var way = 0f
+                    var movedAt = 0L
                     detectDragGestures(
-                        onDragStart = { position ->
+                        onDragStart = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            start(position.y - size.height / 2f)
+                            speed.resetTracking()
+                            way = 0f
+                            start()
                         },
-                        onDragEnd = { end() },
+                        // A finger that has stopped throws nothing: the tracker does not hear of the pause.
+                        onDragEnd = { end(if (SystemClock.uptimeMillis() - movedAt > STILL_MS) 0f else speed.calculateVelocity().y) },
                         onDragCancel = { cancel() },
                         onDrag = { change, amount ->
                             change.consume()
+                            way += amount.y
+                            movedAt = change.uptimeMillis
+                            speed.addPosition(change.uptimeMillis, Offset(0f, way))
                             drag(amount.y)
                         },
                     )
@@ -257,3 +273,6 @@ private fun QueueRowEnd(
 /** How much taller the current row is. */
 private val CURRENT_EXTRA = 28.dp
 private const val CURRENT_TITLE = 16f / 15f
+
+/** How long a finger must rest for the row to be laid down, not thrown. */
+private const val STILL_MS = 40L

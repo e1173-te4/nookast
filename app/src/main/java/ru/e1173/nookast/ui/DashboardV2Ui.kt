@@ -43,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.mutableStateOf
@@ -55,14 +56,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.max
@@ -70,7 +76,6 @@ import kotlin.math.sin
 import ru.e1173.nookast.R
 import ru.e1173.nookast.data.local.DashboardContinueLocalEntry
 import ru.e1173.nookast.data.local.QueueListEntry
-import ru.e1173.nookast.data.remote.DashboardAnalytics
 import ru.e1173.nookast.data.remote.DashboardEpisode
 import ru.e1173.nookast.data.remote.DashboardPlaylist
 import ru.e1173.nookast.offline.LocalDownloadedEpisode
@@ -182,6 +187,12 @@ internal fun DashboardScreen(
     val playlists = dashboard?.playlists.orEmpty().filterNot { it.playlistId in hiddenPlaylistIds }
     var continueExpanded by rememberSaveable { mutableStateOf(false) }
     val loading = state.dashboardRefreshing && dashboard == null
+    val today = rememberToday()
+    val homeStatsModel: HomeStatsViewModel = viewModel()
+    val homeStats by homeStatsModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(today) { homeStatsModel.setToday(today) }
+    LaunchedEffect(dashboard?.refreshedAtEpochMs) { dashboard?.let { homeStatsModel.refresh(it.refreshedAtEpochMs) } }
+    val podcastIdOf = remember(state.podcasts) { { name: String -> state.podcasts.named(name)?.podcastId } }
 
     val header: @Composable () -> Unit = {
         DashboardHeader(
@@ -197,22 +208,20 @@ internal fun DashboardScreen(
         )
     }
     val playlistsSection: @Composable () -> Unit = {
-        // Tiles keep at least ~190 dp so names stay readable; a wide column gets more of them.
-        BoxWithConstraints {
-            val columns = (maxWidth / (if (largeControls) 230.dp else 190.dp)).toInt().coerceIn(2, 4)
-            DashboardSmartPlaylists(playlists, loading, columns, largeControls, onOpenPlaylist)
-        }
+        DashboardSmartPlaylists(playlists, loading, largeControls, onOpenPlaylist)
     }
     val analyticsSection: @Composable () -> Unit = {
-        val analytics = dashboard?.analytics ?: DashboardAnalytics()
-        DashboardWeekCard(
-            analytics = analytics,
-            loading = loading,
+        HomeStatsSections(
+            state = homeStats,
+            week = dashboard?.analytics,
+            comparisonSeed = LocalTabVisit.current,
             large = largeControls,
-            onOpenPodcast = (
-                state.podcasts.firstOrNull { it.podcastId == analytics.weekPodcastId }
-                    ?: state.podcasts.firstOrNull { it.name.trim().equals(analytics.weekPodcastName.trim(), ignoreCase = true) }
-                )?.podcastId?.let { id -> { onOpenPodcast(id) } },
+            withAirtime = !wide,
+            currentEpisodeId = currentEpisodeId,
+            isPlaying = isPlaying,
+            podcastIdOf = podcastIdOf,
+            onOpenPodcast = onOpenPodcast,
+            actions = listActions,
         )
     }
     val continueSection: @Composable () -> Unit = {
@@ -271,7 +280,7 @@ internal fun DashboardScreen(
         // The sections wait, invisible, until the cache, the continue list and the downloads are read,
         // then fade in at their final size (user, 29.10.2026: the screen jumped as they arrived).
         val shown by androidx.compose.animation.core.animateFloatAsState(
-            if (state.dashboardLocalReady) 1f else 0f,
+            if (state.dashboardLocalReady && homeStats.ready) 1f else 0f,
             ru.e1173.nookast.designsystem.NookMotion.standard(),
             label = "dashboardShown",
         )
@@ -289,6 +298,8 @@ internal fun DashboardScreen(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     continueSection()
                     listsSection()
+                    // Both columns carry the statistics, or the left one would end long before the right.
+                    homeStats.stats?.let { HomeAirtime(it, dashboard?.analytics, LocalTabVisit.current, largeControls) }
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     playlistsSection()
@@ -334,7 +345,7 @@ internal fun DashboardHeader(
 ) {
     val colors = LocalNookastColors.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = if (large) 12.dp else 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // The sync status takes the tagline's own line, cross-fading with it (user, 31.10.2026: a
@@ -409,26 +420,26 @@ internal fun DashboardHeader(
 }
 
 @Composable
-private fun DashboardSmartPlaylists(
+internal fun DashboardSmartPlaylists(
     playlists: List<DashboardPlaylist>,
     loading: Boolean,
-    columns: Int,
     large: Boolean,
     onOpen: (Int) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+) = BoxWithConstraints {
+    val columns = playlistColumns(constraints.maxWidth, playlists.map { it.title() }, playlists.mapNotNull { it.countLine() }, large)
+    Column(verticalArrangement = Arrangement.spacedBy(TILE_GAP)) {
         DashboardSectionHeader(stringResource(R.string.dashboard_smart_playlists))
         when {
             // First load with nothing cached: placeholders of the tiles (design audit 5.4).
             loading -> repeat(2) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(TILE_GAP)) {
                     repeat(columns) { ru.e1173.nookast.designsystem.NookSkeletonBlock(if (large) 96.dp else 78.dp, Modifier.weight(1f)) }
                 }
             }
             playlists.isEmpty() -> DashboardEmpty(R.string.dashboard_playlists_empty)
             // Every playlist is shown (user, 27.10.2026); Settings can hide some.
             else -> playlists.chunked(columns).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(TILE_GAP)) {
                     row.forEach { playlist ->
                         DashboardPlaylistCard(playlist, large, onClick = { onOpen(playlist.playlistId) }, modifier = Modifier.weight(1f))
                     }
@@ -437,6 +448,44 @@ private fun DashboardSmartPlaylists(
             }
         }
     }
+}
+
+/**
+ * Tiles keep at least ~190 dp so names stay readable; a wide column gets more of them. Larger type, the
+ * profile of large controls included, takes columns away until the longest word of the names and every count
+ * are whole in their tiles (BL-096); usual type keeps the grid. In pixels, rounded as the layout rounds them.
+ */
+@Composable
+private fun playlistColumns(widthPx: Int, names: List<String>, counts: List<AnnotatedString>, large: Boolean): Int {
+    val density = LocalDensity.current
+    val usual = with(density) { widthPx / (if (large) 230.dp else 190.dp).toPx() }.toInt().coerceIn(2, 4)
+    if (density.fontScale <= 1f) return usual
+    val measurer = rememberTextMeasurer()
+    val nameStyle = ru.e1173.nookast.designsystem.NookType.rowTitle
+    val countStyle = ru.e1173.nookast.designsystem.NookType.bodySmall
+    val widest = remember(names, counts, nameStyle, countStyle, density, measurer) {
+        val words = names.flatMap { it.split(' ') }.map { measurer.measure(it, nameStyle, softWrap = false, maxLines = 1).size.width }
+        val lines = counts.map { measurer.measure(it, countStyle, softWrap = false, maxLines = 1).size.width }
+        (words + lines).maxOrNull() ?: 0
+    }
+    return with(density) {
+        val gap = TILE_GAP.roundToPx()
+        val beside = TILE_PADDING.roundToPx() * 2 + tileGlyph(large).roundToPx() + gap
+        (usual downTo 2).firstOrNull { (widthPx - gap * (it - 1)) / it - beside >= widest } ?: 1
+    }
+}
+
+private val TILE_GAP = 10.dp
+private val TILE_PADDING = 12.dp
+
+private fun tileGlyph(large: Boolean) = if (large) 48.dp else 38.dp
+
+@Composable
+private fun DashboardPlaylist.title() = name.ifBlank { stringResource(R.string.dashboard_unnamed_playlist) }
+
+@Composable
+private fun DashboardPlaylist.countLine() = episodeCount?.let {
+    ru.e1173.nookast.designsystem.quietUnits(pluralStringResource(R.plurals.dashboard_episode_count, it, it), LocalNookastColors.current.textPrimary)
 }
 
 @Composable
@@ -454,12 +503,12 @@ private fun DashboardPlaylistCard(
             .nookCard(radius = ru.e1173.nookast.designsystem.NookShapes.lRadius)
             .focusRing(shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(TILE_PADDING),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(TILE_GAP),
     ) {
         Box(
-            Modifier.size(if (large) 48.dp else 38.dp).background(colors.accent.copy(alpha = 0.14f), ru.e1173.nookast.designsystem.NookShapes.m),
+            Modifier.size(tileGlyph(large)).background(colors.accent.copy(alpha = 0.14f), ru.e1173.nookast.designsystem.NookShapes.m),
             contentAlignment = Alignment.Center,
         ) {
             PlaylistGlyph(playlist.iconName, colors.accent, Modifier.size(if (large) 28.dp else 22.dp))
@@ -475,15 +524,14 @@ private fun DashboardPlaylistCard(
             }
             Column {
                 Text(
-                    playlist.name.ifBlank { stringResource(R.string.dashboard_unnamed_playlist) },
+                    playlist.title(),
                     style = ru.e1173.nookast.designsystem.NookType.rowTitle,
                     color = colors.textPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    playlist.episodeCount?.let { ru.e1173.nookast.designsystem.quietUnits(pluralStringResource(R.plurals.dashboard_episode_count, it, it)) }
-                        ?: androidx.compose.ui.text.AnnotatedString(playlist.summary()),
+                    playlist.countLine() ?: AnnotatedString(playlist.summary()),
                     style = countStyle,
                     color = colors.textSecondary,
                     // A narrow tile wrapped «1000 выпусков» and showed the number alone (BL-042).

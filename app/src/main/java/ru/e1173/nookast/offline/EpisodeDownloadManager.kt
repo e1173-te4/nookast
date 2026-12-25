@@ -29,6 +29,14 @@ data class EpisodeDownloadProgress(
     val fraction: Float?,
 )
 
+/** What «Delete all downloads» would take away. */
+data class RemovableDownloads(
+    val count: Int,
+    val bytes: Long,
+    /** The open episode has a download too, and it stays. */
+    val keepsOpen: Boolean = false,
+)
+
 data class LocalDownloadedEpisode(
     val episodeId: Int,
     val title: String,
@@ -259,6 +267,35 @@ class EpisodeDownloadManager internal constructor(
         }
         return null
     }
+
+    /** Everything the listener can remove but the open episode: how many, and how much space comes back. */
+    @Synchronized
+    fun removable(openEpisodeId: Int?): RemovableDownloads {
+        val all = recordedIds()
+        val ids = all.filter { it != openEpisodeId }
+        val bytes = ids.sumOf { id ->
+            val file = preferences.getString(pathKey(id), null)?.let(::File) ?: return@sumOf 0L
+            file.length() + EpisodeTransfer.partOf(file).length()
+        }
+        return RemovableDownloads(ids.size, bytes, keepsOpen = ids.size < all.size)
+    }
+
+    /**
+     * «Delete all downloads»: finished, running and failed ones leave, but not the episode that is
+     * open in the player. [openEpisodeId] is asked before each one, because another episode may be
+     * opened meanwhile. Unlike [clearAll] it keeps the account's other records. Returns the removed ids.
+     */
+    fun removeAllButOpen(openEpisodeId: () -> Int?): List<Int> = recordedIds().filter { id ->
+        synchronized(this) {
+            if (id == openEpisodeId()) false else { remove(id); true }
+        }
+    }
+
+    private fun recordedIds(): List<Int> = preferences.all.keys
+        .mapNotNull { key ->
+            RECORD_PREFIXES.firstOrNull(key::startsWith)?.let { key.removePrefix(it).toIntOrNull() }
+        }
+        .distinct()
 
     @Synchronized
     fun clearAll() {
@@ -583,6 +620,9 @@ class EpisodeDownloadManager internal constructor(
             ARTWORK_PREFIX, COMPLETED_PREFIX, EXPECTED_BYTES_PREFIX, COMPLETED_AT_PREFIX, PLAYED_AT_PREFIX,
             IN_APP_FAILED_PREFIX, METERED_PREFIX, PODCAST_ID_PREFIX, JOB_PREFIX,
         )
+
+        /** Any of these means the episode has a download here, finished or not. */
+        val RECORD_PREFIXES = listOf(PATH_PREFIX, DOWNLOAD_ID_PREFIX, COMPLETED_PREFIX)
 
         /** Somebody already fills or has filled the file. */
         val OWNED_STATES = setOf(EpisodeDownloadState.QUEUED, EpisodeDownloadState.DOWNLOADING, EpisodeDownloadState.DOWNLOADED)

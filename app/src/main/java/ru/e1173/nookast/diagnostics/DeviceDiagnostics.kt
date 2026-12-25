@@ -23,7 +23,7 @@ import ru.e1173.nookast.data.local.SyncDatabase
  * Anonymous device facts for diagnostics (user, 2.11.2026: "a minimal set that helps understand why
  * a layout broke somewhere or why the feed loads oddly, on other devices"). Nothing names the user:
  * no account, server address, device identifiers, network names, location or file names, only
- * sizes, modes, counts and ages. Shown in Settings → Diagnostics and put at the top of a shared or
+ * sizes, modes, counts and ages. Shown in Settings → About → Diagnostics and put at the top of a shared or
  * copied journal.
  */
 internal object DeviceDiagnostics {

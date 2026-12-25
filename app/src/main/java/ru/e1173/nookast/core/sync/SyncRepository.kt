@@ -826,9 +826,21 @@ class SyncRepository(
         val old = label?.renameFrom ?: label?.labelId
         val base = label ?: HiddenLabelEntity(labelId = null, observedTicket = 0)
         if (renameOld || name.equals(current, ignoreCase = true)) {
-            // Never looked at the server: another device may have made the usual label already.
-            val unseen = HIDDEN_LABEL_UNSEEN.takeIf { label?.name == null }
-            hiddenDao.upsertLabel(base.copy(name = name, renameFrom = old ?: unseen))
+            // No id here, yet another device may have made the label already, under any text chosen since the last
+            // sync: it is looked for by all of them. A chosen text counts only with hidden episodes: without them
+            // nobody was asked about a rename, and the label could be one of the user's own.
+            val texts = buildList {
+                if (label?.name == null || label.renameFrom == HIDDEN_LABEL_UNSEEN) add(label?.renameFromNames.orEmpty())
+                if (label?.name != null && hiddenDao.all().any { it.hidden }) add(label.name)
+            }
+            val unseen = (old == null || old == HIDDEN_LABEL_UNSEEN) && texts.isNotEmpty()
+            hiddenDao.upsertLabel(
+                base.copy(
+                    name = name,
+                    renameFrom = if (unseen) HIDDEN_LABEL_UNSEEN else old,
+                    renameFromNames = if (unseen) texts.joinToString("\n") else null,
+                ),
+            )
         } else {
             hiddenDao.all().forEach { row ->
                 when {
@@ -844,15 +856,19 @@ class SyncRepository(
                 }
             }
             // A list read before this moment is about the old label.
-            hiddenDao.upsertLabel(base.copy(labelId = null, observedTicket = next(), name = name, renameFrom = null))
+            hiddenDao.upsertLabel(base.copy(labelId = null, observedTicket = next(), name = name, renameFrom = null, renameFromNames = null))
         }
         log("hidden.label", "rename=${old != null && renameOld}")
         true
     }
 
-    /** The label of a rename that began before its id was known. Null when nothing is to be renamed any more. */
-    suspend fun foundHiddenRename(labelId: Int): HiddenLabelEntity? = database.withTransaction {
-        hiddenDao.label()?.takeIf { it.renameFrom == HIDDEN_LABEL_UNSEEN }?.copy(renameFrom = labelId)?.also { hiddenDao.upsertLabel(it) }
+    /**
+     * The label of a rename that began before its id was known. Null when another text was chosen since [sent]
+     * was read: the old label may be one to keep now.
+     */
+    suspend fun foundHiddenRename(sent: HiddenLabelEntity, labelId: Int): HiddenLabelEntity? = database.withTransaction {
+        hiddenDao.label()?.takeIf { sameLabel(it, sent) }
+            ?.copy(renameFrom = labelId, renameFromNames = null)?.also { hiddenDao.upsertLabel(it) }
     }
 
     /**
@@ -860,14 +876,17 @@ class SyncRepository(
      * [moved]: the episodes are now under [labelId], so a text chosen meanwhile renames that one.
      */
     suspend fun settleHiddenRename(sent: HiddenLabelEntity, labelId: Int?, name: String?, moved: Boolean = false) = database.withTransaction {
-        val label = hiddenDao.label()?.takeIf { it.renameFrom == sent.renameFrom } ?: return@withTransaction
+        val label = hiddenDao.label()?.takeIf { it.renameFrom == sent.renameFrom && it.renameFromNames == sent.renameFromNames }
+            ?: return@withTransaction
         // The label left behind was ours: until the next read it must not look like one of the user's (§7.3).
         sent.renameFrom?.takeIf { it != labelId }?.let { labelDao.deleteLabel(it) }
         if (label.name != sent.name) {
-            if (moved) hiddenDao.upsertLabel(label.copy(renameFrom = labelId))
+            if (moved) hiddenDao.upsertLabel(label.copy(renameFrom = labelId, renameFromNames = null))
             return@withTransaction
         }
-        hiddenDao.upsertLabel(label.copy(labelId = labelId, observedTicket = next(), name = name ?: label.name, renameFrom = null))
+        hiddenDao.upsertLabel(
+            label.copy(labelId = labelId, observedTicket = next(), name = name ?: label.name, renameFrom = null, renameFromNames = null),
+        )
     }
 
     suspend fun dropPodcastRemoval(operationId: String) {

@@ -27,14 +27,19 @@ import ru.e1173.nookast.designsystem.LocalNookastColors
 import ru.e1173.nookast.designsystem.LocalThemePalette
 import ru.e1173.nookast.designsystem.NookButton
 import ru.e1173.nookast.designsystem.NookButtonVariant
-import ru.e1173.nookast.designsystem.NookSourceChip
 import ru.e1173.nookast.designsystem.NookThemeGlow
 import ru.e1173.nookast.designsystem.NookTimecodes
-import ru.e1173.nookast.designsystem.SourceHealth
-import ru.e1173.nookast.designsystem.NookThemeRow
+import ru.e1173.nookast.designsystem.NookThemePicker
 import ru.e1173.nookast.designsystem.NookTimeline
 import ru.e1173.nookast.designsystem.NookType
 import ru.e1173.nookast.designsystem.ThemePalette
+import ru.e1173.nookast.designsystem.connection.ConnectionStories
+import ru.e1173.nookast.designsystem.connection.GlyphKind
+import ru.e1173.nookast.designsystem.connection.NookSourcePill
+import ru.e1173.nookast.designsystem.connection.PillModel
+import ru.e1173.nookast.designsystem.connection.PillTone
+import ru.e1173.nookast.designsystem.connection.QualityTier
+import ru.e1173.nookast.designsystem.connection.connectionPalette
 import ru.e1173.nookast.designsystem.nookastColors
 
 /**
@@ -68,7 +73,7 @@ private fun ThemesSample(context: CatalogSceneContext, modifier: Modifier) {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Text(if (russian) "Бегунок темы" else "Theme timeline", style = NookType.rowTitle, color = colors.textPrimary)
-                // As on «Сейчас играет»: the podcast name 6 dp above, the times and the source chip under it.
+                // As on «Сейчас играет»: the podcast name 6 dp above, the times and the source pill under it.
                 Column {
                     Text(
                         if (russian) "Северный берег" else "Northern Shore",
@@ -89,14 +94,14 @@ private fun ThemesSample(context: CatalogSceneContext, modifier: Modifier) {
                         elapsed = "${position / 60_000}:%02d".format(position / 1_000 % 60),
                         remaining = "−${(duration - position) / 60_000}:%02d".format((duration - position) / 1_000 % 60),
                         modifier = Modifier.padding(horizontal = 4.dp),
-                        center = {
-                            NookSourceChip(
-                                label = if (russian) "Поток" else "Stream",
-                                quality = "HQ",
-                                health = SourceHealth.HEALTHY,
-                                busy = false,
+                        centerFitted = { room ->
+                            NookSourcePill(
+                                model = streamPill(russian),
+                                story = ConnectionStories.all.first(),
+                                palette = connectionPalette(colors, null),
+                                maxWidth = room,
                                 onClick = {},
-                                contentDescription = "",
+                                onLongPress = null,
                             )
                         },
                     )
@@ -111,12 +116,25 @@ private fun ThemesSample(context: CatalogSceneContext, modifier: Modifier) {
                 }
                 Box(Modifier.height(8.dp))
                 Text(if (russian) "Оформление → тема" else "Appearance → theme", style = NookType.rowTitle, color = colors.textPrimary)
-                Column(Modifier.fillMaxWidth().selectableGroup()) {
-                    ThemePalette.entries.forEach { entry ->
-                        NookThemeRow(entry, selected = entry == palette, onClick = { palette = entry })
-                    }
-                }
+                NookThemePicker(palette, { palette = it })
             }
         }
     }
 }
+
+/** The pill of a healthy direct stream, in the catalog's own language. */
+private fun streamPill(russian: Boolean) = PillModel(
+    label = if (russian) "Напрямую" else "Direct",
+    short = if (russian) "Напрямую" else "Direct",
+    tone = PillTone.NORMAL,
+    tail = null,
+    tailBare = null,
+    tier = QualityTier.HQ,
+    glyph = GlyphKind.DIRECT,
+    fetch = 0f,
+    checking = false,
+    runway = null,
+    runwayCritical = false,
+    serverOut = false,
+    description = "",
+)

@@ -140,6 +140,8 @@ fun NookButton(
     icon: ImageVector? = null,
     loading: Boolean = false,
     scale: Float = 1f,
+    /** A taller button that keeps its words the size of the rows around it (the settings of a head unit). */
+    textScale: Float = scale,
 ) {
     NookButton(onClick, modifier, variant, size, enabled && !loading, scale) {
         val glyph = (if (size == NookButtonSize.L) 18.dp else 16.dp) * scale
@@ -150,7 +152,7 @@ fun NookButton(
         if (loading || icon != null) Spacer(Modifier.width(8.dp * scale))
         Text(
             text,
-            style = (if (size == NookButtonSize.L) NookType.buttonLarge else NookType.button).scaled(scale),
+            style = (if (size == NookButtonSize.L) NookType.buttonLarge else NookType.button).scaled(textScale),
             color = LocalContentColor.current,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

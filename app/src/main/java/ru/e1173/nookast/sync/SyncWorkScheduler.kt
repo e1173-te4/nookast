@@ -90,9 +90,9 @@ class OutboxSyncWorker(
         val session = graph.session.load() ?: return Result.success()
         val repository = graph.syncRepository
         val delivery = OutboxDelivery(
-            pending = { repository.hasPendingIntents() || graph.podcastSkipSync.hasPending(session) },
+            pending = { repository.hasPendingIntents() || graph.serverSettingsPending(session) },
             pass = graph.syncEngine::syncNow,
-            afterPass = { withContext(Dispatchers.IO) { graph.podcastSkipSync.deliver(session) } },
+            afterPass = { withContext(Dispatchers.IO) { graph.syncServerSettings(session) } },
             onError = graph.syncErrors::record,
         )
         return when (delivery.run(runAttemptCount)) {

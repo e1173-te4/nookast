@@ -12,6 +12,8 @@ import kotlinx.coroutines.launch
 import ru.e1173.nookast.app.AppGraph
 import ru.e1173.nookast.app.storageErrorHandler
 import ru.e1173.nookast.core.errors.bestEffort
+import ru.e1173.nookast.core.session.SessionLossReason
+import ru.e1173.nookast.core.sync.AccountIdentity
 import ru.e1173.nookast.core.sync.SyncRepositories
 import ru.e1173.nookast.sync.SyncWorkScheduler
 import ru.e1173.nookast.sync.ReadCacheWorkScheduler
@@ -36,11 +38,21 @@ class NookastApplication : Application() {
         // Decrypt the session once, off the main thread, before any screen or service needs it.
         startupScope.launch(Dispatchers.IO) {
             graph.session.warmUp()
+            // A session that cannot be read for now is not a missing one: the first pass that has it settles this.
+            val state = graph.session.state.value
+            if (state.session != null || state.lossReason != SessionLossReason.TEMPORARILY_UNAVAILABLE) {
+                graph.queueAddPosition.begin(state.session?.let { AccountIdentity.of(it).fingerprint })
+            }
             // Before anything can ask for a download: what the last process left unfinished.
             graph.downloads.settleInterrupted()
             // Read their flags from disk; the first key event must not do that on Main.
             graph.controlJournal
             graph.legacyMetadataBroadcast
+            // «All signals» is offered on a known head unit only (BL-102).
+            if (ru.e1173.nookast.player.KnownHeadUnits.current(this@NookastApplication) != null) {
+                ru.e1173.nookast.diagnostics.SignalRecorder(this@NookastApplication, graph.controlJournal, graph.signalJournal)
+                    .follow(startupScope)
+            }
             graph.syncScheduler.start()
         }
         // On-device download cleanup (DEC-064): at start and on every return to the app; the runner

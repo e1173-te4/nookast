@@ -53,8 +53,10 @@ object NookPlayerType {
     val description = part(15f, line = 21f)
     val chaptersLarge = part(18f, line = 24f)
     val chapters = part(15f, line = 20f)
+    val chaptersFold = part(14f, FontWeight.SemiBold, 19f)
+    val chaptersFoldLarge = part(17f, FontWeight.SemiBold, 23f)
     val chapterTimeQuiet = TextStyle(fontFeatureSettings = "tnum", fontWeight = FontWeight.Medium)
-    fun chapterWeight(current: Boolean) = if (current) FontWeight.SemiBold else FontWeight.Normal
+    fun chapterWeight(current: Boolean) = if (current) FontWeight.Bold else FontWeight.Medium
 
     /** Detail cards of the description tab. */
     val cardTitle = part(15f, FontWeight.Bold, 20f)

@@ -1,14 +1,20 @@
 package ru.e1173.nookast.ui
 
+import ru.e1173.nookast.designsystem.LocalNookastColors
+import ru.e1173.nookast.designsystem.NookActionRow
 import ru.e1173.nookast.designsystem.NookButton
+import ru.e1173.nookast.designsystem.NookButtonRow
 import ru.e1173.nookast.designsystem.NookButtonSize
 import ru.e1173.nookast.designsystem.NookButtonVariant
+import ru.e1173.nookast.designsystem.NookChoice
+import ru.e1173.nookast.designsystem.NookChoiceRow
+import ru.e1173.nookast.designsystem.NookSettingRow
+import ru.e1173.nookast.designsystem.NookSpacing
 import android.content.Intent
 import androidx.core.net.toUri
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -16,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -45,103 +50,99 @@ import ru.e1173.nookast.update.UpdateMode
 import ru.e1173.nookast.update.Updater
 
 /**
- * Settings → About → Updates (user, 2.11.2026): the mode, «Check now», what the updater knows and
- * the download under way. The offer itself is [UpdatePrompt]'s, one for every path the user starts.
- * Release builds only.
+ * The version in Settings → About (user, 2.11.2026; DEC-105): what the updater knows, «Check», and under it the
+ * offer, the download under way and its problems. The offer itself is [UpdatePrompt]'s, one for every path the
+ * user starts. Only release builds look for updates: a debug one shows its version.
  */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-internal fun UpdateSettingsPanel(touchTarget: Dp) {
-    if (!Updater.enabled) return
+internal fun UpdateStatusRows() {
+    val title = stringResource(R.string.about_app_version, ru.e1173.nookast.BuildConfig.VERSION_NAME)
+    if (!Updater.enabled) {
+        NookSettingRow(title, null)
+        return
+    }
     val context = LocalContext.current
     LaunchedEffect(Unit) { Updater.loadAsync(context) }
     val state by Updater.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var showNotes by remember { mutableStateOf(false) }
-    val askNotifications = rememberNotificationRequest()
+    UpdateStatusRows(title, state, onCheck = { scope.launch { Updater.check(context, manual = true) } })
+}
 
-    SettingsGroupLabel(R.string.update_title, Modifier.padding(top = 14.dp))
-    SettingsPanel {
-        Column(Modifier.padding(16.dp)) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(
-                    UpdateMode.AUTOMATIC to R.string.update_mode_automatic,
-                    UpdateMode.NOTIFY to R.string.update_mode_notify,
-                    UpdateMode.OFF to R.string.update_mode_off,
-                ).forEach { (mode, label) ->
-                    FilterChip(
-                        selected = state.mode == mode,
-                        onClick = {
-                            scope.launch { Updater.setMode(context, mode) }
-                            // Both modes may have news to tell: a meaningful moment to ask (OTA review).
-                            if (mode != UpdateMode.OFF) askNotifications()
-                        },
-                        label = { Text(stringResource(label)) },
-                    )
-                }
-            }
-            Text(
-                stringResource(
-                    when (state.mode) {
-                        UpdateMode.AUTOMATIC -> R.string.update_mode_automatic_help
-                        UpdateMode.NOTIFY -> R.string.update_mode_notify_help
-                        UpdateMode.OFF -> R.string.update_mode_off_help
-                    },
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-            val locale = LocalConfiguration.current.locales[0]
-            val version = version(state)
-            val checked = java.time.Instant.ofEpochMilli(state.lastCheckMs).atZone(java.time.ZoneId.systemDefault())
-                .format(java.time.format.DateTimeFormatter.ofPattern("d MMMM, HH:mm", locale))
-            val status = when {
-                state.progress != null -> null
-                state.checking -> stringResource(R.string.update_checking)
-                state.error != null -> stringResource(state.error!!.message())
-                state.downloaded && state.available != null -> stringResource(R.string.update_downloaded, version)
-                state.available != null -> stringResource(R.string.update_available, version)
-                state.lastCheckMs > 0 -> stringResource(R.string.update_latest, checked)
-                else -> stringResource(R.string.update_never_checked)
-            }
-            if (status != null) {
-                Text(
-                    status,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (state.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(top = 10.dp),
-                )
-            } else {
-                UpdateDownloadProgress(state, Modifier.padding(top = 10.dp))
-            }
-            // One button per row: «Download and install» does not fit half a phone width.
-            Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (state.available != null && state.progress == null) {
-                    // The same offer as everywhere else: one consent, then download and install.
-                    NookButton(size = NookButtonSize.L,
-                        onClick = Updater::requestPrompt,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = touchTarget),
-                    ) {
-                        Text(stringResource(if (state.downloaded) R.string.update_install else R.string.update_download_install))
-                    }
-                }
-                NookButton(size = NookButtonSize.L, variant = NookButtonVariant.Outline,
-                    onClick = { scope.launch { Updater.check(context, manual = true) } },
-                    enabled = !state.checking && state.progress == null,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = touchTarget),
-                ) { Text(stringResource(R.string.update_check_now)) }
-                if (ru.e1173.nookast.update.SavedUpdate.showInSettings(state.available, state.progress != null)) {
-                    SaveToDownloads(state, touchTarget)
-                }
-            }
-            val notes = releaseNotes(state.availableBody)
-            if (state.available != null && notes.isNotBlank()) {
-                NookButton(variant = NookButtonVariant.Text, onClick = { showNotes = !showNotes }) { Text(stringResource(R.string.update_whats_new)) }
-                if (showNotes) {
-                    Text(notes, style = MaterialTheme.typography.bodySmall)
-                }
-            }
+@Composable
+internal fun UpdateStatusRows(title: String, state: ru.e1173.nookast.update.UpdateState, onCheck: () -> Unit) {
+    val locale = LocalConfiguration.current.locales[0]
+    val version = version(state)
+    val status = when {
+        state.checking -> stringResource(R.string.update_checking)
+        state.error != null -> stringResource(state.error.message())
+        state.downloaded && state.available != null -> stringResource(R.string.update_downloaded, version)
+        state.available != null -> stringResource(R.string.update_available, version)
+        state.lastCheckMs > 0 -> stringResource(
+            R.string.update_latest,
+            java.time.Instant.ofEpochMilli(state.lastCheckMs).atZone(java.time.ZoneId.systemDefault())
+                .format(java.time.format.DateTimeFormatter.ofPattern("d MMMM, HH:mm", locale)),
+        )
+        else -> stringResource(R.string.update_never_checked)
+    }
+    NookButtonRow(
+        title = title,
+        button = stringResource(R.string.update_check_now),
+        onClick = onCheck,
+        description = status,
+        descriptionColor = if (state.error != null && !state.checking) MaterialTheme.colorScheme.error else LocalNookastColors.current.textSecondary,
+        enabled = !state.checking && state.progress == null,
+    )
+    if (state.progress != null) {
+        UpdateDownloadProgress(state, Modifier.padding(horizontal = NookSpacing.l, vertical = NookSpacing.m))
+    } else if (state.available != null) {
+        // The same offer as everywhere else: one consent, then download and install.
+        NookActionRow(stringResource(if (state.downloaded) R.string.update_install else R.string.update_download_install), Updater::requestPrompt)
+    }
+    if (ru.e1173.nookast.update.SavedUpdate.showInSettings(state.available, state.progress != null)) {
+        Column(Modifier.padding(horizontal = NookSpacing.l, vertical = NookSpacing.m)) { SaveToDownloads(state) }
+    }
+}
+
+/** How new versions come. */
+@Composable
+internal fun UpdateModeRow() {
+    if (!Updater.enabled) return
+    val context = LocalContext.current
+    val state by Updater.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val askNotifications = rememberNotificationRequest()
+    UpdateModeRow(state.mode) { mode ->
+        scope.launch { Updater.setMode(context, mode) }
+        // Both modes may have news to tell: a meaningful moment to ask (OTA review).
+        if (mode != UpdateMode.OFF) askNotifications()
+    }
+}
+
+@Composable
+internal fun UpdateModeRow(mode: UpdateMode, onChoose: (UpdateMode) -> Unit) {
+    NookChoiceRow(
+        title = stringResource(R.string.update_mode_title),
+        choices = listOf(
+            NookChoice(UpdateMode.AUTOMATIC, stringResource(R.string.update_mode_automatic)),
+            NookChoice(UpdateMode.NOTIFY, stringResource(R.string.update_mode_notify)),
+            NookChoice(UpdateMode.OFF, stringResource(R.string.update_mode_off)),
+        ),
+        selected = mode,
+        onChoose = onChoose,
+    )
+}
+
+/** «What's new»: the version and its text, of the offered one or of the installed one; null when there is no text. */
+@Composable
+internal fun rememberVersionNews(): androidx.compose.runtime.State<Pair<String, String>?> {
+    val context = LocalContext.current
+    val state by Updater.state.collectAsStateWithLifecycle()
+    val language = LocalConfiguration.current.locales[0].language
+    return androidx.compose.runtime.produceState<Pair<String, String>?>(null, state.available, state.availableBody, state.lastCheckMs, language) {
+        val offered = state.available?.let { version(state) to state.availableBody }
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val (version, body) = offered ?: (ru.e1173.nookast.BuildConfig.VERSION_NAME to Updater.installedNotes(context))
+            ReleaseRules.notesOf(body, language).takeIf(String::isNotBlank)?.let { version to it }
         }
     }
 }

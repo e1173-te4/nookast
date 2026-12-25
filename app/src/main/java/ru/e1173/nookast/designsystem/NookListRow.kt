@@ -229,14 +229,41 @@ fun Modifier.coverGlow(current: Boolean, playing: Boolean, radius: Dp): Modifier
     }
 }
 
-/** The row on its own surface while a hand moves it: rows below must not show through. */
+/**
+ * The ground of the item open in the pane beside the list: a quiet fill in a clear outline, no light. The fill
+ * alone is almost the colour of a day page (user, 24.12.2026). [filled] is off over a lit card, which has its own.
+ */
 @Composable
-fun Modifier.liftedRow(lifted: Boolean, metrics: NookRowMetrics): Modifier {
-    if (!lifted) return this
+fun Modifier.selectedGround(radius: Dp, filled: Boolean = true, outset: Dp = 0.dp): Modifier {
+    val colors = LocalNookastColors.current
+    return drawBehind {
+        val line = 2.dp.toPx()
+        val out = outset.toPx()
+        val corner = CornerRadius(radius.toPx() + out)
+        if (filled) drawRoundRect(colors.tintContainer, Offset(-out, -out), Size(size.width + 2 * out, size.height + 2 * out), corner)
+        val edge = line / 2 - out
+        drawRoundRect(colors.accent, Offset(edge, edge), Size(size.width - 2 * edge, size.height - 2 * edge), corner, style = Stroke(line))
+    }
+}
+
+/** The row on its own surface while it is off the list by [lift]: rows below must not show through. */
+@Composable
+fun Modifier.liftedRow(lift: () -> Float, metrics: NookRowMetrics): Modifier {
     val colors = LocalNookastColors.current
     val fill = colors.surface.compositeOver(colors.background)
-    val shape = NookShapes.scaled(NookShapes.lRadius, metrics.scale)
-    return nookElevation(NookElevation.Level2, metrics.cardRadius).clip(shape).drawBehind { drawRect(fill) }
+    val ink = if (colors.isDark) Color.Black else colors.textPrimary
+    // The depths of [floatingShadow], growing with the lift.
+    val wide = if (colors.isDark) 0.42f else 0.12f
+    val close = if (colors.isDark) 0.30f else 0.06f
+    return drawBehind {
+        val height = lift()
+        if (height <= 0f) return@drawBehind
+        val corner = NookShapes.lRadius.toPx() * metrics.scale
+        drawCssShadow(ink.copy(alpha = wide * height), 40.dp, corner, dy = 14.dp)
+        drawCssShadow(ink.copy(alpha = close * height), 6.dp, corner, dy = 1.dp)
+        // Solid until it nearly lies in its place.
+        drawRoundRect(fill, cornerRadius = CornerRadius(corner), alpha = (height * 4f).coerceAtMost(1f))
+    }
 }
 
 /**
@@ -398,13 +425,13 @@ internal fun rowMetaWidths(room: Int, name: Int?, date: Int?): RowMetaWidths = w
     else -> RowMetaWidths(minOf(name, room).takeIf { it > 0 }, false)
 }
 
-/** «25 мин» with the number carrying the weight and a quieter unit, as every length of the app reads. */
-fun quietUnits(text: String): AnnotatedString = buildAnnotatedString {
+/** «25 мин» with the number carrying the weight and a quieter unit, as every length of the app reads. [number] is its colour where the number leads. */
+fun quietUnits(text: String, number: Color = Color.Unspecified): AnnotatedString = buildAnnotatedString {
     var at = 0
-    NUMBER.findAll(text).forEach { number ->
-        withStyle(SpanStyle(fontSize = UNIT_SIZE)) { append(text.substring(at, number.range.first)) }
-        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(number.value) }
-        at = number.range.last + 1
+    NUMBER.findAll(text).forEach { found ->
+        withStyle(SpanStyle(fontSize = UNIT_SIZE)) { append(text.substring(at, found.range.first)) }
+        withStyle(SpanStyle(number, fontWeight = FontWeight.Bold)) { append(found.value) }
+        at = found.range.last + 1
     }
     withStyle(SpanStyle(fontSize = UNIT_SIZE)) { append(text.substring(at)) }
 }
