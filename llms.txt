@@ -10,6 +10,7 @@
 ## Docs
 
 - [README](README.md): features, screenshots, install, network access, license
+- [README in Russian](README.ru.md): the same page in Russian, with the app in Russian
 - [AGENTS.md](AGENTS.md): layout, build and rules for AI coding agents
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to report bugs and propose changes
 - [SECURITY.md](SECURITY.md): private vulnerability reporting
